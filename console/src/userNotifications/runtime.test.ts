@@ -2,14 +2,16 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 
+import { subscribeConsoleResponse } from "../api/consoleSubscription";
 import {
   startUserNotificationRuntime,
   USER_NOTIFICATION_ACTIVATED_EVENT,
 } from "./runtime";
 
-vi.mock("../api/config", () => ({
-  getApiUrl: (path: string) => `/api${path}`,
+vi.mock("../api/consoleSubscription", () => ({
+  subscribeConsoleResponse: vi.fn(() => ({ reconnect: vi.fn(), stop: vi.fn() })),
 }));
+vi.mock("../pages/Chat/owned/sse", () => ({ readSseChunks: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: vi.fn(), invoke: vi.fn() }));
 vi.mock("@tauri-apps/api/event", () => ({ listen: vi.fn() }));
 
@@ -23,16 +25,27 @@ describe("native notification activation", () => {
   });
 
   function start() {
-    vi.stubGlobal(
-      "EventSource",
-      class extends EventTarget {
-        close() {}
-      },
-    );
     vi.spyOn(window, "focus").mockImplementation(() => {});
     history.replaceState({}, "", "/console/settings");
     return startUserNotificationRuntime(() => () => {});
   }
+
+  it("subscribes through the Console Transport, not a bare EventSource", () => {
+    // `EventSource` cannot attach the console bearer credential, so the
+    // Runtime answered 401 and notifications stopped silently.
+    const events = vi.fn();
+    vi.stubGlobal("EventSource", events);
+    const stop = start();
+    try {
+      expect(subscribeConsoleResponse).toHaveBeenCalledWith(
+        "/platform/user-notifications/events",
+        expect.any(Function),
+      );
+      expect(events).not.toHaveBeenCalled();
+    } finally {
+      stop();
+    }
+  });
 
   it("opens the pending Android click after startup and handles later clicks once", () => {
     window.RuaNotificationNative = {

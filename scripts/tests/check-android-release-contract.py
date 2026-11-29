@@ -63,7 +63,8 @@ sys.exit(int(os.environ.get('RUA_SCRIPT_TEST_VERIFY_EXIT', '0')))
 
     def test_apk_rejects_termux_classes_including_renamed_documents_provider(self):
         inspect = runpy.run_path(str(ROOT / 'scripts/android/report-native-apk.py'))['inspect']
-        (self.root / 'sdk/build-tools/36.0.0').mkdir(parents=True)
+        # Any build-tools revision satisfies the report's tool lookup.
+        (self.root / 'sdk/build-tools/35.0.0').mkdir(parents=True)
         for marker in (b'Lcom/termux/app/TermuxService;', b'Lcom/rua/mobile/RuaDocumentsProvider;'):
             with self.subTest(marker=marker):
                 apk = self.root / 'retained-termux.apk'
@@ -132,7 +133,11 @@ with path.open('a+b') as lock:
         held = True
 with open(os.environ['RUA_SCRIPT_TEST_LOG'], 'a') as log:
     log.write(json.dumps(['console-lock', Path(sys.argv[0]).name, sys.argv[1:], held]) + '\\n')
-if Path(sys.argv[0]).name == 'gradlew':
+if Path(sys.argv[0]).name == 'gradlew' and any('properties' in arg for arg in sys.argv):
+    # The packaging entry point queries the app build directory instead of
+    # assuming the default location, so report the same layout it produces below.
+    print('buildDir: ' + str(root / 'mobile/mobile-shell/app/build'))
+elif Path(sys.argv[0]).name == 'gradlew':
     apk = root / 'mobile/mobile-shell/app/build/outputs/apk/release/rua-release-arm64-v8a.apk'
     apk.parent.mkdir(parents=True, exist_ok=True)
     apk.write_bytes(b'fixture APK')
@@ -140,14 +145,22 @@ if Path(sys.argv[0]).name == 'gradlew':
         self.script("bin/npm", probe)
         self.script("mobile/mobile-shell/gradlew", probe)
         (self.root / "console").mkdir()
+        # Pin the Gradle entry point. The packaging script prefers RUA_GRADLE,
+        # then whatever `gradle` is on PATH, then the repository wrapper; on a
+        # host that has Gradle installed, PATH would win and this stub (the only
+        # thing that reports buildDir and writes the fixture APK) never runs.
+        env = {**self.env, "RUA_GRADLE": str(mobile / "gradlew")}
         result = subprocess.run(
             ["bash", str(self.root / "scripts/package-mobile-apk.sh"),
              "--release", "--skip-runtime-build", "--out-dir", str(self.root / "APK output")],
-            cwd=self.root, env=self.env, text=True, capture_output=True, timeout=20,
+            cwd=self.root, env=env, text=True, capture_output=True, timeout=20,
         )
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         calls = self.calls("console-lock")
-        self.assertEqual([call[1] for call in calls], ["npm", "npm", "gradlew"])
+        # The last two Gradle invocations resolve the build directory and package.
+        self.assertEqual([call[1] for call in calls], ["npm", "npm", "gradlew", "gradlew"])
+        self.assertTrue(any("properties" in arg for arg in calls[-2][2]))
+        self.assertFalse(any("properties" in arg for arg in calls[-1][2]))
         self.assertTrue(all(call[3] for call in calls), calls)
         self.assertTrue((self.root / "APK output/rua-release-arm64-v8a.apk").is_file())
         # Child failures propagate, and the OS lock is released for another build.
@@ -156,6 +169,45 @@ if Path(sys.argv[0]).name == 'gradlew':
             completed = subprocess.run(["python3", str(wrapper), "bash", "-c", f"exit {status}"],
                                        env=self.env, timeout=5)
             self.assertEqual(completed.returncode, status)
+
+    @unittest.skipIf(os.name == "nt", "Android packaging runs on Unix hosts")
+    def test_native_runtime_links_against_the_declared_platform(self):
+        # cargo-ndk's -P defaults to 21 and is injected as a linker environment
+        # variable, which outranks the linker in .cargo/config.toml. Omitting it
+        # therefore lowers the recorded platform below the declared minimum
+        # without failing the build, so the flag must always be passed.
+        for name, text in (
+            ("scripts/android/build-android-native-runtime.sh",
+             (ROOT / "scripts/android/build-android-native-runtime.sh").read_text()),
+            ("scripts/package-mobile-apk.sh", (ROOT / "scripts/package-mobile-apk.sh").read_text()),
+        ):
+            shutil.copy2(ROOT / name, self.root / name)
+        mobile = self.root / "mobile/mobile-shell"
+        mobile.mkdir(parents=True)
+        (mobile / "gradle.properties").write_text("ndkVersion=test\nminSdkVersion=26\n")
+        self.script("bin/cargo-ndk", "#!/bin/sh\nexit 0\n")
+        self.script("bin/rustup", "#!/bin/sh\necho aarch64-linux-android\n")
+        # Record the arguments cargo-ndk receives, then produce the artifact the
+        # script inspects so the run reaches its platform report.
+        self.script("bin/cargo", """#!/bin/sh
+printf '%s\n' "$@" >> "$RUA_SCRIPT_TEST_ROOT/cargo-args.txt"
+out="$RUA_SCRIPT_TEST_ROOT/target/aarch64-linux-android/debug"
+mkdir -p "$out" && : > "$out/rua"
+""")
+        # The script honours CARGO_TARGET_DIR, so drop any inherited value and
+        # let it place the artifact inside the sandbox instead of the developer's
+        # real build directory.
+        env = {**self.env, "ANDROID_NDK_HOME": str(self.root / "ndk"),
+               "RUA_SCRIPT_TEST_ROOT": str(self.root)}
+        env.pop("CARGO_TARGET_DIR", None)
+        result = subprocess.run(
+            ["bash", str(self.root / "scripts/android/build-android-native-runtime.sh"), "--debug"],
+            cwd=self.root, env=env, text=True, capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        args = (self.root / "cargo-args.txt").read_text().split()
+        self.assertIn("-P", args, f"cargo ndk called without -P: {args}")
+        self.assertEqual(args[args.index("-P") + 1], "26",
+                         "platform must follow minSdkVersion, not cargo-ndk's default 21")
 
     def test_native_packaging_shell_entrypoints_parse(self):
         for name in ('scripts/package-mobile-apk.sh', 'scripts/android/build-android-native-runtime.sh',
