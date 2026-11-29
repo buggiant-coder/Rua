@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use futures::FutureExt;
 use futures::StreamExt;
 use rua_channel::core::{ChannelManager, ChannelTarget};
 use rua_config::types::agents::HeartbeatConfig as AgentHeartbeatConfig;
@@ -572,7 +573,7 @@ async fn run_cron_scheduler(
                     ) == MisfireDecision::RunNow;
 
                     if should_run {
-                        let result = execute_scheduled_job(&job, &executor, &registry).await;
+                        let result = run_job_isolated(&job, &executor, &registry).await;
                         if result.success {
                             tracing::info!(
                                 job_id = %job_id,
@@ -647,6 +648,57 @@ fn is_channel_dispatch_job(spec: &CronJobSpec) -> bool {
         .as_ref()
         .map(|dispatch| dispatch.r#type.is_empty() || dispatch.r#type == "channel")
         .unwrap_or(true)
+}
+
+/// Catches a panic raised while a job runs and turns it into a failed result.
+///
+/// Split out from [`run_job_isolated`] so the containment itself can be tested
+/// without standing up a scheduler, an executor and a workspace registry.
+async fn contain_job_panic<F>(job_id: &str, job: F) -> rua_cron::JobExecutionResult
+where
+    F: std::future::Future<Output = rua_cron::JobExecutionResult>,
+{
+    let started = std::time::Instant::now();
+    match std::panic::AssertUnwindSafe(job).catch_unwind().await {
+        Ok(result) => result,
+        Err(payload) => {
+            let message = crate::middleware::panic_payload_to_string(&payload);
+            tracing::error!(
+                job_id,
+                panic.message = %message,
+                "Cron job panicked; scheduler stays alive and keeps the schedule"
+            );
+            rua_cron::JobExecutionResult {
+                job_id: job_id.to_string(),
+                success: false,
+                error: Some(format!("cron job panicked: {message}")),
+                duration_ms: started.elapsed().as_millis() as u64,
+            }
+        }
+    }
+}
+
+/// Runs one job without letting a panic escape into the scheduler loop.
+///
+/// The scheduler owns every job: heartbeats, user cron entries and dreaming all
+/// run on the same `tokio` task. A panic in any of them used to unwind straight
+/// through `run_cron_scheduler`, silently ending that task and stopping every
+/// future run until the process restarted. The dream path used to panic on
+/// multi-byte Memory content, so a single CJK memory turned the scheduler off.
+///
+/// Failures stay attached to the job that caused them: the loop records a
+/// normal unsuccessful result and still re-registers the next run, so the
+/// schedule survives the panic.
+async fn run_job_isolated(
+    job: &ScheduledJob,
+    executor: &Arc<CronExecutor>,
+    registry: &Arc<dyn WorkspaceRegistry>,
+) -> rua_cron::JobExecutionResult {
+    contain_job_panic(
+        &job.spec().id,
+        execute_scheduled_job(job, executor, registry),
+    )
+    .await
 }
 
 async fn execute_scheduled_job(
@@ -848,4 +900,63 @@ fn schedule_changed(old: &CronJobSpec, new: &CronJobSpec) -> bool {
         || old.schedule.repeat_count != new.schedule.repeat_count
         || old.enabled != new.enabled
         || old.paused != new.paused
+}
+
+#[cfg(test)]
+mod tests {
+    use super::contain_job_panic;
+
+    fn ok_result(job_id: &str) -> rua_cron::JobExecutionResult {
+        rua_cron::JobExecutionResult {
+            job_id: job_id.to_string(),
+            success: true,
+            error: None,
+            duration_ms: 0,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_successful_job_passes_through_untouched() {
+        let result = contain_job_panic("heartbeat", async { ok_result("heartbeat") }).await;
+
+        assert!(result.success);
+        assert_eq!(result.job_id, "heartbeat");
+        assert!(result.error.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_panicking_job_becomes_a_failed_result_instead_of_unwinding() {
+        let result = contain_job_panic("dream", async {
+            // "在" occupies bytes 0..3, so byte offset 1 is inside the
+            // character and slicing there panics, exactly as the dream snippet
+            // used to on multi-byte Memory content.
+            let text = "在 Android 设备上编译 Rua 仓库需要设置 TMPDIR";
+            let _ = &text[..1];
+            ok_result("dream")
+        })
+        .await;
+
+        assert!(!result.success);
+        assert_eq!(result.job_id, "dream");
+        let error = result.error.expect("a panic must be reported as an error");
+        assert!(
+            error.starts_with("cron job panicked:"),
+            "unexpected error text: {error}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_panic_does_not_prevent_later_jobs_from_running() {
+        // The scheduler processes jobs sequentially on one task, so containment
+        // is only worth anything if the loop can still run the next job.
+        let panicked = contain_job_panic("first", async {
+            panic!("first job exploded");
+        })
+        .await;
+        let second = contain_job_panic("second", async { ok_result("second") }).await;
+
+        assert!(!panicked.success);
+        assert!(second.success, "the next job must still run");
+        assert_eq!(second.job_id, "second");
+    }
 }

@@ -69,7 +69,7 @@ pub async fn panic_catcher_middleware(req: Request<Body>, next: Next) -> Respons
     }
 }
 
-fn panic_payload_to_string(payload: &Box<dyn std::any::Any + Send>) -> String {
+pub(crate) fn panic_payload_to_string(payload: &Box<dyn std::any::Any + Send>) -> String {
     if let Some(message) = payload.downcast_ref::<&'static str>() {
         (*message).to_string()
     } else if let Some(message) = payload.downcast_ref::<String>() {
