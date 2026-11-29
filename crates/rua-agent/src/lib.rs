@@ -34,6 +34,7 @@ pub mod registry;
 pub mod runtime;
 pub mod summary_checkpoint;
 pub mod task_runtime_notes;
+pub mod text;
 pub mod tool_disclosure;
 pub mod turn_persistence;
 

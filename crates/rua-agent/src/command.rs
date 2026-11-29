@@ -17,11 +17,7 @@ const DEBUG_HISTORY_FILE: &str = "debug_history.jsonl";
 const HISTORY_MAX_LENGTH: usize = 8000;
 
 fn truncate_str(s: &str, max_len: usize) -> String {
-    if s.len() <= max_len {
-        return s.to_string();
-    }
-    let half = max_len / 2;
-    format!("{}\n...\n{}", &s[..half], &s[s.len() - half..])
+    crate::text::elide_middle(s, max_len)
 }
 
 fn t(key: &str, locale: &str) -> String {

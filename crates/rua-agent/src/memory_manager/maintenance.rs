@@ -40,11 +40,7 @@ impl LlmMemoryManager {
                 .map(|d| d.content.as_str())
                 .collect::<Vec<_>>()
                 .join(" ");
-            let snippet = if combined.len() > 200 {
-                &combined[..200]
-            } else {
-                &combined
-            };
+            let snippet = crate::text::prefix(&combined, 200);
             return DreamMemoryResult {
                 items_consolidated: docs.len(),
                 new_insights: vec![format!(
@@ -93,11 +89,7 @@ impl LlmMemoryManager {
                 .map(|&i| embedded_docs[i].0.content.as_str())
                 .collect();
             let combined = texts.join(" | ");
-            let snippet = if combined.len() > 300 {
-                &combined[..300]
-            } else {
-                &combined
-            };
+            let snippet = crate::text::prefix(&combined, 300);
             insights.push(format!("Cluster of {} items: {snippet}", cluster.len()));
         }
 

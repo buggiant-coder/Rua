@@ -509,3 +509,42 @@ async fn message_out_of_range() {
     let outcome = cmd.execute(&ctx, "5").await;
     assert!(outcome_text(&outcome).contains("Out of Range"));
 }
+
+/// Regression: `/history` truncated previews with `&s[..40]`, which panicked
+/// whenever a CJK message crossed the byte budget. The command must render any
+/// user content instead of unwinding the task.
+#[tokio::test]
+async fn history_survives_multibyte_message_previews() {
+    let long_cjk = "在 Android 设备上编译 Rua 仓库需要设置 TMPDIR 否则依赖构建脚本会失败";
+    let session = Arc::new(MockSession::new().with_messages(vec![
+        make_message(Role::User, long_cjk),
+        make_message(Role::Assistant, &long_cjk.repeat(4)),
+    ]));
+    let ctx = make_ctx_with_session(session);
+
+    let cmd = rua_agent::command::HistoryCommand;
+    let outcome = cmd.execute(&ctx, "").await;
+    let text = outcome_text(&outcome);
+
+    assert!(text.contains("2 messages"));
+    assert!(text.contains("在 Android"));
+}
+
+/// Regression: `/message` truncates at the same byte budget, so a long CJK
+/// message used to panic instead of showing the truncated body.
+#[tokio::test]
+async fn message_survives_multibyte_truncation() {
+    // 14 CJK characters = 42 bytes, so 8000 % 42 is not a character boundary
+    // and the old `&s[..4000]` / `&s[len-4000..]` slices both panicked.
+    let long_cjk = "设备上编译仓库需要设置临时目录".repeat(400);
+    let session =
+        Arc::new(MockSession::new().with_messages(vec![make_message(Role::User, &long_cjk)]));
+    let ctx = make_ctx_with_session(session);
+
+    let cmd = rua_agent::command::MessageCommand;
+    let outcome = cmd.execute(&ctx, "1").await;
+    let text = outcome_text(&outcome);
+
+    assert!(text.contains("Message 1/1"));
+    assert!(text.contains("设备上编译"));
+}

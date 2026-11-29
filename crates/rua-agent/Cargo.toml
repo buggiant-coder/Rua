@@ -116,3 +116,7 @@ path = "tests/unit_context.rs"
 [[test]]
 name = "unit_compaction"
 path = "tests/unit_compaction.rs"
+
+[[test]]
+name = "unit_text"
+path = "tests/unit_text.rs"

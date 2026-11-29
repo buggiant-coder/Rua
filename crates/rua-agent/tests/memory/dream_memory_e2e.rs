@@ -114,3 +114,43 @@ async fn dream_memory_without_vec_store_returns_zero() {
     assert_eq!(result.items_consolidated, 0);
     assert!(result.new_insights.is_empty());
 }
+
+/// Memory snippets are cut by byte offset, and Memory content routinely mixes
+/// CJK text with ASCII paths. A byte offset can land inside a multi-byte
+/// character, which used to panic the dream job's tokio task and kill the
+/// whole cron scheduler loop with it. Dreaming over CJK content must stay alive
+/// and still produce insights.
+#[tokio::test]
+async fn dream_memory_survives_a_multibyte_character_at_the_snippet_boundary() {
+    let mm = build_manager();
+
+    // No embeddings here, so both records land in the 200-byte snippet path
+    // whose prefix offset previously split a character.
+    for i in 0..4 {
+        write_memory(
+            &mm,
+            format!(
+                "在 Android 设备上编译 Rua 仓库（/sdcard/MyProjects/Rua）需要设置 TMPDIR=/tmp，\
+                 因为 /sdcard 不允许创建符号链接，否则部分依赖构建脚本会失败 序号{i}"
+            ),
+        )
+        .await;
+    }
+
+    let result = mm
+        .dream_memory(DreamMemoryRequest {
+            agent_id: "a1".into(),
+        })
+        .await
+        .expect("dreaming must not panic on a multibyte snippet boundary");
+
+    assert!(
+        result.items_consolidated > 0,
+        "should consolidate items, got {}",
+        result.items_consolidated
+    );
+    assert!(
+        !result.new_insights.is_empty(),
+        "CJK content should still produce a preview insight"
+    );
+}
