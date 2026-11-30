@@ -15,6 +15,21 @@ use rua_server::services::device_command_bus::{
 use tempfile::TempDir;
 use tokio::sync::{Mutex, Notify};
 
+/// Build a test `AppState` whose authentication is explicitly disabled.
+///
+/// `from_tempdir` leaves authentication on, so a request without a credential
+/// is rejected with 401. These fixtures exercise project routing and device
+/// publication rather than the auth surface, so they mirror `--no-auth`
+/// explicitly — the same opt-out `tests/contract_auth_http/support.rs` uses.
+fn test_state(data_dir: std::path::PathBuf) -> rua_server::AppState {
+    let mut state = rua_server::AppState::from_tempdir(
+        data_dir,
+        rua_server::ServerProfile::Test,
+    );
+    state.auth = Arc::new(rua_server::auth::AuthService::new_disabled());
+    state
+}
+
 fn chat_tasks(
     state: &rua_server::AppState,
     device_id: &str,
@@ -307,7 +322,8 @@ async fn read_permission_check_requires_the_authenticated_route_and_local_contex
         request.target_device_id = target.into();
         request.arguments["device_id"] = argument_device.into();
         let payload = serde_json::to_vec(&serde_json::json!({
-            "command": "read_check", "payload": request
+            "command": "file_operation",
+            "payload": {"request": request, "kind": "check"}
         }))
         .unwrap();
         let response = match peer {
@@ -424,10 +440,7 @@ async fn console_directory_create_reports_lost_receipt_without_repeating_the_wri
     let target = build_peer(2, [44; 32], vec![peer_entry(1)], Some(receiver.clone())).await;
     *receiver.sessions.lock().unwrap() = Some(target.runtime.session_manager().clone());
     install_connectable_peer(&source, &target);
-    let state = rua_server::AppState::from_tempdir(
-        source.dir.path().join("controller"),
-        rua_server::ServerProfile::Test,
-    );
+    let state = test_state(source.dir.path().join("controller"));
     state.wait_platform_initialization().await.unwrap();
     *state.sync_device.write().unwrap() = Some(Arc::new(
         serde_json::from_value(json!({"secret_bytes":vec![1u8;32]})).unwrap(),
@@ -489,10 +502,7 @@ async fn directory_created_but_not_confirmed_reports_the_existing_path_on_either
     ));
     let target = build_peer(2, [44; 32], vec![peer_entry(1)], Some(handler)).await;
     install_connectable_peer(&source, &target);
-    let state = rua_server::AppState::from_tempdir(
-        source.dir.path().join("controller"),
-        rua_server::ServerProfile::Test,
-    );
+    let state = test_state(source.dir.path().join("controller"));
     state.wait_platform_initialization().await.unwrap();
     *state.sync_device.write().unwrap() = Some(Arc::new(
         serde_json::from_value(json!({"secret_bytes":vec![1u8;32]})).unwrap(),
@@ -555,10 +565,7 @@ async fn remote_resource_validation_and_inspection_use_device_sessions_and_only_
         Arc::new(rua_project::ProjectCatalog::open(target_data.path().join("projects")).unwrap());
     let target_device_id =
         hex::encode(&iroh::SecretKey::from_bytes(&[2; 32]).public().as_bytes()[..8]);
-    let target_state = rua_server::AppState::from_tempdir(
-        target_data.path().into(),
-        rua_server::ServerProfile::Test,
-    );
+    let target_state = test_state(target_data.path().into());
     let mut task_config = rua_task::TaskRuntimeConfig::new(target_data.path());
     task_config.device = rua_task::TaskDeviceContext {
         device_id: Some(target_device_id.clone()),
@@ -640,9 +647,9 @@ async fn remote_resource_validation_and_inspection_use_device_sessions_and_only_
     std::fs::write(target_repo.join("README.md"), "changed\n").unwrap();
 
     use axum::http::{Method, StatusCode};
-    use rua_server::{router, AppState, ServerProfile};
+    use rua_server::router;
     use serde_json::json;
-    let state = AppState::from_tempdir(source.dir.path().join("controller"), ServerProfile::Test);
+    let state = test_state(source.dir.path().join("controller"));
     *state.sync_device.write().unwrap() = Some(Arc::new(
         serde_json::from_value(json!({"secret_bytes":vec![1u8;32]})).unwrap(),
     ));

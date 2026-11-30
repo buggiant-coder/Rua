@@ -30,6 +30,25 @@ pub struct TargetChatRead<'a> {
     pub args: &'a Value,
 }
 
+impl TargetChatRead<'_> {
+    /// The per-invocation identity every file operation must carry. A Remote
+    /// invocation is only addressable when it names the Chat turn and tool call
+    /// that authorized it and targets a non-empty local Device.
+    fn has_invocation_identity(&self, local_device_id: &str) -> bool {
+        !local_device_id.trim().is_empty()
+            && !self.turn_id.trim().is_empty()
+            && !self.tool_call_id.trim().is_empty()
+            && self.args.get("device_id").and_then(Value::as_str) == Some(local_device_id)
+    }
+
+    /// The same identity check for operations that name their Device through a
+    /// tool-specific argument. Callers that already resolved the Device field
+    /// compare it themselves and only borrow the turn/tool-call part.
+    fn has_turn_identity(&self) -> bool {
+        !self.turn_id.trim().is_empty() && !self.tool_call_id.trim().is_empty()
+    }
+}
+
 /// Safe to report to another Device without disclosing local paths or policy details.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum TargetReadRejection {
@@ -166,9 +185,7 @@ impl TargetFileReadContext {
         request: &TargetChatRead<'_>,
     ) -> Result<(), TargetReadRejection> {
         if request.tool_name != "bash"
-            || request.args["device_id"].as_str() != Some(self.local_device_id.as_str())
-            || request.turn_id.trim().is_empty()
-            || request.tool_call_id.trim().is_empty()
+            || !request.has_invocation_identity(&self.local_device_id)
             || !request.args["command"]
                 .as_str()
                 .is_some_and(|command| !command.is_empty() && !command.contains('\0'))
@@ -306,8 +323,7 @@ impl TargetFileReadContext {
             ),
         };
         if request.tool_name != "sync_send"
-            || request.turn_id.trim().is_empty()
-            || request.tool_call_id.trim().is_empty()
+            || !request.has_turn_identity()
             || request.args[device_field].as_str() != Some(self.local_device_id.as_str())
             || ![requested_path, resolved_path].iter().all(|path| {
                 Path::new(path).is_absolute()
@@ -396,9 +412,12 @@ impl TargetFileReadContext {
             rua_core::runtime_layout::RuntimeLayout::from_current_process(None),
         )
         .map_err(|_| TargetReadRejection::Unavailable)?;
+        // One configuration load serves every path projection below; the checks
+        // still run per projection, only the disk read is shared.
+        let captured = self.checked_tool_configuration(request).await?;
         let requested_names = paths.iter().map(String::as_str).collect::<Vec<_>>();
         if self
-            .inspect_policy(request, &requested_names, confirmed_invocation)
+            .inspect_policy_with(request, &captured, &requested_names, confirmed_invocation)
             .await?
             != FileReadAdmission::Allowed
         {
@@ -428,7 +447,7 @@ impl TargetFileReadContext {
         }
         let names = names.iter().map(String::as_str).collect::<Vec<_>>();
         if self
-            .inspect_policy(request, &names, confirmed_invocation)
+            .inspect_policy_with(request, &captured, &names, confirmed_invocation)
             .await?
             != FileReadAdmission::Allowed
         {
@@ -441,7 +460,13 @@ impl TargetFileReadContext {
                 .is_file()
         {
             return self
-                .read_authorized(request, max_text_bytes, confirmed_invocation, cancel)
+                .read_authorized(
+                    request,
+                    &captured,
+                    max_text_bytes,
+                    confirmed_invocation,
+                    cancel,
+                )
                 .await
                 .map(DeviceFileReadReply::Page);
         }
@@ -605,6 +630,7 @@ impl TargetFileReadContext {
     pub(super) async fn read_authorized(
         &self,
         request: &TargetChatRead<'_>,
+        captured: &ChatHookConfiguration,
         max_text_bytes: usize,
         confirmed_invocation: bool,
         cancel: Option<tokio::sync::watch::Receiver<bool>>,
@@ -617,7 +643,7 @@ impl TargetFileReadContext {
         rua_tool::fs::WorkspaceFs::check_secret_dir(approved)
             .map_err(|_| TargetReadRejection::Denied)?;
         if self
-            .inspect_policy(request, &[path], confirmed_invocation)
+            .inspect_policy_with(request, captured, &[path], confirmed_invocation)
             .await?
             != FileReadAdmission::Allowed
         {
@@ -647,8 +673,11 @@ impl TargetFileReadContext {
                 names.push(name);
             }
         }
-        let permitted = || self.inspect_policy(request, &names, confirmed_invocation);
-        if permitted().await? != FileReadAdmission::Allowed {
+        if self
+            .inspect_policy_with(request, captured, &names, confirmed_invocation)
+            .await?
+            != FileReadAdmission::Allowed
+        {
             return Err(TargetReadRejection::Denied);
         }
         let store = rua_core::ChatStore::resolve(&self.rua_root, request.address.clone());
@@ -668,18 +697,21 @@ impl TargetFileReadContext {
             .read_opened_page(file, request.args.clone(), local)
             .await
             .map_err(|_| TargetReadRejection::FileUnavailable)?;
-        if permitted().await? != FileReadAdmission::Allowed {
+        // Re-evaluate against a freshly loaded configuration: the file has been
+        // read since the last check, so this is the boundary that must not be
+        // skipped. Path projections stay the resolved ones from the open handle.
+        if self
+            .inspect_policy(request, &names, confirmed_invocation)
+            .await?
+            != FileReadAdmission::Allowed
+        {
             return Err(TargetReadRejection::Denied);
         }
         Ok(page)
     }
 
     fn requested_paths(&self, request: &TargetChatRead<'_>) -> Result<Vec<String>, String> {
-        if self.local_device_id.is_empty()
-            || request.turn_id.is_empty()
-            || request.tool_call_id.is_empty()
-            || request.args["device_id"].as_str() != Some(&self.local_device_id)
-        {
+        if !request.has_invocation_identity(&self.local_device_id) {
             return Err("Expected a Chat file operation on this Device".into());
         }
         let paths = match request.tool_name {
@@ -714,12 +746,7 @@ impl TargetFileReadContext {
             .args
             .as_object()
             .ok_or("Invalid file read arguments")?;
-        if self.local_device_id.trim().is_empty()
-            || request.tool_name != "read"
-            || request.turn_id.trim().is_empty()
-            || request.tool_call_id.trim().is_empty()
-            || args.get("device_id").and_then(Value::as_str) != Some(self.local_device_id.as_str())
-        {
+        if request.tool_name != "read" || !request.has_invocation_identity(&self.local_device_id) {
             return Err("Expected a Chat read invocation for this Device".into());
         }
         let path = args
@@ -812,13 +839,17 @@ impl TargetFileReadContext {
         Ok(captured)
     }
 
-    async fn inspect_policy(
+    /// Evaluate policy against a configuration the caller already loaded. The
+    /// re-evaluation that protects against alias bypass comes from passing the
+    /// resolved path names, not from reloading the configuration for every path
+    /// projection, so one load can serve every check inside a single request.
+    async fn inspect_policy_with(
         &self,
         request: &TargetChatRead<'_>,
+        captured: &ChatHookConfiguration,
         local_names: &[&str],
         confirmed_invocation: bool,
     ) -> Result<FileReadAdmission, FileReadPolicyError> {
-        let captured = self.checked_tool_configuration(request).await?;
         let ctx = self.tool_call_context(request);
         if request.tool_name == "read" {
             return self
@@ -853,6 +884,17 @@ impl TargetFileReadContext {
                 &operations,
                 confirmed_invocation,
             )
+            .await
+    }
+
+    async fn inspect_policy(
+        &self,
+        request: &TargetChatRead<'_>,
+        local_names: &[&str],
+        confirmed_invocation: bool,
+    ) -> Result<FileReadAdmission, FileReadPolicyError> {
+        let captured = self.checked_tool_configuration(request).await?;
+        self.inspect_policy_with(request, &captured, local_names, confirmed_invocation)
             .await
     }
 

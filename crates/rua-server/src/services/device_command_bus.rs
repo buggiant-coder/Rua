@@ -985,14 +985,24 @@ pub(crate) enum DeviceCommandEnvelope {
     ChatHandoff(Box<super::conversation_input_intake::handoff::ChatHandoffCommand>),
     ChatMediaPrepare(ChatMediaPrepareCommand),
     AgentsInstructions(AgentsInstructionCommand),
-    ReadCheck(DeviceReadCheckRequest),
-    CancelFileOperation(DeviceReadCheckRequest),
-    ReadAllowedFile {
+    FileOperation {
         request: DeviceReadCheckRequest,
-        max_text_bytes: usize,
+        kind: FileOperationKind,
     },
     Project(ProjectDeviceCommand),
     Collaboration(CollaborationDeviceCommand),
+}
+
+/// Which file operation one authenticated `DeviceReadCheckRequest` asks the
+/// target Device to perform. All three variants share the same request envelope
+/// and the same route guards, so they travel as one command with a discriminator
+/// instead of three near-identical envelope variants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum FileOperationKind {
+    Check,
+    ReadAllowed { max_text_bytes: usize },
+    Cancel,
 }
 
 impl DeviceCommandEnvelope {
@@ -1034,7 +1044,10 @@ impl DeviceCommandEnvelope {
             Self::Terminal(command) => ("terminal", command.command_id.as_str()),
             Self::SyncTransfer(command) => ("sync_transfer", command.command_id.as_str()),
             Self::ChatMediaPrepare(command) => ("chat_media_prepare", command.command_id.as_str()),
-            Self::ReadAllowedFile { request, .. } if request.tool_name == "edit" => {
+            Self::FileOperation {
+                request,
+                kind: FileOperationKind::ReadAllowed { .. },
+            } if request.tool_name == "edit" => {
                 return Some(format!(
                     "file_edit:{}:{}",
                     request.operation_key(),
@@ -1048,9 +1061,7 @@ impl DeviceCommandEnvelope {
             | Self::ChatCommand(_)
             | Self::ChatTask(_)
             | Self::ChatHandoff(_)
-            | Self::ReadCheck(_)
-            | Self::ReadAllowedFile { .. }
-            | Self::CancelFileOperation(_)
+            | Self::FileOperation { .. }
             | Self::AgentsInstructions(_) => return None,
             Self::Project(command) => ("project", command.command_id.as_str()),
             Self::Collaboration(command) => ("collaboration", command.command_id.as_str()),
@@ -1605,9 +1616,7 @@ impl DeviceCommandHandler {
                         .into(),
                 };
             }
-            DeviceCommandEnvelope::ReadCheck(request)
-            | DeviceCommandEnvelope::CancelFileOperation(request)
-            | DeviceCommandEnvelope::ReadAllowedFile { request, .. }
+            DeviceCommandEnvelope::FileOperation { request, kind }
                 if validate_session_source(peer, &request.source_device_id).is_err()
                     || request.source_device_id.trim().is_empty()
                     || request.target_device_id != self.local_device_id
@@ -1618,16 +1627,7 @@ impl DeviceCommandHandler {
                         .and_then(serde_json::Value::as_str)
                         != Some(request.target_device_id.as_str()) =>
             {
-                return match envelope {
-                    DeviceCommandEnvelope::ReadAllowedFile { .. } => {
-                        DeviceCommandResponse::FileRead {
-                            response: DeviceFileReadReply::Policy(DeviceReadCheckReply::Denied),
-                        }
-                    }
-                    _ => DeviceCommandResponse::ReadCheck {
-                        response: DeviceReadCheckReply::Denied,
-                    },
-                };
+                return device_file_operation_denied(*kind);
             }
             DeviceCommandEnvelope::ChatTransfer(command)
                 if validate_session_source(peer, &command.context.call.source_device_id)
@@ -1855,44 +1855,45 @@ impl DeviceCommandHandler {
                     },
                 }
             }
-            DeviceCommandEnvelope::CancelFileOperation(request) => {
-                let reply = if let Some(context) = &self.read_check_context {
-                    match context.check_authority(&request.as_target_read()).await {
-                        Ok(()) => {
-                            let key = request.operation_key();
-                            // Retain a bounded cancellation receipt if Stop arrives before execution.
-                            let mut results = self.command_results.lock().await;
-                            results.insert(
-                                format!("file_cancel:{key}"),
-                                serde_json::to_vec(&request.arguments).unwrap_or_default(),
-                                DeviceCommandResponse::ReadCheck {
-                                    response: DeviceReadCheckReply::Unavailable,
-                                },
-                            );
-                            if let Some(cancel) = self.file_operations.lock().await.get(&key) {
-                                cancel.send_replace(true);
+            DeviceCommandEnvelope::FileOperation { request, kind } => match kind {
+                FileOperationKind::Cancel => {
+                    let reply = if let Some(context) = &self.read_check_context {
+                        match context.check_authority(&request.as_target_read()).await {
+                            Ok(()) => {
+                                let key = request.operation_key();
+                                // Retain a bounded cancellation receipt if Stop arrives before execution.
+                                let mut results = self.command_results.lock().await;
+                                results.insert(
+                                    format!("file_cancel:{key}"),
+                                    serde_json::to_vec(&request.arguments).unwrap_or_default(),
+                                    DeviceCommandResponse::ReadCheck {
+                                        response: DeviceReadCheckReply::Unavailable,
+                                    },
+                                );
+                                if let Some(cancel) = self.file_operations.lock().await.get(&key) {
+                                    cancel.send_replace(true);
+                                }
+                                DeviceReadCheckReply::Checked
                             }
-                            DeviceReadCheckReply::Checked
+                            Err(error) => error.into(),
                         }
-                        Err(error) => error.into(),
+                    } else {
+                        DeviceReadCheckReply::Unavailable
+                    };
+                    DeviceCommandResponse::ReadCheck { response: reply }
+                }
+                FileOperationKind::ReadAllowed { max_text_bytes } => {
+                    DeviceCommandResponse::FileRead {
+                        response: self.read_authorized_file(&request, max_text_bytes).await,
                     }
-                } else {
-                    DeviceReadCheckReply::Unavailable
-                };
-                DeviceCommandResponse::ReadCheck { response: reply }
-            }
-            DeviceCommandEnvelope::ReadAllowedFile {
-                request,
-                max_text_bytes,
-            } => DeviceCommandResponse::FileRead {
-                response: self.read_authorized_file(&request, max_text_bytes).await,
-            },
-            DeviceCommandEnvelope::ReadCheck(request) => DeviceCommandResponse::ReadCheck {
-                response: self
-                    .check_read_policy(&request)
-                    .await
-                    .err()
-                    .unwrap_or(DeviceReadCheckReply::Checked),
+                }
+                FileOperationKind::Check => DeviceCommandResponse::ReadCheck {
+                    response: self
+                        .check_read_policy(&request)
+                        .await
+                        .err()
+                        .unwrap_or(DeviceReadCheckReply::Checked),
+                },
             },
             DeviceCommandEnvelope::Project(command) => self.handle_project(command).await,
             DeviceCommandEnvelope::Collaboration(command) => {
@@ -4693,6 +4694,19 @@ pub async fn deliver_remote_chat_control_via_session(
     }
 }
 
+/// A file operation rejected before dispatch still answers in the shape its
+/// caller decodes, so route rejections never masquerade as a policy decision.
+fn device_file_operation_denied(kind: FileOperationKind) -> DeviceCommandResponse {
+    match kind {
+        FileOperationKind::ReadAllowed { .. } => DeviceCommandResponse::FileRead {
+            response: DeviceFileReadReply::Policy(DeviceReadCheckReply::Denied),
+        },
+        FileOperationKind::Check | FileOperationKind::Cancel => DeviceCommandResponse::ReadCheck {
+            response: DeviceReadCheckReply::Denied,
+        },
+    }
+}
+
 pub async fn deliver_read_check_via_session(
     session_manager: &rua_device_network::DeviceSessionManager,
     request: &DeviceReadCheckRequest,
@@ -4701,7 +4715,10 @@ pub async fn deliver_read_check_via_session(
     match deliver_envelope_via_session(
         session_manager,
         &request.target_device_id,
-        DeviceCommandEnvelope::ReadCheck(request.clone()),
+        DeviceCommandEnvelope::FileOperation {
+            request: request.clone(),
+            kind: FileOperationKind::Check,
+        },
         timeout,
     )
     .await?
@@ -4762,9 +4779,9 @@ pub async fn deliver_allowed_file_read_via_session(
     let delivered = deliver_envelope_via_session(
         session_manager,
         &request.target_device_id,
-        DeviceCommandEnvelope::ReadAllowedFile {
+        DeviceCommandEnvelope::FileOperation {
             request: request.clone(),
-            max_text_bytes,
+            kind: FileOperationKind::ReadAllowed { max_text_bytes },
         },
         timeout,
     )
@@ -4808,7 +4825,10 @@ pub(super) async fn cancel_file_operation_via_session(
     let _ = deliver_envelope_via_session(
         manager,
         &request.target_device_id,
-        DeviceCommandEnvelope::CancelFileOperation(request.clone()),
+        DeviceCommandEnvelope::FileOperation {
+            request: request.clone(),
+            kind: FileOperationKind::Cancel,
+        },
         Duration::from_secs(3),
     )
     .await;
@@ -5216,25 +5236,25 @@ async fn deliver_envelope_via_session(
     timeout: Duration,
 ) -> Result<DeviceCommandResponse, DeviceCommandDeliveryError> {
     let payload = serde_json::to_vec(&envelope)?;
-    // Neither half of a one-time approval check can be repeated after a lost reply.
-    let response_bytes = match envelope {
-        DeviceCommandEnvelope::ReadCheck(_)
-        | DeviceCommandEnvelope::AgentsInstructions(_)
-        | DeviceCommandEnvelope::CancelFileOperation(_)
-        | DeviceCommandEnvelope::ReadAllowedFile { .. }
-        | DeviceCommandEnvelope::ConversationControl(ConversationControlDeviceCommand {
-            action: ConversationControlDeviceAction::ClaimReadApproval { .. },
-            ..
-        }) => {
-            session_manager
-                .command_once_to(target_device_id, &payload, timeout)
-                .await?
-        }
-        _ => {
-            session_manager
-                .command_to(target_device_id, &payload, timeout)
-                .await?
-        }
+    // A file operation may change approval state or cancel in-flight work, so it
+    // must never be replayed after a lost reply.
+    let one_time = matches!(
+        envelope,
+        DeviceCommandEnvelope::FileOperation { .. }
+            | DeviceCommandEnvelope::AgentsInstructions(_)
+            | DeviceCommandEnvelope::ConversationControl(ConversationControlDeviceCommand {
+                action: ConversationControlDeviceAction::ClaimReadApproval { .. },
+                ..
+            })
+    );
+    let response_bytes = if one_time {
+        session_manager
+            .command_once_to(target_device_id, &payload, timeout)
+            .await?
+    } else {
+        session_manager
+            .command_to(target_device_id, &payload, timeout)
+            .await?
     };
     let response: DeviceCommandResponse = serde_json::from_slice(&response_bytes)?;
     match response {
