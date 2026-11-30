@@ -66,7 +66,7 @@ impl Peer {
         wrap: impl FnOnce(Arc<DeviceCommandHandler>) -> Arc<dyn DeviceSessionCommandHandler>,
     ) -> Self {
         let dir = TempDir::new().unwrap();
-        let state = AppState::from_tempdir(dir.path().into(), ServerProfile::Test);
+        let state = test_state(dir.path().to_path_buf());
         // Install one paired runtime explicitly. A secret present during
         // AppState construction would eagerly bind a second docs store.
         secret.save(&dir.path().join("sync")).unwrap();

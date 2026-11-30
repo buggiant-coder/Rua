@@ -71,7 +71,7 @@ fn start(state: &AppState) -> ConversationActiveTurnStart {
 #[tokio::test]
 async fn prepared_rejects_new_input_configuration_and_direct_turn_start_but_abort_reopens() {
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let (store, record) = prepared(&state).await;
     let before = store.load_chat_header(CHAT_ID).await.unwrap().unwrap();
     assert!(state
@@ -132,7 +132,7 @@ async fn prepared_rejects_new_input_configuration_and_direct_turn_start_but_abor
 #[tokio::test]
 async fn recreated_authority_reads_released_fence_from_disk_with_old_header() {
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let (store, record) = prepared(&state).await;
     store
         .release_chat_handoff(CHAT_ID, &record.handoff_id)
@@ -164,7 +164,7 @@ async fn prepared_rejects_history_mutations_before_any_stored_history_changes() 
     };
     use tower::ServiceExt;
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let (store, _) = prepared(&state).await;
     let before = store.load_chat_header(CHAT_ID).await.unwrap().unwrap();
     let turns = store.read_turn_range(CHAT_ID, 1, usize::MAX).await.unwrap();
@@ -235,7 +235,7 @@ fn watch(id: &str) -> rua_task::TaskWatchOutputNotification {
 #[tokio::test]
 async fn activity_only_note_waits_for_handoff_and_only_durable_duplicates_acknowledge() {
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let (store, record) = prepared(&state).await;
     assert!(state
         .conversation_input_intake
@@ -310,7 +310,7 @@ impl rua_task::TaskRunner for Completes {
 async fn suppressed_terminal_result_keeps_outbox_until_handoff_allows_durable_append() {
     use rua_task::TaskNotificationSink;
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let (store, record) = prepared(&state).await;
     store
         .set_collaboration_wake_suppressed(CHAT_ID, true)

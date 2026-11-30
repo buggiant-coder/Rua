@@ -56,6 +56,18 @@ fn local_device_id(state: &AppState) -> String {
         .expect("test Device identity")
 }
 
+/// Build a test `AppState` whose authentication is explicitly disabled.
+///
+/// `from_tempdir` leaves authentication on, so a request without a credential
+/// is rejected with 401. These fixtures exercise intake routing and handoff
+/// publication rather than the auth surface, so they mirror `--no-auth`
+/// explicitly — the same opt-out `tests/contract_auth_http/support.rs` uses.
+fn test_state(data_dir: impl Into<std::path::PathBuf>) -> AppState {
+    let mut state = AppState::from_tempdir(data_dir.into(), ServerProfile::Test);
+    state.auth = Arc::new(rua_server::auth::AuthService::new_disabled());
+    state
+}
+
 async fn seed_model_switch_provider(state: &AppState, id: &str, models: &[&str]) {
     state
         .provider_cells
@@ -149,7 +161,7 @@ async fn capture_fixture_configuration(state: &AppState, chat_id: &str) {
 #[tokio::test]
 async fn authority_intake_owns_acp_binding_persistence() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "ACP authority persistence").await;
     let runtime = state
         .registry
@@ -203,7 +215,7 @@ async fn authority_intake_owns_acp_binding_persistence() {
 #[tokio::test]
 async fn remote_first_input_cannot_recreate_a_deleted_chat() {
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let address = ChatAddress::new(CHAT_ID);
     rua_session::chat_deletion::ChatDeleteIntentStore::from_rua_root(&state.rua_root)
         .persist(&address)
@@ -230,7 +242,7 @@ async fn remote_first_input_cannot_recreate_a_deleted_chat() {
 #[tokio::test]
 async fn remote_input_rejects_stale_authority_epoch() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let runtime = state
         .registry
         .get_or_create("default")
@@ -268,7 +280,7 @@ async fn remote_input_rejects_stale_authority_epoch() {
 #[tokio::test]
 async fn remote_input_queues_on_busy_target() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "Remote CLI busy").await;
     let target_device_id = local_device_id(&state);
     let key = stream_key();
@@ -581,7 +593,7 @@ fn intake(state: &AppState) -> ConversationInputIntake {
 #[tokio::test]
 async fn intake_rejects_invalid_chat_id() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
 
     let outcome = intake(&state)
         .submit_delivery("default", request("not-a-uuid", "hello"))
@@ -598,7 +610,7 @@ async fn intake_rejects_invalid_chat_id() {
 #[tokio::test]
 async fn intake_generated_chat_persists_default_model() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     state
         .provider_manager
         .store_default_model(DefaultModel {
@@ -637,7 +649,7 @@ async fn incomplete_replica_submit_never_materializes_local_authority() {
     // A replica that has a Chat record but no Conversation Authority placement
     // must not be promoted into this Device's authority by a submission.
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let runtime = state
         .registry
         .get_or_create("default")
@@ -680,7 +692,7 @@ async fn incomplete_replica_submit_never_materializes_local_authority() {
 #[tokio::test]
 async fn expected_epoch_without_replica_rejects_before_creating_chat() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let mut input = request(CHAT_ID, "hello");
     input.extra.insert(
         "expected_authority_epoch".into(),
@@ -702,7 +714,7 @@ async fn expected_epoch_without_replica_rejects_before_creating_chat() {
 #[tokio::test]
 async fn index_only_replica_submit_does_not_recreate_authority() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "partial replica").await;
     let runtime = state.registry.get_or_create("default").await.unwrap();
     let workspace = runtime.chat_workspace_dir();
@@ -725,7 +737,7 @@ async fn index_only_replica_submit_does_not_recreate_authority() {
 #[tokio::test]
 async fn intake_enqueues_new_local_input() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
 
     let outcome = intake(&state)
         .submit_delivery("default", request(CHAT_ID, "hello"))
@@ -744,7 +756,7 @@ async fn intake_enqueues_new_local_input() {
 #[tokio::test]
 async fn rejected_first_input_does_not_materialize_agent_chat() {
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     state.wait_platform_initialization().await.unwrap();
     state.conversation_authority.begin_draining("default").await;
     let outcome = intake(&state)
@@ -772,7 +784,7 @@ async fn rejected_first_input_does_not_materialize_agent_chat() {
 #[tokio::test]
 async fn invalid_initial_acp_is_rejected_before_materialization() {
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     state.wait_platform_initialization().await.unwrap();
     let mut input = request(CHAT_ID, "first ACP input");
     input.extra.insert(
@@ -796,7 +808,7 @@ async fn invalid_initial_acp_is_rejected_before_materialization() {
 #[tokio::test]
 async fn rejected_remote_first_agent_input_does_not_materialize_chat() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     state.wait_platform_initialization().await.unwrap();
     state.conversation_authority.begin_draining("default").await;
     let target_device_id = local_device_id(&state);
@@ -833,7 +845,7 @@ async fn rejected_remote_first_agent_input_does_not_materialize_chat() {
 #[tokio::test]
 async fn accepted_remote_first_agent_input_materializes_chat_and_turn() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let target_device_id = local_device_id(&state);
     let mut remote = remote_request_to(
         CHAT_ID,
@@ -883,7 +895,7 @@ async fn accepted_remote_first_agent_input_materializes_chat_and_turn() {
 #[tokio::test]
 async fn unregistered_bytes_and_a_claimed_digest_cannot_authorize_a_first_attachment() {
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     state.wait_platform_initialization().await.unwrap();
     let target = local_device_id(&state);
     let mut remote = remote_request_to(CHAT_ID, "corrupt-first-media", 1, "inspect", &target);
@@ -934,7 +946,7 @@ async fn unregistered_bytes_and_a_claimed_digest_cannot_authorize_a_first_attach
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_first_agent_inputs_keep_the_winner_configuration() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_model_switch_provider(&state, "fixture", &["model-a", "model-b"]).await;
     state.wait_platform_initialization().await.unwrap();
     let model_overrides = Arc::new(tokio::sync::Mutex::new(Vec::new()));
@@ -1028,7 +1040,7 @@ async fn concurrent_first_agent_inputs_keep_the_winner_configuration() {
 #[tokio::test]
 async fn intake_accepts_session_authority_without_chat_index() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let workspace = temp.path().join("chats");
     let device_id = local_device_id(&state);
     let now = "2026-07-20T00:00:00Z".to_string();
@@ -1072,7 +1084,7 @@ async fn intake_accepts_session_authority_without_chat_index() {
 #[tokio::test]
 async fn submit_delivery_reports_local_authority_transport() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
 
     let outcome = intake(&state)
         .submit_delivery("default", request(CHAT_ID, "hello delivery"))
@@ -1098,7 +1110,7 @@ async fn submit_delivery_reports_local_authority_transport() {
 #[tokio::test]
 async fn submit_delivery_reports_remote_authority_transport() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let workspace = temp.path().join("chats");
     materialize_targeted_chat(
         &workspace,
@@ -1168,7 +1180,7 @@ async fn submit_delivery_reports_remote_authority_transport() {
 #[tokio::test]
 async fn local_submit_uses_authority_header_model_and_ignores_request_metadata() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let model_override = Arc::new(tokio::sync::Mutex::new(None));
     let started = Arc::new(tokio::sync::Notify::new());
     state
@@ -1274,7 +1286,7 @@ async fn local_submit_uses_authority_header_model_and_ignores_request_metadata()
 #[tokio::test]
 async fn queued_turn_reads_latest_authority_header_model_at_execution() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_model_switch_provider(
         &state,
         "target-provider",
@@ -1372,7 +1384,7 @@ async fn queued_turn_reads_latest_authority_header_model_at_execution() {
 #[tokio::test]
 async fn remote_conversation_input_uses_target_authority_chat_model_slot() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let target_device_id = state
         .sync_device
         .read()
@@ -1452,7 +1464,7 @@ async fn remote_conversation_input_uses_target_authority_chat_model_slot() {
 #[tokio::test]
 async fn local_submit_binds_authority_snapshot_to_canonical_turn_identity() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let release = Arc::new(tokio::sync::Notify::new());
     state
         .registry
@@ -1495,7 +1507,7 @@ async fn local_submit_binds_authority_snapshot_to_canonical_turn_identity() {
 #[tokio::test]
 async fn active_agent_turn_keeps_model_and_thinking_captured_at_acceptance() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_model_switch_provider(&state, "fixture", &["model-a", "model-b"]).await;
     seed_local_authority(&state, CHAT_ID, "Frozen model").await;
     let scope_store = ChatStore::resolve(temp.path(), chat_address());
@@ -1631,7 +1643,7 @@ async fn active_agent_turn_keeps_model_and_thinking_captured_at_acceptance() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_local_submits_do_not_leave_silent_user_only_turns() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let chats = [
         "00000000-0000-0000-0000-000000009931",
         "00000000-0000-0000-0000-000000009932",
@@ -1693,7 +1705,7 @@ async fn concurrent_local_submits_do_not_leave_silent_user_only_turns() {
 #[tokio::test]
 async fn intake_marks_acp_bound_chat_as_acp_driver() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let workspace = temp.path().join("chats");
     let device_id = local_device_id(&state);
     materialize_targeted_chat(
@@ -1750,7 +1762,7 @@ async fn intake_marks_acp_bound_chat_as_acp_driver() {
 #[tokio::test]
 async fn acp_passive_queue_uses_conversation_authority_not_stream_pending() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "ACP authority").await;
     let key = stream_key();
     let (_producer_id, _cancel_rx) = state.streams.register_active_keyed(&key).await;
@@ -1783,7 +1795,7 @@ async fn acp_passive_queue_uses_conversation_authority_not_stream_pending() {
 #[tokio::test]
 async fn acp_send_now_targets_queued_input_and_signals_active_producer() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "ACP Send Now authority").await;
     let key = stream_key();
     let (_producer_id, cancel_rx) = state.streams.register_active_keyed(&key).await;
@@ -1843,7 +1855,7 @@ async fn acp_send_now_targets_queued_input_and_signals_active_producer() {
 #[tokio::test]
 async fn local_producer_exit_clears_authority_snapshot() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
 
     let outcome = intake(&state)
         .submit_delivery("default", request(CHAT_ID, "hello without model"))
@@ -1906,7 +1918,7 @@ async fn local_producer_exit_clears_authority_snapshot() {
 #[tokio::test]
 async fn agent_scoped_submit_persists_compact_turn_agent_assignment() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
 
     let outcome = intake(&state)
         .submit_delivery("default", request(CHAT_ID, "capture agent assignment"))
@@ -1946,7 +1958,7 @@ async fn agent_scoped_submit_persists_compact_turn_agent_assignment() {
 #[tokio::test]
 async fn panicking_runtime_clears_authority_and_persists_failed_terminal() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     state
         .registry
         .get_or_create("default")
@@ -2016,7 +2028,7 @@ async fn panicking_runtime_clears_authority_and_persists_failed_terminal() {
 #[tokio::test]
 async fn intake_queues_to_existing_active_authority_queue() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "Queued authority").await;
     let key = stream_key();
     let (_producer_id, _cancel_rx) = state.streams.register_active_keyed(&key).await;
@@ -2083,7 +2095,7 @@ async fn intake_queues_to_existing_active_authority_queue() {
 #[tokio::test]
 async fn task_watch_output_continues_active_turn_at_boundary_without_user_interjection() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "Task Watch authority").await;
     let key = stream_key();
     let (_producer_id, mut cancel_rx) = state.streams.register_active_keyed(&key).await;
@@ -2158,7 +2170,7 @@ async fn task_watch_output_continues_active_turn_at_boundary_without_user_interj
 #[tokio::test]
 async fn task_watch_delivery_waits_for_notification_turn_completion() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "Task Watch receipt").await;
     let first_started = Arc::new(tokio::sync::Notify::new());
     let release_first = Arc::new(tokio::sync::Notify::new());
@@ -2213,7 +2225,7 @@ async fn task_watch_delivery_waits_for_notification_turn_completion() {
 #[tokio::test]
 async fn delegated_task_watch_output_does_not_interrupt_the_parent_turn() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "Delegated Task Watch authority").await;
     let key = stream_key();
     let (_producer_id, mut cancel_rx) = state.streams.register_active_keyed(&key).await;
@@ -2292,7 +2304,7 @@ async fn delegated_task_watch_output_does_not_interrupt_the_parent_turn() {
 #[tokio::test]
 async fn intake_queues_existing_active_authority() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "CLI busy authority").await;
     let key = stream_key();
     let (_producer_id, _cancel_rx) = state.streams.register_active_keyed(&key).await;
@@ -2332,7 +2344,7 @@ async fn intake_queues_existing_active_authority() {
 #[tokio::test]
 async fn submit_delivery_rejects_orphan_active_turn_without_durable_placement() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     state
         .conversation_authority
         .start_active_turn(ConversationActiveTurnStart {
@@ -2374,7 +2386,7 @@ async fn submit_delivery_rejects_orphan_active_turn_without_durable_placement() 
 #[tokio::test]
 async fn local_producer_drains_next_input_from_conversation_authority_queue() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let store = WorkspaceSessionStore::new(temp.path().join("chats"));
     let mut live_subscription = state
         .active_stream_broadcast_hub
@@ -2533,7 +2545,7 @@ async fn local_producer_drains_next_input_from_conversation_authority_queue() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_started_producer_drains_local_and_remote_followups_from_one_authority_queue() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let store = WorkspaceSessionStore::new(temp.path().join("chats"));
     let target_device_id = state
         .sync_device
@@ -2652,7 +2664,7 @@ async fn remote_started_producer_drains_local_and_remote_followups_from_one_auth
 #[tokio::test]
 async fn local_stop_waits_for_terminal_handoff_before_success() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "Local stop handoff").await;
     let key = stream_key();
     let (producer_id, mut cancel_rx) = state.streams.register_active_keyed(&key).await;
@@ -2713,7 +2725,7 @@ async fn local_stop_waits_for_terminal_handoff_before_success() {
 #[tokio::test]
 async fn local_stop_without_authority_snapshot_does_not_treat_stream_as_business_turn() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let key = stream_key();
     let (_producer_id, _cancel_rx) = state.streams.register_active_keyed(&key).await;
 
@@ -2731,7 +2743,7 @@ async fn local_stop_without_authority_snapshot_does_not_treat_stream_as_business
 #[tokio::test]
 async fn local_interject_requires_authority_snapshot() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let key = stream_key();
     let (_producer_id, _cancel_rx) = state.streams.register_active_keyed(&key).await;
 
@@ -2748,7 +2760,7 @@ async fn local_interject_requires_authority_snapshot() {
 #[tokio::test]
 async fn local_submit_with_active_authority_queues_through_authority() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "Local authority").await;
     let key = stream_key();
     let (_producer_id, _cancel_rx) = state.streams.register_active_keyed(&key).await;
@@ -2780,7 +2792,7 @@ async fn local_submit_with_active_authority_queues_through_authority() {
 #[tokio::test]
 async fn panicked_producer_persists_failed_terminal_fact_and_drains_stream() {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let key = stream_key();
     let turn_id = "turn-panic-finalizer";
     let store = WorkspaceSessionStore::new(temp.path().join("chats"));
@@ -2916,7 +2928,7 @@ fn session_sync(state: &AppState) -> SessionSyncEmitter {
 #[tokio::test]
 async fn local_stop_preserves_user_queue_and_background_observations() {
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     let key = stream_key();
     let (_, mut cancel) = state.streams.register_active_keyed(&key).await;
     state
@@ -2987,7 +2999,7 @@ async fn local_stop_preserves_user_queue_and_background_observations() {
 async fn remote_task_references_preserve_unknown_work_and_only_waiting_approval_blocks_switch() {
     use rua_session::task_refs::ChatTaskRef;
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().into(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "Remote Task sources").await;
     let store = WorkspaceSessionStore::new(state.chat_workspace().as_path());
     let chat_dir = store.chat_dir(CHAT_ID);
@@ -3108,7 +3120,7 @@ impl rua_task::TaskRunner for TaskReferenceCaptureRunner {
 async fn task_activity_captures_persistent_target_evidence_for_approval_and_terminal() {
     use rua_session::task_refs::ChatTaskRef;
     let temp = TempDir::new().unwrap();
-    let state = AppState::from_tempdir(temp.path().into(), ServerProfile::Test);
+    let state = test_state(temp.path().to_path_buf());
     seed_local_authority(&state, CHAT_ID, "Task evidence").await;
     let sink = Arc::new(
         rua_server::services::task_notification::ServerTaskNotificationSink::new(

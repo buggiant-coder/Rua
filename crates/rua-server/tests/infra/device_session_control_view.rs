@@ -95,6 +95,21 @@ use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
+/// Build a test `AppState` whose authentication is explicitly disabled.
+///
+/// `from_tempdir` leaves authentication on: `AuthService::is_enabled` is driven
+/// only by the `--no-auth` opt-out, so a request that carries no credential is
+/// rejected with 401. These fixtures exercise routing, publication and
+/// authority logic rather than the auth surface itself, so they mirror
+/// `--no-auth` explicitly — exactly what `tests/contract_auth_http/support.rs`
+/// does with `AuthService::new_disabled()`. Nothing about the production
+/// profile changes; only this test fixture opts out.
+fn test_state(data_dir: impl Into<PathBuf>) -> AppState {
+    let mut state = AppState::from_tempdir(data_dir.into(), ServerProfile::Test);
+    state.auth = Arc::new(rua_server::auth::AuthService::new_disabled());
+    state
+}
+
 #[path = "device_session_control_view/approved_phone_file.rs"]
 mod approved_phone_file;
 
@@ -1408,7 +1423,7 @@ async fn seed_fixture_provider_with_protocol(
 #[tokio::test]
 async fn responses_protocol_normalizes_effort_without_provider_or_model_catalog_entries() {
     let state_dir = TempDir::new().expect("state tempdir");
-    let state = AppState::from_tempdir(state_dir.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(state_dir.path().to_path_buf());
     seed_fixture_provider_with_protocol(
         &state,
         vec![fixture_provider_model("custom-reasoning-model")],
@@ -1564,7 +1579,7 @@ fn command_handler(state: &AppState, target_device_id: &str) -> DeviceCommandHan
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn project_live_target_resolves_membership_by_chat_id() {
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     let target_device_id =
         rua_server::services::device_context::current_sync_device_id(&target_state.sync_device)
             .expect("target Device identity");
@@ -1629,11 +1644,11 @@ async fn project_live_target_resolves_membership_by_chat_id() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_project_live_replays_one_activity_to_two_viewer_devices() {
     let first_dir = TempDir::new().expect("first viewer state");
-    let first_state = AppState::from_tempdir(first_dir.path().to_path_buf(), ServerProfile::Test);
+    let first_state = test_state(first_dir.path().to_path_buf());
     let second_dir = TempDir::new().expect("second viewer state");
-    let second_state = AppState::from_tempdir(second_dir.path().to_path_buf(), ServerProfile::Test);
+    let second_state = test_state(second_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     let network_secret = [95; 32];
     let target_device_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[97; 32])).local_device_id(),
@@ -1886,9 +1901,9 @@ async fn remote_project_live_replays_one_activity_to_two_viewer_devices() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_project_stop_and_queue_controls_do_not_require_controller_chat_storage() {
     let source_dir = TempDir::new().expect("source state");
-    let source_state = AppState::from_tempdir(source_dir.path().to_path_buf(), ServerProfile::Test);
+    let source_state = test_state(source_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     let network_secret = [101; 32];
     let target_sync_identity: rua_sync::identity::DeviceIdentity =
         serde_json::from_value(serde_json::json!({"secret_bytes": vec![103_u8; 32]}))
@@ -2329,9 +2344,9 @@ async fn remote_project_stop_and_queue_controls_do_not_require_controller_chat_s
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_project_model_reasoning_and_options_use_resource_authority() {
     let source_dir = TempDir::new().expect("source state");
-    let source_state = AppState::from_tempdir(source_dir.path().to_path_buf(), ServerProfile::Test);
+    let source_state = test_state(source_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     let mut reasoning_model = fixture_provider_model("reasoning-model");
     reasoning_model.thinking_param_style = Some("effort".to_string());
     reasoning_model.reasoning_effort_options =
@@ -2704,9 +2719,9 @@ async fn remote_project_model_reasoning_and_options_use_resource_authority() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_project_approval_and_acp_use_resource_authority_without_controller_storage() {
     let source_dir = TempDir::new().expect("source state");
-    let source_state = AppState::from_tempdir(source_dir.path().to_path_buf(), ServerProfile::Test);
+    let source_state = test_state(source_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     let network_secret = [107; 32];
     let target_sync_identity: rua_sync::identity::DeviceIdentity =
         serde_json::from_value(serde_json::json!({
@@ -3375,9 +3390,9 @@ async fn remote_project_approval_and_acp_use_resource_authority_without_controll
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn collaboration_device_command_is_idempotent_epoch_gated_and_rebuilds_project_resource() {
     let source_dir = TempDir::new().expect("source state");
-    let source_state = AppState::from_tempdir(source_dir.path().to_path_buf(), ServerProfile::Test);
+    let source_state = test_state(source_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     let network_secret = [117; 32];
     let target_sync_identity: rua_sync::identity::DeviceIdentity =
         serde_json::from_value(serde_json::json!({ "secret_bytes": vec![119_u8; 32] })).unwrap();
@@ -3794,11 +3809,11 @@ async fn collaboration_device_command_is_idempotent_epoch_gated_and_rebuilds_pro
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_project_agent_switch_is_live_for_two_viewers_with_replicated_headers() {
     let first_dir = TempDir::new().expect("first controller state");
-    let first_state = AppState::from_tempdir(first_dir.path().to_path_buf(), ServerProfile::Test);
+    let first_state = test_state(first_dir.path().to_path_buf());
     let second_dir = TempDir::new().expect("second controller state");
-    let second_state = AppState::from_tempdir(second_dir.path().to_path_buf(), ServerProfile::Test);
+    let second_state = test_state(second_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     install_test_device(&first_state, 111);
     install_test_device(&second_state, 113);
     install_test_device(&target_state, 112);
@@ -4094,9 +4109,9 @@ async fn remote_project_agent_switch_is_live_for_two_viewers_with_replicated_hea
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_project_variant_and_rollback_are_live_without_controller_storage() {
     let source_dir = TempDir::new().expect("controller state");
-    let source_state = AppState::from_tempdir(source_dir.path().to_path_buf(), ServerProfile::Test);
+    let source_state = test_state(source_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     let network_secret = [120; 32];
     let target_device_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[122; 32])).local_device_id(),
@@ -4385,9 +4400,9 @@ async fn remote_project_variant_and_rollback_are_live_without_controller_storage
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn removed_remote_project_background_tool_route_does_not_transfer_execution() {
     let source_dir = TempDir::new().expect("controller state");
-    let source_state = AppState::from_tempdir(source_dir.path().to_path_buf(), ServerProfile::Test);
+    let source_state = test_state(source_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     let network_secret = [123; 32];
     let target_sync_identity: rua_sync::identity::DeviceIdentity =
         serde_json::from_value(serde_json::json!({
@@ -4581,11 +4596,11 @@ async fn removed_remote_project_background_tool_route_does_not_transfer_executio
 async fn remote_project_first_submit_materializes_on_selected_device() {
     let source_dir = TempDir::new().expect("source state");
     let mut source_state =
-        AppState::from_tempdir(source_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(source_dir.path().to_path_buf());
     let second_dir = TempDir::new().expect("second viewer state");
-    let second_state = AppState::from_tempdir(second_dir.path().to_path_buf(), ServerProfile::Test);
+    let second_state = test_state(second_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().to_path_buf(), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().to_path_buf());
     install_test_device(&source_state, 92);
     install_test_device(&second_state, 94);
     install_test_device(&target_state, 93);
@@ -6039,14 +6054,14 @@ async fn remote_project_turns_use_execution_cwd_and_do_not_scan_resource_directo
     const PROJECT_SKILL_MARKER: &str = "RESOURCE_PROJECT_SKILL_BODY_13B2";
 
     let source_dir = TempDir::new().expect("source state");
-    let source_state = AppState::from_tempdir(source_dir.path().join("data"), ServerProfile::Test);
+    let source_state = test_state(source_dir.path().join("data"));
     std::fs::write(
         source_state.rua_root.join("AGENTS.md"),
         CONTROLLER_MARKER.as_bytes(),
     )
     .expect("controller instructions");
     let target_dir = TempDir::new().expect("target state");
-    let target_state = AppState::from_tempdir(target_dir.path().join("data"), ServerProfile::Test);
+    let target_state = test_state(target_dir.path().join("data"));
     install_test_device(&source_state, 102);
     install_test_device(&target_state, 103);
     let execution_directory = target_dir.path().join("explicit-work-directory");
@@ -6347,7 +6362,7 @@ impl AcpChatController for TestAcpController {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repeated_control_view_reads_reuse_one_device_session_generation() {
     let state_dir = TempDir::new().expect("state tempdir");
-    let state = AppState::from_tempdir(state_dir.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(state_dir.path().to_path_buf());
     let mut available_model = fixture_provider_model("available");
     available_model.thinking_param_style = Some("effort".to_string());
     available_model.reasoning_effort_options =
@@ -6866,7 +6881,7 @@ async fn repeated_control_view_reads_reuse_one_device_session_generation() {
 async fn remote_acp_lifecycle_persists_binding_on_authority_device() {
     let target_state_dir = TempDir::new().expect("target state tempdir");
     let target_state =
-        AppState::from_tempdir(target_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(target_state_dir.path().to_path_buf());
     let target_runtime = target_state
         .registry
         .get_or_create("default")
@@ -6994,10 +7009,10 @@ async fn remote_acp_lifecycle_persists_binding_on_authority_device() {
 async fn remote_live_sends_initial_control_before_replay() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
     let source_state =
-        AppState::from_tempdir(source_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(source_state_dir.path().to_path_buf());
     let target_state_dir = TempDir::new().expect("target state tempdir");
     let target_state =
-        AppState::from_tempdir(target_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(target_state_dir.path().to_path_buf());
     let network_secret = [52; 32];
     let target_device_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[54; 32])).local_device_id(),
@@ -7112,10 +7127,10 @@ async fn remote_live_sends_initial_control_before_replay() {
 async fn failed_chat_live_recovers_when_another_chat_connects_the_shared_session() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
     let source_state =
-        AppState::from_tempdir(source_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(source_state_dir.path().to_path_buf());
     let target_state_dir = TempDir::new().expect("target state tempdir");
     let target_state =
-        AppState::from_tempdir(target_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(target_state_dir.path().to_path_buf());
     let network_secret = [58; 32];
     let target_device_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[60; 32])).local_device_id(),
@@ -7269,10 +7284,10 @@ async fn failed_chat_live_recovers_when_another_chat_connects_the_shared_session
 async fn synced_placement_wake_reconnects_remote_live_without_retry_timer() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
     let source_state =
-        AppState::from_tempdir(source_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(source_state_dir.path().to_path_buf());
     let target_state_dir = TempDir::new().expect("target state tempdir");
     let target_state =
-        AppState::from_tempdir(target_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(target_state_dir.path().to_path_buf());
     let wake_hub = ChatActivityWakeHub::new();
     let live_hub = Arc::new(ActiveStreamBroadcastHub::new());
     let network_secret = [61; 32];
@@ -7424,11 +7439,11 @@ async fn synced_placement_wake_reconnects_remote_live_without_retry_timer() {
 async fn higher_epoch_wake_interrupts_only_the_old_live_route() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
     let source_state =
-        AppState::from_tempdir(source_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(source_state_dir.path().to_path_buf());
     let old_state_dir = TempDir::new().expect("old authority state tempdir");
-    let old_state = AppState::from_tempdir(old_state_dir.path().to_path_buf(), ServerProfile::Test);
+    let old_state = test_state(old_state_dir.path().to_path_buf());
     let new_state_dir = TempDir::new().expect("new authority state tempdir");
-    let new_state = AppState::from_tempdir(new_state_dir.path().to_path_buf(), ServerProfile::Test);
+    let new_state = test_state(new_state_dir.path().to_path_buf());
     let wake_hub = ChatActivityWakeHub::new();
     let old_live_hub = Arc::new(ActiveStreamBroadcastHub::new());
     let new_live_hub = Arc::new(ActiveStreamBroadcastHub::new());
@@ -7624,9 +7639,9 @@ async fn higher_epoch_wake_interrupts_only_the_old_live_route() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn legacy_authority_adopt_cannot_bypass_cooperative_handoff() {
     let source_state_dir = TempDir::new().unwrap();
-    let source_state = AppState::from_tempdir(source_state_dir.path().into(), ServerProfile::Test);
+    let source_state = test_state(source_state_dir.path().to_path_buf());
     let target_state_dir = TempDir::new().unwrap();
-    let target_state = AppState::from_tempdir(target_state_dir.path().into(), ServerProfile::Test);
+    let target_state = test_state(target_state_dir.path().to_path_buf());
     let source_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[56; 32])).local_device_id(),
     );
@@ -7749,14 +7764,11 @@ async fn legacy_authority_adopt_cannot_bypass_cooperative_handoff() {
 async fn confirmed_placement_projection_clears_stale_queue_and_redirects_attached_and_late_clients()
 {
     let controller_state_dir = TempDir::new().expect("controller state tempdir");
-    let controller_state = AppState::from_tempdir(
-        controller_state_dir.path().to_path_buf(),
-        ServerProfile::Test,
-    );
+    let controller_state = test_state(controller_state_dir.path().to_path_buf());
     let old_state_dir = TempDir::new().expect("old authority state tempdir");
-    let old_state = AppState::from_tempdir(old_state_dir.path().to_path_buf(), ServerProfile::Test);
+    let old_state = test_state(old_state_dir.path().to_path_buf());
     let new_state_dir = TempDir::new().expect("new authority state tempdir");
-    let new_state = AppState::from_tempdir(new_state_dir.path().to_path_buf(), ServerProfile::Test);
+    let new_state = test_state(new_state_dir.path().to_path_buf());
     seed_fixture_provider(&new_state, vec![fixture_provider_model("available")]).await;
 
     let network_secret = [75; 32];
@@ -8392,10 +8404,10 @@ async fn confirmed_placement_projection_clears_stale_queue_and_redirects_attache
 async fn redirect_verification_rejects_a_second_redirect_without_updating_local_index() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
     let source_state =
-        AppState::from_tempdir(source_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(source_state_dir.path().to_path_buf());
     let target_state_dir = TempDir::new().expect("target state tempdir");
     let target_state =
-        AppState::from_tempdir(target_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(target_state_dir.path().to_path_buf());
     let network_secret = [80; 32];
     let source_device_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[81; 32])).local_device_id(),
@@ -8544,7 +8556,7 @@ async fn handoff_rejects_active_turn_and_acp_at_the_current_authority() {
 async fn remote_model_control_is_normalized_and_persisted_on_authority() {
     let target_state_dir = TempDir::new().expect("target state tempdir");
     let target_state =
-        AppState::from_tempdir(target_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(target_state_dir.path().to_path_buf());
     let mut old_model = fixture_provider_model("old-model");
     old_model.thinking_param_style = Some("budget".to_string());
     old_model.thinking_budget_range = Some([1, 8_192]);
@@ -8864,7 +8876,7 @@ async fn agent_chat_model_and_authority_switch_matrix_accepts_input() {
 async fn remote_chat_options_update_authority_runtime_and_control_view() {
     let target_state_dir = TempDir::new().expect("target state tempdir");
     let target_state =
-        AppState::from_tempdir(target_state_dir.path().to_path_buf(), ServerProfile::Test);
+        test_state(target_state_dir.path().to_path_buf());
     let network_secret = [71; 32];
     install_test_device(&target_state, 73);
     let target_device_id = hex::encode(
@@ -9037,7 +9049,7 @@ async fn remote_chat_options_update_authority_runtime_and_control_view() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_waits_for_handoff_and_duplicate_command_does_not_stop_later_turn() {
     let state_dir = TempDir::new().expect("state tempdir");
-    let state = AppState::from_tempdir(state_dir.path().to_path_buf(), ServerProfile::Test);
+    let state = test_state(state_dir.path().to_path_buf());
     let network_secret = [27; 32];
     let target_device_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[28; 32])).local_device_id(),
@@ -10885,12 +10897,14 @@ impl DeviceSessionCommandHandler for FileReadRecorder {
     async fn handle_command_from(&self, peer: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
         let envelope: serde_json::Value =
             serde_json::from_slice(payload).map_err(|error| error.to_string())?;
-        if envelope["command"] == "read_allowed_file" {
+        let is_read_allowed_file = envelope["command"] == "file_operation"
+            && envelope["payload"]["kind"]["read_allowed"].is_object();
+        if is_read_allowed_file {
             let request = serde_json::from_value(envelope["payload"]["request"].clone())
                 .map_err(|error| error.to_string())?;
             self.requests.lock().unwrap().push(request);
         }
-        let held_edit = envelope["command"] == "read_allowed_file"
+        let held_edit = is_read_allowed_file
             && envelope["payload"]["request"]["tool_name"] == "edit"
             && !envelope["payload"]["request"]["confirmation"].is_null()
             && self.hold_next_edit.swap(false, Ordering::SeqCst);
@@ -10902,10 +10916,10 @@ impl DeviceSessionCommandHandler for FileReadRecorder {
         if held_edit {
             self.edit_processed.notify_one();
         }
-        if envelope["command"] == "cancel_file_operation" {
+        if envelope["command"] == "file_operation" && envelope["payload"]["kind"] == "cancel" {
             self.cancellation_processed.notify_one();
         }
-        if envelope["command"] == "read_allowed_file"
+        if is_read_allowed_file
             && envelope["payload"]["request"]["tool_name"] == "edit"
             && matches!(
                 serde_json::from_slice::<DeviceCommandResponse>(&response),
@@ -10976,8 +10990,8 @@ impl RemoteInputConfirmationFixture {
     async fn new(before_acceptance: Duration, hold_reply: bool) -> Self {
         let source_dir = TempDir::new().unwrap();
         let target_dir = TempDir::new().unwrap();
-        let source_state = AppState::from_tempdir(source_dir.path().into(), ServerProfile::Test);
-        let target_state = AppState::from_tempdir(target_dir.path().into(), ServerProfile::Test);
+        let source_state = test_state(source_dir.path().to_path_buf());
+        let target_state = test_state(target_dir.path().to_path_buf());
         install_test_device(&source_state, 171);
         install_test_device(&target_state, 172);
         let captured = CapturingAgentRuntime::default();
