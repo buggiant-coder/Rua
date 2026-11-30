@@ -120,6 +120,25 @@ async function managementPath(scope: NavigationScope): Promise<string> {
       : chatPath(resolveChatEntry());
   return `${path}?conversations=1`;
 }
+/** Identity-stable compare of the Project catalog the sidebar actually renders. */
+function sameProjectCatalog(
+  a: ProjectDescriptor[],
+  b: ProjectDescriptor[],
+): boolean {
+  return (
+    a.length === b.length &&
+    a.every((project, index) => {
+      const next = b[index];
+      return (
+        project.project_id === next.project_id &&
+        project.display_name === next.display_name &&
+        project.lifecycle === next.lifecycle &&
+        (project.resources?.revision ?? null) ===
+          (next.resources?.revision ?? null)
+      );
+    })
+  );
+}
 
 type Props = {
   location: { pathname: string; search: string };
@@ -178,7 +197,9 @@ export default function ConversationNavigation({
     const scroll = scrollRef.current;
     if (!scroll) return;
     if (restoringScroll.current !== null) {
-      scroll.scrollTop = restoringScroll.current;
+      // Writing an unchanged scrollTop still costs a layout pass on every render.
+      if (scroll.scrollTop !== restoringScroll.current)
+        scroll.scrollTop = restoringScroll.current;
     } else if (clickedRow.current?.element.isConnected) {
       const { element, top } = clickedRow.current;
       scroll.scrollTop +=
@@ -277,7 +298,11 @@ export default function ConversationNavigation({
       const result = await projectsApi.list("all");
       if (request === projectRequest.current) {
         projectsLoaded.current = true;
-        setProjectCatalog(result);
+        // The 10s poll usually returns the same catalog. Keeping the previous
+        // array keeps the whole navigation from re-rendering for nothing.
+        setProjectCatalog((current) =>
+          sameProjectCatalog(current, result) ? current : result,
+        );
       }
     } catch (error) {
       if (request === projectRequest.current)
@@ -1051,6 +1076,40 @@ function ConversationGroup({
   useLayoutEffect(() => {
     if (loaded || error) onReady?.();
   }, [loaded, error, onReady]);
+  // Rows keep their DOM identity across refreshes, so a reordered list is the
+  // only change the eye can catch. Slide moved rows instead of snapping them.
+  const listRef = useRef<HTMLDivElement>(null);
+  const rowTops = useRef(new Map<string, number>());
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    // A collapsed group has no layout to measure; forget the old anchors so the
+    // first frame after expanding is not animated from stale positions.
+    if (!list || !open) {
+      rowTops.current = new Map();
+      return;
+    }
+    const tops = new Map<string, number>();
+    const reduceMotion =
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (const row of list.querySelectorAll<HTMLElement>("[data-chat-id]")) {
+      const id = row.dataset.chatId;
+      if (!id) continue;
+      // offsetTop is the layout position: unaffected by scrolling and by the
+      // transform of a FLIP animation still running from a previous refresh.
+      const top = row.offsetTop;
+      tops.set(id, top);
+      const previous = rowTops.current.get(id);
+      if (reduceMotion || previous === undefined) continue;
+      const offset = previous - top;
+      if (Math.abs(offset) < 1 || typeof row.animate !== "function") continue;
+      row.animate(
+        [{ transform: `translateY(${offset}px)` }, { transform: "none" }],
+        { duration: 180, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+      );
+    }
+    rowTops.current = tops;
+  }, [chats, open]);
   const currentOutsideList =
     current &&
     !isDraftConversation(
@@ -1108,7 +1167,7 @@ function ConversationGroup({
           </Dropdown>
         </div>
       )}
-      <div hidden={!open} className={styles.chats}>
+      <div hidden={!open} className={styles.chats} ref={listRef}>
         {chats.map((chat) => (
           <ConversationRow
             key={chat.id}

@@ -29,6 +29,25 @@ const metadataFields = [
   "updated_at",
 ] as const;
 type MetadataField = (typeof metadataFields)[number];
+/**
+ * Fields the sidebar projects. A row whose signature is unchanged is the same
+ * row: keeping the previous object lets React (and memoized rows) skip work
+ * instead of re-rendering the whole list on every poll.
+ */
+const visibleFields = [
+  "name",
+  "tag",
+  "pinned",
+  "pin_order",
+  "archived",
+  "updated_at",
+  "created_at",
+  "status",
+  "project_id",
+  "agent_id",
+] as const;
+/** Collapse bursts of invalidations (metadata + activity + poll) into one read. */
+const REFRESH_COALESCE_MS = 120;
 type FieldUpdate = {
   token: number;
   pending: boolean;
@@ -51,6 +70,23 @@ function sortChats(chats: ChatSpec[]) {
       activity(b) - activity(a) ||
       a.id.localeCompare(b.id),
   );
+}
+function rowSignature(chat: ChatSpec): string {
+  return JSON.stringify(visibleFields.map((field) => chat[field] ?? null));
+}
+/**
+ * Keep the previous object for every row whose visible fields did not change,
+ * so an unchanged refresh produces an identical list with identical rows.
+ */
+function reuseRows(previous: ChatSpec[], next: ChatSpec[]): ChatSpec[] {
+  const byId = new Map(previous.map((chat) => [chat.id, chat]));
+  return next.map((chat) => {
+    const prior = byId.get(chat.id);
+    return prior && rowSignature(prior) === rowSignature(chat) ? prior : chat;
+  });
+}
+function sameRows(a: ChatSpec[], b: ChatSpec[]): boolean {
+  return a.length === b.length && a.every((chat, index) => chat === b[index]);
 }
 function applyOverlay(chat: ChatSpec, overlay?: MetadataOverlay): ChatSpec {
   if (!overlay) return chat;
@@ -89,7 +125,9 @@ export function useConversationGroup(
       if (append && loadingRef.current) return;
       const request = ++requestRef.current;
       loadingRef.current = true;
-      setLoading(true);
+      // A background refresh must not look like a reload: only the first read and
+      // an explicit append show a loading state.
+      if (append || !loadedRef.current) setLoading(true);
       setError(null);
       const membershipChanged = [...overlays.current.values()].some(
         (overlay) =>
@@ -173,9 +211,13 @@ export function useConversationGroup(
               ),
             );
           }
-          return sortChats(
-            [...merged.values()].filter((chat) => !chat.archived),
+          const projection = reuseRows(
+            current,
+            sortChats([...merged.values()].filter((chat) => !chat.archived)),
           );
+          // Nothing the sidebar renders changed: keep the previous array so React
+          // bails out instead of re-rendering every row.
+          return sameRows(current, projection) ? current : projection;
         });
         offsetRef.current = next;
         // Count the server page, not optimistic pin membership, to decide whether more exists.
@@ -286,9 +328,22 @@ export function useConversationGroup(
   }, [id, kind]);
 
   useEffect(() => {
-    if (expanded && staleRef.current) void load();
-    else if (!expanded) setLoading(false);
+    if (!expanded) {
+      setLoading(false);
+      return;
+    }
+    if (!staleRef.current) return;
+    // The first read must land immediately; refreshes wait out a burst so a
+    // metadata change plus its activity boundary produce a single list read.
+    const timer =
+      loadedRef.current === false
+        ? undefined
+        : setTimeout(() => {
+            if (staleRef.current) void load();
+          }, REFRESH_COALESCE_MS);
+    if (timer === undefined) void load();
     return () => {
+      if (timer !== undefined) clearTimeout(timer);
       requestRef.current += 1;
       if (loadingRef.current) staleRef.current = true;
       loadingRef.current = false;

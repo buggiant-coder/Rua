@@ -427,9 +427,11 @@ describe.each(groups)("%s sidebar metadata", (kind) => {
       }
       vi.mocked(list).mockResolvedValue({ data: [newer], total: 1 });
       await act(async () => invalidateConversationNavigation(scopedAddress));
-      expect(
-        view.container.querySelector("[data-chat-marker]"),
-      ).toHaveAttribute("data-tag", "green");
+      await waitFor(() =>
+        expect(
+          view.container.querySelector("[data-chat-marker]"),
+        ).toHaveAttribute("data-tag", "green"),
+      );
     },
   );
   it("keeps a pending edit outside the loaded sidebar page when refreshed", async () => {
@@ -467,7 +469,9 @@ describe.each(groups)("%s sidebar metadata", (kind) => {
     await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
     vi.mocked(list).mockResolvedValue({ data: [], total: 0 });
     await act(async () => invalidateConversationNavigation(scopedAddress));
-    expect(screen.queryByTitle("Example")).not.toBeInTheDocument();
+    await waitFor(() =>
+      expect(screen.queryByTitle("Example")).not.toBeInTheDocument(),
+    );
   });
 
   it("refreshes and extends more than 200 loaded ordinary chats without server truncation", async () => {
