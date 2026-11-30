@@ -1,11 +1,12 @@
 # ADR 0059: Unified Chat, Project organization, and cross-device resources
 
-**Status:** Proposed — product-design interview concluded on 2026-11-20;
-technical design and implementation remain pending.
+**Status:** Proposed as a whole. [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) accepts the unified Chat lifecycle,
+Console presentation, cooperative placement and resource-availability decisions
+within its scope. The interview below records the 2026-11-20 design baseline.
 
 This proposal records the product decisions confirmed during the 2026-11-19–20
-interview. It does not yet supersede the accepted scoped-Chat, resource-binding,
-configuration, or authority contracts. The interview changed documentation only.
+interview. For identity, materialization, membership and authority placement, follow
+[ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) where earlier contracts differ. The original interview changed documentation only.
 D33 selects a temporary one-time migration script to accompany implementation
 once the target schema is settled.
 
@@ -35,7 +36,11 @@ ADR 0028 gives each Chat one complete current configuration and records Agent
 assignment for claimed Turns. Those existing mechanisms are the starting point;
 unifying identity does not imply replacing Message Log or Turn semantics.
 
-## Remaining technical design and implementation
+## Engineering questions recorded at the interview
+
+The list below is the original planning baseline. Independent addressing, grouped
+drafts, versioned resources and a cooperative handoff implementation now exist.
+The remaining unification gaps are identified in [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md).
 
 The product interview concludes with D49. The items below are engineering work
 constrained by the confirmed decisions, not another product questionnaire. If

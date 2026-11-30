@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs scoped identity, draft grouping and first-upload materialization. Read the earlier rules below subject to that decision.
+
 ## Context
 
 Rua has one Chat domain model with two ownership scopes: Agent and Project.

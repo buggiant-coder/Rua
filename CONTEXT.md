@@ -89,7 +89,10 @@ Details: [model knowledge and reasoning](docs/adr/0006-model-knowledge-catalog-a
 ## Chat identity, storage, and navigation
 
 [ADR 0059](docs/adr/0059-unified-chat-and-device-resources.md) records the
-unified Chat design. Chat identity, fixed Project membership, drafts, discovery,
+unified Chat design. [ADR 0060](docs/adr/0060-unified-chat-lifecycle-and-device-chip.md)
+defines the accepted lifecycle and Device chip contract. Legacy Project placement
+policies are upgraded on load; Project membership no longer pins the execution
+Device. Chat identity, fixed Project membership, drafts, discovery,
 Agent switching, Project resources, Chat execution directories, and on-demand Chat Media are implemented. Definitions
 marked as proposed describe later slices.
 
@@ -106,7 +109,9 @@ Project membership. New-Chat drafts and input caches are organized by Project or
 no Project, while each Chat retains its own input. Agent changes do not change
 the cache association. Every New Chat action applies the current Agent Selector
 choice even when restoring a draft; fixed membership and input are retained.
-Existing lazy materialization behavior remains intact.
+Unsent text and restorable attachment references survive navigation and refresh
+within the same tab. Closing the tab ends this recovery guarantee, even if the
+browser later reuses the same Chat ID.
 
 **Unified Chat List:** A shared listing/search entry point across
 Projects and unassigned Chats, retaining Project navigation and filtering by
@@ -191,7 +196,7 @@ draft is established. Restoring that draft preserves its choice. A Project
 default applies to new member Chats. An unassigned Chat defaults to the Device
 serving the connected client.
 
-**Chat Runtime Device (proposed):** The Device running the Chat's Agent loop and
+**Chat Runtime Device:** The Device running the Chat's Agent loop and
 hosting its Conversation Authority. Calling a Tool on another Device does not
 move this authority or create another Agent conversation.
 
@@ -226,7 +231,7 @@ Chat directory, stable for that Chat on that Device and reused when selected
 again. Chat runtime Device changes require a target-local directory choice;
 individual remote Tool calls do not change this default position.
 
-**Cooperative Chat Handoff (proposed):** Execution-Device switching requires the
+**Cooperative Chat Handoff:** Execution-Device switching requires the
 old Device to confirm foreground execution is stopped or quiescent before the
 new Device adopts the Chat; unavailable old Devices cannot be forcibly replaced.
 Background Tasks stay on their execution Devices, whose unavailability alone
@@ -245,7 +250,8 @@ normal execution entry points, and applies existing stopping/admission checks on
 Devices that observe it. Permanent deletion removes the Project/member Chats and
 later reclaims eligible Rua-managed data while preserving external source files.
 
-Details: [address and lazy materialization](docs/adr/0018-chat-address-scope-and-lazy-materialization.md),
+Details: [unified Chat lifecycle and Device chip](docs/adr/0060-unified-chat-lifecycle-and-device-chip.md),
+[address and lazy materialization](docs/adr/0018-chat-address-scope-and-lazy-materialization.md),
 [Projects](docs/adr/0019-project-scoped-chat-and-fixed-resource-binding.md),
 [Session storage](docs/adr/0020-session-file-and-append-only-message-log.md),
 [Chat Index proposal](docs/adr/0021-chat-index-complete-non-authoritative-projection.md).
@@ -258,7 +264,7 @@ Details: [address and lazy materialization](docs/adr/0018-chat-address-scope-and
 | **Chat ID** | UUID allocated for a draft and retained after first submission, Agent switches and reopening. |
 | **Chat Policy** | Rules for Agent selection, resource membership and Authority placement, evaluated independently of storage. |
 | **Agent-Scoped Chat** | Earlier name for a Chat created outside a Project. Its current Agent can change under the normal admission rules. |
-| **Project-Scoped Chat** | Earlier name for a Chat with fixed Project membership. The selected Agent and initial execution Device are independent of the Project’s resource directories. |
+| **Project-Scoped Chat** | Earlier name for a Chat with fixed Project membership. The selected Agent and current execution Device are independent of the Project’s resource directories. |
 | **Chat Agent Selection** | The executor selected for future Turns under Chat policy. |
 | **Turn Agent Assignment** | Immutable executor choice captured for a claimed Turn; changing future selection does not relabel existing work. |
 | **Workspace Ownership / Chat Scope Store** | The shared Chat store resolves history and list entries by independent Chat ID. Each Agent retains its own workspace for its configuration and prompt files. |
@@ -267,14 +273,14 @@ Details: [address and lazy materialization](docs/adr/0018-chat-address-scope-and
 | **Project Resource Root** | A directory identified by its owning Device and real absolute path. Multiple Devices can advertise the same path spelling. |
 | **Secret Root** | Secret-material root configured separately from Rua Root and Workspace paths. Its location does not determine each domain's replication policy. |
 | **Chat Media** | Attachments and imported output identified by `media/<uuid>`. Each committed reference records its Chat, known holding Devices, byte size and SHA-256. Sync carries the reference. A preview, model or Tool reads a verified copy when needed. |
-| **Lazy Chat** | Valid scoped address before durable materialization. Read-only navigation/discovery and staged attachments do not create a Chat; the first accepted stateful operation materializes coherent state/configuration. |
+| **Lazy Chat** | An independent Chat ID with fixed optional Project membership before durable materialization. Read-only navigation/discovery and staged attachments do not create a Chat; the first accepted stateful operation materializes coherent state/configuration. |
 | **Chat Draft / Draft Agent Assignment** | Browser-local unsent input, attachments, and draft executor/options. Draft state is not saved history or execution Authority. |
 | **Empty Conversation State** | Valid empty/lazy presentation; it does not prove a backend Chat was created. |
 | **Active Chat** | Complete address selected by the route. Switching views detaches observation without stopping backend work. |
 | **Agent Chat Route / Project Chat Route** | The canonical Chat URL is `/chats/{chatId}`. Opening a Chat restores its saved Project membership and Agent selection. |
-| **Conversation Landing Resolution / Agent-Scoped Chat Navigation** | Resolve an entry action to a complete Agent Chat route before mounting its view, using validated per-Agent browser hints or a fresh Lazy Chat ID. |
-| **Chat Navigation Hint / Browser Last Active Chat / Recent Chat Stack** | Bounded browser-local per-Agent navigation hints. They are not backend metadata or saved-list ordering. |
-| **Active Project Resolution / Browser Project Navigation Hints** | Resolve Project entry/navigation from an explicit Project and validated browser-local hints, preserving the complete Project Chat Address. |
+| **Conversation Landing Resolution / Agent-Scoped Chat Navigation** | Resolve entry to the canonical Chat route using saved history or a Lazy Chat ID in the selected Project or no-Project group. |
+| **Chat Navigation Hint / Browser Last Active Chat / Recent Chat Stack** | Bounded browser-local navigation hints grouped by Project or no Project. They are not backend metadata or saved-list ordering. |
+| **Active Project Resolution / Browser Project Navigation Hints** | Resolve Project entry/navigation from an explicit Project and validated browser-local hints, opening its member Chats by independent Chat ID. |
 | **Project Agent Selector / Project Last Selected Agent** | Future-Turn/draft Agent choice and its browser-local convenience hint, separate from Project identity and persisted Turn assignment. |
 | **Unavailable Project Chat Agent** | A retained selection that cannot currently execute; expose its reason rather than silently selecting another Agent. |
 | **Project Agent Selector Active-Work Guard** | Agent switching must respect active-work/configuration admission; it never rewrites an already claimed Turn. |
@@ -301,7 +307,7 @@ Details: [Authority and fencing](docs/adr/0022-conversation-authority-placement-
 | Term | Meaning and boundary |
 |---|---|
 | **Conversation Authority** | Single backend owner of one Chat Address's placement, epoch, Active Turn, input queue, controls, and Turn Writer. Viewers/transports never become a second Authority. |
-| **Conversation Authority Placement / Authority Device** | Explicit Device chosen to execute the Chat. Agent Chats may switch by the authority contract; Project Chats remain resource-bound. Unreachability never authorizes automatic failover. |
+| **Conversation Authority Placement / Authority Device** | Explicit Device chosen to execute the Chat. Every user Chat can change this Device through cooperative handoff. An unreachable current Authority must participate again to release the Chat. |
 | **Authority Epoch** | HLC generation fencing placement and mutations. Session control state owns the current epoch; historical stamps do not select today's authority. |
 | **Conversation Control State** | Durable placement/epoch and ACP binding affecting future execution, stored in the Session File. |
 | **Conversation Control View** | Read-only authority-routed projection of active Turn, queue, placement, availability, and allowed controls. A replica's empty local runtime is not authoritative idle state. |
@@ -616,7 +622,7 @@ Details: [unified Chat and cross-device resources](docs/adr/0059-unified-chat-an
 | **Project resource browser** | Opens files and Git views using the selected Device ID and its absolute resource path. Directory pages and Git history stay tied to that location. |
 | **Chat Working Directory** | The working directory on the execution Device. It can be an explicit path or the stable Rua-managed directory for that Chat and Device. Changing it affects future work. A running Task keeps its original Device, directory and configuration. |
 | **Project Resource Policy** | Existing Agent security settings and Tool Guard govern access. Attaching or detaching a directory only changes the references supplied to member Chats. |
-| **Project Approval Reuse** | Chat-scoped approvals follow full Project Chat Address across Agent switches; Agent-scoped approvals follow Agent. Archive/Reopen preserves Chat reuse; deletion removes it with Chat-owned data. |
+| **Project Approval Reuse** | Chat-scoped approvals follow the independent Chat ID across Agent and authority switches; Agent-scoped approvals follow Agent. Archive/Reopen preserves Chat reuse; deletion removes it with Chat-owned data. |
 | **Project Sidebar Preferences** | User-owned pins/manual ordering independent of activity/descriptors, synchronized per preference record rather than replacing the whole sidebar. |
 | **Project Availability** | Availability is determined for each operation on its target Device. A missing resource can coexist with an active Project, readable history, and new Turns. |
 | **Project Chat Concurrency** | Each Chat has its own Authority, active Turn and queue. Resource edits can proceed while its Chats run. |

@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs scoped ownership, first-upload materialization and the Project handoff exception. Read the earlier rules below subject to that decision.
+
 ## Context
 
 Agent-Scoped and Project-Scoped Chats can attach images, audio, and other media.

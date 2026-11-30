@@ -1,10 +1,10 @@
 # Architecture decision records
 
-This directory is the public index of the 59 architecture records. The
+This directory is the public index of the 60 architecture records. The
 records are grouped by domain for discovery; their numbers are stable
 identifiers, not a required reading order.
 
-The set contains 50 accepted decisions, eight proposed
+The set contains 51 accepted decisions, eight proposed
 decisions (ADR 0007, 0021, 0029, 0036, 0041, 0046, 0051, and 0059),
 and one withdrawn record (ADR 0055).
 
@@ -49,8 +49,8 @@ stable identifiers, and existing identifiers are not reassigned.
 
 | ADR | Status | Summary |
 |---|---|---|
-| [0018 - Chat Address, scope, and lazy materialization](0018-chat-address-scope-and-lazy-materialization.md) | Accepted | Makes the scoped Chat Address the complete immutable identity and permits valid Chats to remain unmaterialized until a stateful operation succeeds. |
-| [0019 - Project, Project-Scoped Chat, resource bindings, and sidebar organization](0019-project-scoped-chat-and-fixed-resource-binding.md) | Accepted | Defines multiple resource directories on one fixed Device, stable Chat working directories, expanded Project actions, and synchronized manual sidebar organization. |
+| [0018 - Chat Address, scope, and lazy materialization](0018-chat-address-scope-and-lazy-materialization.md) | Accepted | Defines lazy materialization. ADR 0060 governs independent Chat identity and the current draft boundary. |
+| [0019 - Project, Project-Scoped Chat, resource bindings, and sidebar organization](0019-project-scoped-chat-and-fixed-resource-binding.md) | Accepted | Defines Project organization and sidebar actions. ADR 0060 governs multi-Device directories and Chat placement. |
 | [0020 - Session File and append-only Message Log](0020-session-file-and-append-only-message-log.md) | Accepted | Splits the small authoritative Chat header from append-only chronology and from durable or disposable derived state. |
 | [0021 - Chat Index as a complete non-authoritative projection](0021-chat-index-complete-non-authoritative-projection.md) | Proposed | Proposes a complete repairable list projection; preview projection, deterministic rebuild, and recoverable pin ordering are not yet complete. |
 | [0022 - Conversation Authority, placement, and epoch fencing](0022-conversation-authority-placement-and-epoch-fencing.md) | Accepted | Assigns each Chat one durable execution authority and fences every mutation with an authority epoch. |
@@ -61,8 +61,9 @@ stable identifiers, and existing identifiers are not reassigned.
 | [0027 - Durable History Replacement](0027-durable-history-replacement.md) | Accepted | Defines optional background generation of validated durable digests that replace eligible trace blocks only in projection. |
 | [0028 - Complete Chat configuration snapshots and inherited authorization](0028-chat-running-config-and-turn-stable-snapshot.md) | Accepted | Defines the complete per-Chat configuration, source-to-collaboration inheritance, and coherent admission while preserving the configuration an active Turn captured. |
 | [0029 - Two-layer Product Hooks](0029-two-layer-product-hooks.md) | Proposed | Proposes bounded Active Turn and canonical Operation Hook layers without delegating authority or security decisions. |
-| [0030 - Chat Media ownership and authority-routed transfer](0030-chat-media-ownership-and-authority-routed-transfer.md) | Accepted | Stores media under the scope workspace and routes foreground transfer to the Conversation Authority using location-independent references. |
-| [0059 - Unified Chat, Project organization, and cross-device resources](0059-unified-chat-and-device-resources.md) | Proposed | Records confirmed product decisions for independent Chat identity, fixed optional Project membership, selectable Agent/execution position, cross-device resources, and creation-only collaboration position inheritance; technical design and implementation remain pending. |
+| [0030 - Chat Media ownership and authority-routed transfer](0030-chat-media-ownership-and-authority-routed-transfer.md) | Accepted | Defines Chat-owned media and authority-routed transfer using location-independent references. ADR 0060 governs independent identity and staged drafts. |
+| [0059 - Unified Chat, Project organization, and cross-device resources](0059-unified-chat-and-device-resources.md) | Proposed | Records confirmed product decisions for independent Chat identity, fixed optional Project membership, selectable Agent/execution position, cross-device resources, and creation-only collaboration position inheritance; ADR 0060 accepts the lifecycle and placement subset. |
+| [0060 - Unified Chat lifecycle and Device chip](0060-unified-chat-lifecycle-and-device-chip.md) | Accepted | Defines one Chat controller and materialization contract, optional Project presentation, and cooperative Device switching for new and existing Chats. |
 
 ## Tasks, ACP, terminal, and CLI
 

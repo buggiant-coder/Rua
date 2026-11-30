@@ -2,6 +2,8 @@
 
 **Status:** Accepted.
 
+**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs single-Device resources, scoped identity and Project-pinned execution. Read the earlier rules below subject to that decision.
+
 ## Context
 
 Repository work needs a stable directory on a specific Device. Treating that

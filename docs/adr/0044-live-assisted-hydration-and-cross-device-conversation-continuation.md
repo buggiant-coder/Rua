@@ -2,6 +2,8 @@
 
 > **Status:** Accepted
 
+**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs membership-specific placement restrictions. Read the earlier rules below subject to that decision.
+
 ## Context
 
 A Conversation may be viewed from a Device that does not currently execute its

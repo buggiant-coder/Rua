@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs membership-specific authority selection for CLI input. Read the earlier rules below subject to that decision.
+
 ## Context
 
 The Console and command line are different Chat clients. A Console page is a

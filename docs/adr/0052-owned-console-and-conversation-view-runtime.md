@@ -3,6 +3,8 @@
 > **Status:** Accepted
 > **Amended:** 2026-11-05 — shared Console transport and local-first reads.
 
+**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs membership-specific Chat lifecycle and controller ownership. Read the earlier rules below subject to that decision.
+
 ## Context
 
 The Console is a client of the Rust product contract, but Chat is stateful

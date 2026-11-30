@@ -2,6 +2,8 @@
 
 **Status:** Accepted
 
+**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs placement rules derived from Project membership. Read the earlier rules below subject to that decision.
+
 ## Context
 
 A Chat can be viewed and controlled from several Devices while execution and
