@@ -2193,6 +2193,69 @@ describe("ConversationMessageList", () => {
     ).toHaveLength(2);
   });
 
+  it("sticks the expanded tool group summary and its reasoning rows", () => {
+    const projection = projectConversation("chat-sticky-group", {
+      status: "idle",
+      messages: [
+        {
+          id: "thinking",
+          role: "assistant",
+          type: "reasoning",
+          content: "Reasoning body",
+        },
+        {
+          id: "tool-call",
+          role: "assistant",
+          type: "plugin_call",
+          content: [
+            {
+              type: "tool",
+              data: {
+                call_id: "call-1",
+                name: "Read",
+                arguments: { path: "notes.txt" },
+              },
+            },
+          ],
+        },
+        {
+          id: "tool-result",
+          role: "tool",
+          type: "plugin_call_output",
+          content: [
+            {
+              type: "tool_result",
+              data: { call_id: "call-1", output: { text: "done" } },
+            },
+          ],
+        },
+      ],
+    });
+    const { container } = render(
+      <ConversationMessageList
+        projection={projection}
+        blockPreferences={{ ...EXPANDED_BLOCKS, aggregateExpanded: false }}
+      />,
+    );
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /1 thinking, 1 tool call/ }),
+    );
+
+    const group = container.querySelector(".rua-tool-group");
+    expect(group).toHaveClass("pinned-open");
+    // The sticky rule keys off `.rua-tool-group.pinned-open .rua-tool-group-summary`,
+    // so the summary must stay inside the group box that bounds the stickiness.
+    expect(group?.firstElementChild).toHaveClass("rua-tool-group-summary");
+
+    const reasoning = container.querySelector(".rua-local-reasoning");
+    expect(reasoning).toHaveClass(
+      "rua-local-operate-card",
+      "rua-local-operate-card--sticky",
+    );
+    expect(reasoning).toHaveTextContent("Reasoning body");
+  });
+
   it("renders turn-aborted markers as an interrupted status", () => {
     const projection = projectConversation("chat-1", {
       status: "idle",

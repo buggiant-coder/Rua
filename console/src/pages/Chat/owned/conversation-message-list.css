@@ -1001,7 +1001,19 @@ html.mobile-mode .rua-chat-markdown {
 }
 
 .rua-tool-group.pinned-open .rua-tool-group-summary {
+  position: sticky;
+  top: 0;
+  z-index: 6;
   color: var(--chat-agent-fg);
+  background: var(--chat-agent-bg);
+}
+
+.rua-tool-group.pinned-open .rua-tool-group-summary:hover {
+  background: linear-gradient(
+      var(--chat-control-hover-bg),
+      var(--chat-control-hover-bg)
+    ),
+    var(--chat-agent-bg);
 }
 
 .rua-local-markdown {

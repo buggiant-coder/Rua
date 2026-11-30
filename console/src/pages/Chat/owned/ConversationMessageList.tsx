@@ -1696,24 +1696,21 @@ function LocalReasoning({
   if (!text.trim()) return null;
 
   return (
-    <details
-      className="rua-local-operate-card rua-local-reasoning"
+    <LocalOperateCard
+      className="rua-local-reasoning"
       open={open}
       onToggle={(event) => setOpen(event.currentTarget.open)}
+      summary={
+        <>
+          <span className="rua-local-operate-card-icon">
+            <Lightbulb size={15} />
+          </span>
+          <span>Thinking</span>
+        </>
+      }
     >
-      <summary>
-        <span className="rua-local-operate-card-icon">
-          <Lightbulb size={15} />
-        </span>
-        <span>Thinking</span>
-      </summary>
-      {open && (
-        <MarkdownBlock
-          text={text}
-          cursor={outputStatus(msg) === "in_progress"}
-        />
-      )}
-    </details>
+      <MarkdownBlock text={text} cursor={outputStatus(msg) === "in_progress"} />
+    </LocalOperateCard>
   );
 }
 
