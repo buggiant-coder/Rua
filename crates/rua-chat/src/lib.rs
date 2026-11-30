@@ -64,31 +64,39 @@ pub struct TurnAgentAssignment {
 
 impl ChatPolicy {
     pub fn for_project(project_id: Option<&str>) -> Self {
-        let (resource, authority_placement) = match project_id {
-            Some(_) => (
-                ResourcePolicy::ProjectBinding,
-                AuthorityPlacementPolicy::Fixed,
-            ),
-            None => (ResourcePolicy::None, AuthorityPlacementPolicy::Selectable),
-        };
         Self {
             agent_assignment: AgentAssignmentPolicy::Selectable,
-            resource,
-            authority_placement,
+            resource: if project_id.is_some() {
+                ResourcePolicy::ProjectBinding
+            } else {
+                ResourcePolicy::None
+            },
+            // A Project supplies resource context; it does not pin execution.
+            authority_placement: AuthorityPlacementPolicy::Selectable,
         }
     }
 
     pub fn from_metadata(project_id: Option<&str>, metadata: &serde_json::Value) -> Self {
-        let policy: Self = metadata
+        let mut policy: Self = metadata
             .get(CHAT_POLICY_KEY)
             .cloned()
             .and_then(|value| serde_json::from_value(value).ok())
             .unwrap_or_else(|| Self::for_project(project_id));
+        policy.normalize_legacy_placement(project_id.is_some());
         policy.with_origin(
             metadata
                 .get(rua_session::collaboration::COLLABORATION_META_KEY)
                 .is_some(),
         )
+    }
+
+    /// Retire the Project-derived placement rule from stored conversations.
+    /// Resource binding, collaboration origin and every independent lifecycle
+    /// restriction stay untouched.
+    fn normalize_legacy_placement(&mut self, project: bool) {
+        if project && self.authority_placement == AuthorityPlacementPolicy::Fixed {
+            self.authority_placement = AuthorityPlacementPolicy::Selectable;
+        }
     }
 
     fn with_origin(mut self, collaboration: bool) -> Self {
@@ -255,14 +263,27 @@ impl ChatService {
     pub async fn load(&self, address: &ChatAddress) -> Result<Option<Chat>> {
         let scope_root = self.workspace.as_path();
         let session_store = WorkspaceSessionStore::new(scope_root);
-        let Some(header) = session_store
+        let Some(mut header) = session_store
             .load_chat_header(address.chat_id().as_str())
             .await?
         else {
             return Ok(None);
         };
+        if migrate_legacy_policy(&mut header) {
+            session_store
+                .update_chat_header(address.chat_id().as_str(), |stored| {
+                    migrate_legacy_policy(stored);
+                })
+                .await?;
+            if let Some(reloaded) = session_store
+                .load_chat_header(address.chat_id().as_str())
+                .await?
+            {
+                header = reloaded;
+            }
+        }
 
-        let policy = header
+        let mut policy = header
             .extra
             .get(CHAT_POLICY_KEY)
             .cloned()
@@ -271,12 +292,13 @@ impl ChatService {
             .map_err(|error| rua_core::RuaError::Validation {
                 message: format!("invalid Chat Policy for {address}: {error}"),
             })?
-            .unwrap_or_else(|| ChatPolicy::for_project(header.project_id.as_deref()))
-            .with_origin(
-                header
-                    .extra
-                    .contains_key(rua_session::collaboration::COLLABORATION_META_KEY),
-            );
+            .unwrap_or_else(|| ChatPolicy::for_project(header.project_id.as_deref()));
+        policy.normalize_legacy_placement(header.project_id.is_some());
+        let policy = policy.with_origin(
+            header
+                .extra
+                .contains_key(rua_session::collaboration::COLLABORATION_META_KEY),
+        );
 
         let model = model_slot_from_header(&header);
         let thinking = model_and_thinking_from_header(&header).1.cloned();
@@ -469,8 +491,22 @@ impl ChatService {
         let store = WorkspaceSessionStore::new(scope_root);
         for header in store.list_chat_headers(0, usize::MAX).await? {
             let _guard = store.lock_chat_storage(&header.chat_id).await;
-            if let Some(current) = store.load_stored_chat_header(&header.chat_id).await? {
+            if let Some(mut current) = store.load_stored_chat_header(&header.chat_id).await? {
                 if is_live(&current)? {
+                    if migrate_legacy_policy(&mut current) {
+                        store
+                            .update_chat_header(&current.chat_id, |stored| {
+                                migrate_legacy_policy(stored);
+                            })
+                            .await?;
+                        current = store
+                            .load_stored_chat_header(&current.chat_id)
+                            .await?
+                            .ok_or_else(|| rua_core::RuaError::Io {
+                                message: "Chat Session File disappeared during policy upgrade"
+                                    .to_string(),
+                            })?;
+                    }
                     project_header(scope_root, &current).await?;
                 } else {
                     chat_index::delete(scope_root, &header.chat_id)
@@ -1092,6 +1128,30 @@ fn message_to_new_conversation_message(message: MessageLogEntry) -> NewConversat
         tool: message.tool,
         metadata: message.metadata,
     }
+}
+
+/// One-time upgrade for the retired Project placement rule. Returns whether the
+/// header changed. Only a Project Chat carrying the old `fixed` value is
+/// converted; independently stored fields and unknown extensions are preserved.
+fn migrate_legacy_policy(header: &mut ChatSessionHeader) -> bool {
+    if header.project_id.is_none() {
+        return false;
+    }
+    let Some(value) = header.extra.get(CHAT_POLICY_KEY).cloned() else {
+        return false;
+    };
+    let Ok(mut policy) = serde_json::from_value::<ChatPolicy>(value) else {
+        return false;
+    };
+    if policy.authority_placement != AuthorityPlacementPolicy::Fixed {
+        return false;
+    }
+    policy.authority_placement = AuthorityPlacementPolicy::Selectable;
+    let Ok(updated) = serde_json::to_value(policy) else {
+        return false;
+    };
+    header.extra.insert(CHAT_POLICY_KEY.to_string(), updated);
+    true
 }
 
 pub fn apply_chat_defaults(header: &mut ChatSessionHeader) {

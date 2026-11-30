@@ -1151,7 +1151,7 @@ fn project_control_error(error: DeviceCommandDeliveryError) -> ApiError {
             }
         }
         DeviceCommandDeliveryError::AuthorityRedirect(_) => ApiError::Conflict(
-            "Project Chat authority is fixed to its saved execution Device".to_string(),
+            "Chat execution Device changed; refresh the conversation".to_string(),
         ),
         other => ApiError::Unavailable(other.to_string()),
     }

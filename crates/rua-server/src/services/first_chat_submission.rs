@@ -16,16 +16,35 @@ pub(crate) struct AgentChatMaterializationSnapshot {
     pub configuration: crate::services::product_hooks::ChatHookConfiguration,
 }
 
-pub(crate) async fn persist_first_agent_submission(
+pub(crate) enum FirstSubmissionMaterialization {
+    Standalone(AgentChatMaterializationSnapshot),
+    Project(crate::services::project_chat::ProjectChatMaterializationSnapshot),
+}
+
+impl FirstSubmissionMaterialization {
+    fn project_id(&self) -> Option<&str> {
+        match self {
+            Self::Standalone(_) => None,
+            Self::Project(snapshot) => Some(snapshot.project_id.as_str()),
+        }
+    }
+}
+
+/// Single acceptance and recovery boundary for both standalone and Project
+/// Chats. The caller supplies the already validated Project snapshot; this
+/// function owns media validation, materialization, duplicate reconciliation,
+/// committed media confirmation and the resulting first Turn.
+pub(crate) async fn persist_first_submission(
     scope_root: &Path,
     address: &ChatAddress,
     agent_id: &str,
     input: &ConversationInputPayload,
     persistence_context: &FirstConversationSubmissionPersistenceContext,
     placement: &ConversationAuthorityPlacement,
-    snapshot: AgentChatMaterializationSnapshot,
+    materialization: FirstSubmissionMaterialization,
 ) -> Result<(), String> {
-    let media_ids = validate_submission_media(scope_root, address, None, input).await?;
+    let project_id = materialization.project_id();
+    let media_ids = validate_submission_media(scope_root, address, project_id, input).await?;
     let store = WorkspaceSessionStore::new(scope_root);
     let indexed = chat_index::get(scope_root, address.chat_id().as_str()).await?;
     let header = store
@@ -33,137 +52,41 @@ pub(crate) async fn persist_first_agent_submission(
         .await
         .map_err(|error| error.to_string())?;
     match (indexed, header) {
-        (None, None) => {
-            let assignment = snapshot
-                .configuration
-                .agent_assignment
-                .clone()
-                .ok_or_else(|| "Agent Turn Assignment is unavailable".to_string())?;
-            let external_route = rua_session::external_chat::route_for_chat(scope_root, address)
-                .await
-                .map_err(|error| error.to_string())?;
-            let references = &media_ids;
-            materialize_staged_chat(scope_root, address, |staging_root| async move {
-                crate::services::chat_media::ChatMediaService::record_first_references(
+        (None, None) => match materialization {
+            FirstSubmissionMaterialization::Standalone(snapshot) => {
+                stage_standalone_first_turn(
                     scope_root,
-                    &staging_root,
                     address,
-                    references,
-                )?;
-                crate::services::console_chat::materialize_targeted_chat_with_model(
-                    &staging_root,
                     agent_id,
-                    address.chat_id().as_str(),
-                    &input.message,
+                    input,
+                    persistence_context,
                     placement,
-                    snapshot.initial_model,
+                    snapshot,
+                    &media_ids,
                 )
-                .await
-                .map_err(|error| error.to_string())?;
-                let staging_store = WorkspaceSessionStore::new(&staging_root);
-                let configuration_value = serde_json::to_value(&snapshot.configuration)
-                    .map_err(|error| error.to_string())?;
-                let execution_directory = snapshot
+                .await?;
+            }
+            FirstSubmissionMaterialization::Project(snapshot) => {
+                let assignment = snapshot
                     .configuration
-                    .capability_configuration
-                    .as_ref()
-                    .and_then(|capabilities| {
-                        capabilities.extra.get(rua_session::EXECUTION_DIRECTORY_KEY)
-                    })
-                    .cloned()
-                    .ok_or("First Chat configuration has no execution directory")?;
-                staging_store
-                    .update_chat_header(address.chat_id().as_str(), |header| {
-                        header.extra.insert(
-                            rua_session::EXECUTION_DIRECTORY_KEY.into(),
-                            execution_directory,
-                        );
-                        if let Some(user_id) = input
-                            .extra
-                            .get("user_id")
-                            .and_then(serde_json::Value::as_str)
-                        {
-                            header.user_id = user_id.to_owned();
-                        }
-                        if let Some(channel) = input
-                            .extra
-                            .get("channel")
-                            .and_then(serde_json::Value::as_str)
-                        {
-                            header.channel = channel.to_owned();
-                        }
-                        if let Some(route) = external_route.as_ref() {
-                            header.metadata.title = match input
-                                .extra
-                                .get("sender_name")
-                                .and_then(serde_json::Value::as_str)
-                            {
-                                Some(name) => format!("{}: {name}", route.channel),
-                                None => format!("{} chat", route.channel),
-                            };
-                            header.extra.insert(
-                                rua_session::external_chat::EXTERNAL_CHANNEL_META_KEY.into(),
-                                serde_json::json!(route),
-                            );
-                        }
-                        let mut activity = serde_json::Value::Object(header.extra.clone());
-                        crate::services::chat_device_activity::apply_chat_created(
-                            &mut activity,
-                            &crate::services::chat_device_activity::ChatDeviceActivityUpdate {
-                                device_id: Some(placement.device_id.clone()),
-                                host_profile: String::new(),
-                            },
-                        );
-                        crate::services::chat_device_activity::copy_chat_activity_to_header_extra(
-                            &activity,
-                            &mut header.extra,
-                        );
-                        header.extra.insert(
-                            crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY
-                                .to_string(),
-                            configuration_value,
-                        );
-                        if let Some(selection) = input
-                            .extra
-                            .get(crate::services::conversation_input_intake::INITIAL_ACP_KEY)
-                        {
-                            header.extra.insert(
-                                crate::services::conversation_input_intake::INITIAL_ACP_KEY.into(),
-                                selection.clone(),
-                            );
-                        }
-                    })
-                    .await
-                    .map_err(|error| error.to_string())?;
-                append_accepted_submission(
-                    &staging_root,
+                    .agent_assignment
+                    .clone()
+                    .ok_or_else(|| "Project Turn Agent Assignment is unavailable".to_string())?;
+                crate::services::project_chat::materialize_first_project_turn(
+                    scope_root,
                     address,
                     &assignment,
                     input,
                     persistence_context,
                     placement,
+                    snapshot,
                 )
                 .await?;
-                let header = staging_store
-                    .load_chat_header(address.chat_id().as_str())
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| "staged Chat header is missing".to_string())?;
-                rua_chat::project_chat_header(&header, None).map_err(|error| error.to_string())
-            })
-            .await?;
-            if let Err(error) = crate::services::chat_media::ChatMediaService::confirm_staged_media(
-                scope_root, &media_ids,
-            )
-            .await
-            {
-                tracing::warn!(%error, "accepted Chat media staging marker retained");
             }
-            Ok(())
-        }
+        },
         (Some(_), Some(header)) => {
-            if header.project_id.is_some() {
-                return Err("Chat was materialized as a Project Chat".into());
+            if header.project_id.as_deref() != project_id {
+                return Err("Chat already belongs to a different Project context".into());
             }
             let winner_placement =
                 crate::services::conversation_authority_placement::parse_conversation_authority_placement(
@@ -173,7 +96,7 @@ pub(crate) async fn persist_first_agent_submission(
             if winner_placement.device_id != placement.device_id
                 || winner_placement.base_manifest_hash != placement.base_manifest_hash
             {
-                return Err("Agent Chat was materialized by a different target".to_string());
+                return Err("Chat was materialized by a different target".to_string());
             }
             let winner = header
                 .extra
@@ -184,7 +107,7 @@ pub(crate) async fn persist_first_agent_submission(
             let assignment = winner
                 .agent_assignment
                 .clone()
-                .ok_or_else(|| "Agent Turn Assignment is unavailable".to_string())?;
+                .ok_or_else(|| "Turn Agent Assignment is unavailable".to_string())?;
             let effective_input = input_with_configuration(input, &winner)?;
             append_accepted_submission(
                 scope_root,
@@ -194,10 +117,165 @@ pub(crate) async fn persist_first_agent_submission(
                 persistence_context,
                 &winner_placement,
             )
-            .await
+            .await?;
         }
-        _ => Err("Agent Chat storage and index are inconsistent".to_string()),
+        _ => return Err("Chat storage and index are inconsistent".to_string()),
     }
+    if let Err(error) =
+        crate::services::chat_media::ChatMediaService::confirm_staged_media(scope_root, &media_ids)
+            .await
+    {
+        tracing::warn!(%error, "accepted Chat media staging marker retained");
+    }
+    Ok(())
+}
+
+pub(crate) async fn persist_first_agent_submission(
+    scope_root: &Path,
+    address: &ChatAddress,
+    agent_id: &str,
+    input: &ConversationInputPayload,
+    persistence_context: &FirstConversationSubmissionPersistenceContext,
+    placement: &ConversationAuthorityPlacement,
+    snapshot: AgentChatMaterializationSnapshot,
+) -> Result<(), String> {
+    persist_first_submission(
+        scope_root,
+        address,
+        agent_id,
+        input,
+        persistence_context,
+        placement,
+        FirstSubmissionMaterialization::Standalone(snapshot),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stage_standalone_first_turn(
+    scope_root: &Path,
+    address: &ChatAddress,
+    agent_id: &str,
+    input: &ConversationInputPayload,
+    persistence_context: &FirstConversationSubmissionPersistenceContext,
+    placement: &ConversationAuthorityPlacement,
+    snapshot: AgentChatMaterializationSnapshot,
+    media_ids: &[String],
+) -> Result<(), String> {
+    let assignment = snapshot
+        .configuration
+        .agent_assignment
+        .clone()
+        .ok_or_else(|| "Agent Turn Assignment is unavailable".to_string())?;
+    let external_route = rua_session::external_chat::route_for_chat(scope_root, address)
+        .await
+        .map_err(|error| error.to_string())?;
+    materialize_staged_chat(scope_root, address, |staging_root| async move {
+        crate::services::chat_media::ChatMediaService::record_first_references(
+            scope_root,
+            &staging_root,
+            address,
+            media_ids,
+        )?;
+        crate::services::console_chat::materialize_targeted_chat_with_model(
+            &staging_root,
+            agent_id,
+            address.chat_id().as_str(),
+            &input.message,
+            placement,
+            snapshot.initial_model,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        let staging_store = WorkspaceSessionStore::new(&staging_root);
+        let configuration_value =
+            serde_json::to_value(&snapshot.configuration).map_err(|error| error.to_string())?;
+        let execution_directory = snapshot
+            .configuration
+            .capability_configuration
+            .as_ref()
+            .and_then(|capabilities| capabilities.extra.get(rua_session::EXECUTION_DIRECTORY_KEY))
+            .cloned()
+            .ok_or("First Chat configuration has no execution directory")?;
+        staging_store
+            .update_chat_header(address.chat_id().as_str(), |header| {
+                header.extra.insert(
+                    rua_session::EXECUTION_DIRECTORY_KEY.into(),
+                    execution_directory,
+                );
+                if let Some(user_id) = input
+                    .extra
+                    .get("user_id")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    header.user_id = user_id.to_owned();
+                }
+                if let Some(channel) = input
+                    .extra
+                    .get("channel")
+                    .and_then(serde_json::Value::as_str)
+                {
+                    header.channel = channel.to_owned();
+                }
+                if let Some(route) = external_route.as_ref() {
+                    header.metadata.title = match input
+                        .extra
+                        .get("sender_name")
+                        .and_then(serde_json::Value::as_str)
+                    {
+                        Some(name) => format!("{}: {name}", route.channel),
+                        None => format!("{} chat", route.channel),
+                    };
+                    header.extra.insert(
+                        rua_session::external_chat::EXTERNAL_CHANNEL_META_KEY.into(),
+                        serde_json::json!(route),
+                    );
+                }
+                let mut activity = serde_json::Value::Object(header.extra.clone());
+                crate::services::chat_device_activity::apply_chat_created(
+                    &mut activity,
+                    &crate::services::chat_device_activity::ChatDeviceActivityUpdate {
+                        device_id: Some(placement.device_id.clone()),
+                        host_profile: String::new(),
+                    },
+                );
+                crate::services::chat_device_activity::copy_chat_activity_to_header_extra(
+                    &activity,
+                    &mut header.extra,
+                );
+                header.extra.insert(
+                    crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY.to_string(),
+                    configuration_value,
+                );
+                if let Some(selection) = input
+                    .extra
+                    .get(crate::services::conversation_input_intake::INITIAL_ACP_KEY)
+                {
+                    header.extra.insert(
+                        crate::services::conversation_input_intake::INITIAL_ACP_KEY.into(),
+                        selection.clone(),
+                    );
+                }
+            })
+            .await
+            .map_err(|error| error.to_string())?;
+        append_accepted_submission(
+            &staging_root,
+            address,
+            &assignment,
+            input,
+            persistence_context,
+            placement,
+        )
+        .await?;
+        let header = staging_store
+            .load_chat_header(address.chat_id().as_str())
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| "staged Chat header is missing".to_string())?;
+        rua_chat::project_chat_header(&header, None).map_err(|error| error.to_string())
+    })
+    .await
 }
 
 pub(crate) async fn materialize_staged_chat<F, Fut>(

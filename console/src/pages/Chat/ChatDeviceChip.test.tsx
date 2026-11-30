@@ -78,7 +78,69 @@ describe("ChatDeviceChip", () => {
     const chip = screen.getByRole("button", { name: /Phone/ });
     expect(chip).toHaveClass("is-connecting");
     fireEvent.click(chip);
-    expect(screen.getByText(/连接中 · remote-/)).toBeVisible();
+    expect(
+      screen.getAllByRole("button", { name: /Phone · 连接中/ }),
+    ).toHaveLength(2);
+    expect(screen.queryByText(/连接中/)).not.toBeInTheDocument();
+  });
+
+  it("keeps a disconnected current authority picker available", () => {
+    const onSelect = vi.fn();
+    render(
+      <ChatDeviceChip
+        currentDeviceId="red-device"
+        devices={[
+          {
+            device_id: "red-device",
+            public_key: "red-key",
+            friendly_name: "Red Phone",
+            label: "",
+            added_at_ms: 1,
+            last_seen_ms: 2,
+            is_self: false,
+            connectivity_state: "not_connected",
+          },
+          {
+            ...localDevice,
+          },
+        ]}
+        onSelect={onSelect}
+      />,
+    );
+
+    const chip = screen.getByRole("button", { name: /Red Phone/ });
+    expect(chip).toHaveClass("is-not-connected");
+    expect(chip).toBeEnabled();
+    fireEvent.click(chip);
+    fireEvent.click(screen.getByRole("button", { name: /mac ·/ }));
+    expect(onSelect).toHaveBeenCalledWith(localDevice.device_id);
+  });
+
+  it("applies a candidate selection immediately without a confirmation step", () => {
+    const onSelect = vi.fn();
+    render(
+      <ChatDeviceChip
+        currentDeviceId={localDevice.device_id}
+        devices={[
+          localDevice,
+          {
+            device_id: "remote-device",
+            public_key: "remote-key",
+            friendly_name: "Phone",
+            label: "",
+            added_at_ms: 1,
+            last_seen_ms: 2,
+            is_self: false,
+            connectivity_state: "not_connected",
+          },
+        ]}
+        onSelect={onSelect}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /本机/ }));
+    fireEvent.click(screen.getByRole("button", { name: /Phone ·/ }));
+    expect(onSelect).toHaveBeenCalledWith("remote-device");
   });
 
   it("does not open the device menu in read-only mode", () => {

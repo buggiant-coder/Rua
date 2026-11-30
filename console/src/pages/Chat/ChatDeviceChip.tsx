@@ -61,15 +61,14 @@ export default function ChatDeviceChip({
   const connectivityLabel = current?.is_self
     ? null
     : deviceConnectivityLabel(t, connectivityState);
-  const tooltipLabel = connectivityLabel
-    ? `${chipLabel} · ${connectivityLabel}`
-    : chipLabel;
   const Icon = currentDeviceId ? Smartphone : Monitor;
   const ariaLabel = loading
     ? t("chat.deviceChip.switching", "正在切换执行设备")
     : t("chat.deviceChip.tooltip", {
         defaultValue: "Execution device: {{name}}",
-        name: tooltipLabel,
+        name: connectivityLabel
+          ? `${chipLabel} · ${connectivityLabel}`
+          : chipLabel,
       });
 
   return (
@@ -80,17 +79,14 @@ export default function ChatDeviceChip({
           currentDeviceId
             ? current?.is_self
               ? "rua-chat-device-chip is-local"
-              : `rua-chat-device-chip is-${connectivityState.replace(
-                  "_",
-                  "-",
-                )}`
+              : `rua-chat-device-chip is-${connectivityState.replace("_", "-")}`
             : "rua-chat-device-chip is-unavailable"
         }
         onClick={readOnly ? undefined : () => setOpen((v) => !v)}
         disabled={disabled}
         aria-disabled={readOnly || undefined}
         aria-label={ariaLabel}
-        title={ariaLabel}
+        title={chipLabel}
       >
         {loading ? <Spinner /> : <Icon size={12} aria-hidden="true" />}
         <span className="rua-chat-device-chip-name">{chipLabel}</span>
@@ -112,6 +108,10 @@ export default function ChatDeviceChip({
                     ? "rua-chat-device-chip-row is-active"
                     : "rua-chat-device-chip-row"
                 }
+                aria-label={`${displayName(d)} · ${deviceConnectivityLabel(
+                  t,
+                  d.connectivity_state,
+                )}`}
                 onClick={() => {
                   onSelect(d.device_id);
                   setOpen(false);
@@ -127,18 +127,11 @@ export default function ChatDeviceChip({
                         })
                       : displayName(d)}
                     {isActive && (
-                      <span className="rua-chat-device-chip-row-check">
-                        ✓
-                      </span>
+                      <span className="rua-chat-device-chip-row-check">✓</span>
                     )}
                   </span>
                   {d.device_id && (
                     <span className="rua-chat-device-chip-row-sub">
-                      {!isLocal && (
-                        <>
-                          {deviceConnectivityLabel(t, d.connectivity_state)} ·{" "}
-                        </>
-                      )}
                       {d.device_id.slice(0, 8)}
                     </span>
                   )}

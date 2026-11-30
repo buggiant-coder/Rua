@@ -2,8 +2,9 @@
 //! reaches its Chat authority.
 //!
 //! Callers express a complete [`ChatAddress`] plus the command intent; this module
-//! owns local-vs-remote selection, the Project fixed-resource rule, redirect
-//! verification, target/epoch rewriting, and the one-retry limit.
+//! owns local-vs-remote selection, redirect verification, target/epoch
+//! rewriting, and the one-retry limit. Project membership supplies resource
+//! context only; it does not pin the execution Device.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -24,7 +25,6 @@ use crate::services::device_command_bus::{
 use crate::services::device_session_access::current_session_manager;
 
 const DEVICE_COMMAND_DELIVERY_TIMEOUT: Duration = Duration::from_secs(10);
-const PROJECT_AUTHORITY_FIXED_DETAIL: &str = "Chat authority is fixed on its execution Device";
 
 /// Device-to-device delivery for controls whose authority lives elsewhere.
 #[async_trait]
@@ -281,20 +281,6 @@ async fn verify_control_redirect(
     requested_epoch: ConversationAuthorityEpoch,
     redirect: &ConversationAuthorityRedirect,
 ) -> Result<ConversationAuthorityPlacement, DeviceCommandDeliveryError> {
-    if intake
-        .chat_project_id(address)
-        .await
-        .map_err(|detail| DeviceCommandDeliveryError::Rejected {
-            reason: "invalid_chat_context".into(),
-            detail,
-        })?
-        .is_some()
-    {
-        return Err(DeviceCommandDeliveryError::Rejected {
-            reason: "project_authority_fixed".to_string(),
-            detail: PROJECT_AUTHORITY_FIXED_DETAIL.to_string(),
-        });
-    }
     if &redirect.address != address {
         return Err(DeviceCommandDeliveryError::Rejected {
             reason: "invalid_authority_redirect".to_string(),

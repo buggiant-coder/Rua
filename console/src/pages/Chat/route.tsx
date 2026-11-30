@@ -10,7 +10,6 @@ import { projectsApi } from "@/api/modules/projects";
 import type { ChatHistory } from "@/api/types";
 import type { ProjectDescriptor } from "@/api/types/project";
 import { AgentChatPage } from ".";
-import ProjectChatPage from "../Projects/ProjectChat";
 import { readDraftChatContext } from "./chatContext";
 import { chatDraftScope, isDraftConversation } from "./conversationLifecycle";
 import {
@@ -74,27 +73,20 @@ export function RouteComponent() {
         }),
       );
       window.dispatchEvent(new Event("rua-search-scroll"));
-    } catch {}
+    } catch {
+      /* session storage is optional */
+    }
   }, [data.chatId, location.key, location.search]);
 
-  return data.project ? (
-    <ProjectChatPage
-      key={data.chatId}
-      initialData={{
-        project: data.project,
-        projects: data.projects,
-        chatId: data.chatId,
-        initialHistory: data.history,
-        unmaterialized: data.unmaterialized,
-      }}
-    />
-  ) : (
+  return (
     <AgentChatPage
       key={data.chatId}
       agentId={data.agentId}
       chatId={data.chatId}
       initialHistory={data.history}
       unmaterialized={data.unmaterialized}
+      project={data.project}
+      projects={data.projects}
     />
   );
 }

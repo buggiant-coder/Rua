@@ -279,9 +279,6 @@ pub async fn verify_and_observe_authority_redirect(
         .await
         .map_err(|error| error.to_string())?
         .ok_or("Chat header unavailable")?;
-    if header.project_id.is_some() {
-        return Err("Chat authority is fixed on its execution Device".into());
-    }
     if redirect.placement.device_id == local_device_id {
         let current =
             load_chat_authority_placement_target(workspace_dir, redirect.chat_id()).await?;

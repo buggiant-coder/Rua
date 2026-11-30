@@ -184,9 +184,17 @@ async fn rejects_redirect(
 }
 
 #[tokio::test]
-async fn project_redirect_is_rejected_without_retry() {
+async fn project_membership_does_not_add_a_fixed_device_rejection() {
     let address = ChatAddress::new("00000000-0000-0000-0000-000000001001");
-    rejects_redirect(address.clone(), address, true, "project_authority_fixed").await;
+    // The redirect is still rejected because this fixture has no verified
+    // higher-Epoch authority, but Project membership alone no longer rejects it.
+    rejects_redirect(
+        address.clone(),
+        address,
+        true,
+        "authority_redirect_verification_failed",
+    )
+    .await;
 }
 
 #[tokio::test]

@@ -651,7 +651,7 @@ async function mockProjectChatApis(
             placement: {
               authority_device_id: executionDeviceId,
               authority_epoch: "epoch-project-rua",
-              switchable: false,
+              switchable: true,
             },
             active_turn:
               chat.status === "running"
@@ -673,7 +673,7 @@ async function mockProjectChatApis(
               interject: true,
               edit_queued_input: true,
               delete_queued_input: true,
-              switch_authority: false,
+              switch_authority: true,
               enter_acp: true,
               exit_acp: false,
             },
@@ -842,6 +842,9 @@ test("Project Lazy Chat fits desktop and keeps production composer", async ({
   page,
 }, testInfo) => {
   const input = await openProjectChat(page, false);
+  const deviceChip = page.locator(".rua-owned-composer .rua-chat-device-chip");
+  await expect(deviceChip).toBeVisible();
+  await expect(deviceChip).not.toContainText(/Connected|Offline|连接/);
   await input.fill("Inspect the repository");
   await expect(
     page.getByRole("button", { name: /Send message|发送消息/ }),
@@ -1318,7 +1321,7 @@ test("Project Chat drawer manages rows and busy deletion without stopping siblin
   expect(state.chats.map((chat) => chat.id)).toEqual(["chat-pinned"]);
 });
 
-test("Project Model, Reasoning, Options, and ACP use canonical controls without authority switching", async ({
+test("Project Model, Reasoning, Options, and ACP use canonical controls", async ({
   page,
 }, testInfo) => {
   const state = await mockProjectChatApis(page);
@@ -1414,11 +1417,11 @@ test("Project Model, Reasoning, Options, and ACP use canonical controls without 
   await page
     .getByRole("button", { name: /More Project actions|更多项目操作/ })
     .click();
-  await expect(
-    page.getByRole("menuitem", {
-      name: /Execution device|Choose authority device|执行设备|选择.*设备/,
-    }),
-  ).toHaveCount(0);
+  const authorityPlacement = page.getByRole("menuitem", {
+    name: /Execution device|Choose authority device|执行设备|选择.*设备/,
+  });
+  await expect(authorityPlacement).toBeVisible();
+  await expect(authorityPlacement).toHaveAttribute("aria-disabled", "true");
   await page
     .getByRole("menuitem", {
       name: /Conversation options|对话选项/,

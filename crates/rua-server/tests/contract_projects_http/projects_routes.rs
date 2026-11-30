@@ -641,7 +641,7 @@ async fn ordinary_and_project_chats_share_the_chat_id_route() {
         json!({
             "agent_assignment": "selectable",
             "resource": "project_binding",
-            "authority_placement": "fixed",
+            "authority_placement": "selectable",
         })
     );
 
@@ -807,7 +807,10 @@ async fn local_project_chat_first_submit_materializes_history_by_chat_id() {
         "selectable"
     );
     assert_eq!(header.extra["chat_policy"]["resource"], "project_binding");
-    assert_eq!(header.extra["chat_policy"]["authority_placement"], "fixed");
+    assert_eq!(
+        header.extra["chat_policy"]["authority_placement"],
+        "selectable"
+    );
     assert_eq!(
         header.extra["authority_placement"]["device_id"],
         local_device_id
@@ -1802,7 +1805,7 @@ async fn project_chat_list_update_delete_and_busy_isolation_contract() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn project_chat_control_routes_share_fixed_chat_authority() {
+async fn project_chat_control_routes_share_chat_authority() {
     let test = build_app();
     test.state
         .provider_cells
@@ -2262,10 +2265,12 @@ async fn project_chat_control_routes_share_fixed_chat_authority() {
     )
     .await;
     assert_eq!(placement_mutation.status(), StatusCode::CONFLICT);
-    assert!(response_json(placement_mutation).await["detail"]
-        .as_str()
-        .unwrap()
-        .contains("fixed on its execution Device"));
+    let detail = response_json(placement_mutation).await;
+    let detail = detail["detail"].as_str().unwrap();
+    assert!(
+        !detail.contains("fixed"),
+        "Project membership must not pin the execution Device: {detail}"
+    );
 }
 
 struct ProjectLifecycleBlockingRunner {

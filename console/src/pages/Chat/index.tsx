@@ -17,10 +17,12 @@ import { ChatConfigurationUpdateButton } from "./ChatConfigurationUpdateButton";
 import { androidRuntimeActions } from "@/utils/androidRuntime";
 import { configurationChanges } from "./configurationDiff";
 import {
+  FolderPlus,
   ListTodo,
   MessageSquarePlus,
   MessagesSquare,
   Monitor,
+  PanelRight,
   PencilLine,
   RefreshCw,
   SlidersHorizontal,
@@ -44,10 +46,26 @@ import type { MenuProps } from "@/ui";
 import { chatApi } from "@/api/modules/chat";
 import { agentsApi } from "@/api/modules/agents";
 import { projectsApi } from "@/api/modules/projects";
+import { acpApi } from "@/api/modules/acp";
+import {
+  projectChatsApi,
+  type ProjectResourcePolicyView,
+} from "@/api/modules/projectChats";
 import type { ProjectDescriptor } from "@/api/types/project";
 import ProjectSelector from "@/components/ProjectSelector";
 import CreateProjectDialog from "@/pages/Projects/CreateProjectDialog";
-import { resolveProjectChatPath } from "@/pages/Projects/projectChatNavigation";
+import {
+  clearProjectChatDraftState,
+  discardProjectChatLocalState,
+  projectChatDraftKey,
+  projectChatExecutionAgent,
+  rememberProjectChat,
+  resolveProjectChatPath,
+} from "@/pages/Projects/projectChatNavigation";
+import ProjectChatsDrawer from "@/pages/Projects/ProjectChat/ProjectChatsDrawer";
+import { ProjectShellDrawer } from "@/pages/Projects/ProjectChat/ProjectShellControls";
+import { registerProjectNavigationAgent } from "@/layouts/conversationNavigationAgent";
+import { isMobile } from "@/utils/isMobile";
 import {
   invalidateConversationNavigation,
   publishConversationMetadata,
@@ -73,7 +91,6 @@ import {
   DEFAULT_CHAT_LIST_SORT,
   type ChatListSort,
 } from "@/api/types/chatListSort";
-import { acpApi } from "@/api/modules/acp";
 import {
   agentConversationTarget,
   conversationApi,
@@ -132,7 +149,7 @@ import {
   saveLastChatId,
 } from "./chatNavigation";
 import { useConversationLifecycle } from "./useConversationLifecycle";
-import { chatPath } from "./conversationAddress";
+import { chatPath, resolveStandaloneChatPath } from "./conversationAddress";
 import { navigateWithPageTransition } from "../../layouts/pageTransition";
 import {
   cancelPreparedChatTransition,
@@ -725,22 +742,55 @@ export function AgentChatPage({
   chatId,
   initialHistory = null,
   unmaterialized,
+  project: initialProject,
+  projects: initialProjects,
 }: {
   agentId: string;
   chatId: string;
   initialHistory?: ChatHistory | null;
   unmaterialized?: boolean;
+  project?: ProjectDescriptor;
+  projects?: ProjectDescriptor[];
 }) {
   const { t } = useTranslation();
   const location = useLocation();
   const navigate = useNavigate();
+  const projectId = initialProject?.project_id ?? null;
+  const draftScope = chatDraftScope(projectId);
+  const [projectLifecycle] = useState(initialProject?.lifecycle ?? "active");
+  const archived = projectLifecycle === "archived";
+  const [projectDrawer, setProjectDrawer] = useState<
+    "chats" | "workspace" | null
+  >(null);
   const [sessionDrawerPath, setSessionDrawerPath] = useState<string | null>(
     null,
   );
-  const sessionDrawerOpen = sessionDrawerPath === location.pathname;
-  const closeSessionList = () => setSessionDrawerPath(null);
-  const [projects, setProjects] = useState<ProjectDescriptor[]>([]);
+  const sessionDrawerOpen = projectId
+    ? projectDrawer === "chats"
+    : sessionDrawerPath === location.pathname;
+  const closeSessionList = () => {
+    setSessionDrawerPath(null);
+    setProjectDrawer(null);
+  };
+  const [projects, setProjects] = useState<ProjectDescriptor[]>(
+    initialProjects ?? (initialProject ? [initialProject] : []),
+  );
   const [createProjectOpen, setCreateProjectOpen] = useState(false);
+  const [resourcePolicy, setResourcePolicy] =
+    useState<ProjectResourcePolicyView | null>(null);
+  const [resourcePolicyLoading, setResourcePolicyLoading] = useState(false);
+  const [resourcePolicyError, setResourcePolicyError] = useState<string | null>(
+    null,
+  );
+  const [compactLayout, setCompactLayout] = useState(
+    () => isMobile() || window.innerWidth <= 768,
+  );
+  useEffect(() => {
+    const resize = () =>
+      setCompactLayout(isMobile() || window.innerWidth <= 768);
+    window.addEventListener("resize", resize);
+    return () => window.removeEventListener("resize", resize);
+  }, []);
   const navigationHistoryKeyRef = useRef("");
   const renamedChatTitleRef = useRef<{
     key: string;
@@ -749,6 +799,7 @@ export function AgentChatPage({
   } | null>(null);
 
   useEffect(() => {
+    if (projectId) return;
     let requestId = 0;
     const loadProjects = () => {
       const currentRequest = ++requestId;
@@ -770,12 +821,13 @@ export function AgentChatPage({
       requestId += 1;
       unsubscribe();
     };
-  }, []);
+  }, [projectId]);
 
   useEffect(() => {
     const search = new URLSearchParams(location.search);
     if (search.get("conversations") !== "1") return;
-    setSessionDrawerPath(location.pathname);
+    if (projectId) setProjectDrawer("chats");
+    else setSessionDrawerPath(location.pathname);
     search.delete("conversations");
     navigate(
       {
@@ -785,7 +837,7 @@ export function AgentChatPage({
       },
       { replace: true },
     );
-  }, [location.hash, location.pathname, location.search, navigate]);
+  }, [location.hash, location.pathname, location.search, navigate, projectId]);
 
   const selectProject = async (project: ProjectDescriptor) => {
     const path = await resolveProjectChatPath(project.project_id);
@@ -864,7 +916,7 @@ export function AgentChatPage({
   const lazy =
     unmaterialized ??
     (Boolean(effectiveChatId) &&
-      loadDraftConversationId(chatDraftScope()) === effectiveChatId);
+      loadDraftConversationId(draftScope) === effectiveChatId);
   const {
     lazy: conversationLazy,
     lazyRef,
@@ -876,11 +928,42 @@ export function AgentChatPage({
     statefulOperationAccepted,
     authoritativeHistoryObserved,
   } = useConversationLifecycle({
-    scope: chatDraftScope(),
+    scope: draftScope,
     conversationId: effectiveChatId || "",
     unmaterialized: lazy,
-    initialPosition: currentDeviceId ? { device_id: currentDeviceId } : null,
+    initialPosition:
+      initialProject?.execution_default ??
+      (currentDeviceId ? { device_id: currentDeviceId } : null),
   });
+  useEffect(() => {
+    if (!projectId || projectDrawer !== "workspace" || conversationLazy) {
+      setResourcePolicy(null);
+      setResourcePolicyLoading(false);
+      setResourcePolicyError(null);
+      return;
+    }
+    let cancelled = false;
+    setResourcePolicyLoading(true);
+    setResourcePolicyError(null);
+    projectChatsApi
+      .getResourcePolicy(projectId, effectiveChatId)
+      .then((policy) => {
+        if (!cancelled) setResourcePolicy(policy);
+      })
+      .catch((error: unknown) => {
+        if (cancelled) return;
+        console.error("Failed to load Project Resource Policy:", error);
+        setResourcePolicy(null);
+        setResourcePolicyError(t("projects.workspace.policyUnavailable"));
+      })
+      .finally(() => {
+        if (!cancelled) setResourcePolicyLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [agentId, conversationLazy, effectiveChatId, projectDrawer, projectId, t]);
+
   const activeChatKeyRef = useRef(activeChatKey);
   activeChatKeyRef.current = activeChatKey;
   useEffect(() => {
@@ -905,13 +988,30 @@ export function AgentChatPage({
     submitDisabledReason,
   } = useChatAgentSelection(
     chatId,
-    null,
-    agentId,
+    projectId,
+    projectId && lazy
+      ? projectChatExecutionAgent(projectId, chatId)
+      : initialHistory?.agent_id ?? agentId,
     initialHistory,
     lazyRef,
     currentChatHistory,
   );
   const activeChatModel = draftChatModel ?? currentChatHistory?.model ?? null;
+  const conversationTarget = useMemo(
+    () => (projectId ? { projectId } : agentConversationTarget(selectedAgent)),
+    [projectId, selectedAgent],
+  );
+  useLayoutEffect(
+    () =>
+      projectId
+        ? registerProjectNavigationAgent({
+            projectId,
+            chatId,
+            agentId: selectedAgent,
+          })
+        : undefined,
+    [agentId, chatId, projectId, selectedAgent],
+  );
   const setCurrentChatHistory = useCallback(
     (update: SetStateAction<ChatHistory | null>) => {
       if (!activeChatKey) return;
@@ -957,8 +1057,8 @@ export function AgentChatPage({
   }, [effectiveChatId, selectedAgent]);
 
   useEffect(() => {
-    if (chatId && !conversationLazy) saveLastChatId(chatId);
-  }, [chatId, conversationLazy]);
+    if (!projectId && chatId && !conversationLazy) saveLastChatId(chatId);
+  }, [chatId, conversationLazy, projectId]);
 
   const chatPlacement = useMemo(
     () =>
@@ -979,7 +1079,8 @@ export function AgentChatPage({
     : chatPlacement.authorityPlacementDeviceId;
 
   const startNewChat = () => {
-    const draftId = openChatDraft(undefined, activeChatModel);
+    const draftId = openChatDraft(projectId ?? undefined, activeChatModel);
+    if (projectId) rememberProjectChat(projectId, draftId);
     if (draftId === effectiveChatId)
       restoreDraftAgent(useAgentStore.getState().selectedAgent);
     cancelPreparedChatTransition();
@@ -1041,6 +1142,9 @@ export function AgentChatPage({
         return;
       }
       if (!effectiveChatId || !history) return;
+      if (projectId && conversationLazy) {
+        clearProjectChatDraftState(projectId, effectiveChatId);
+      }
       authoritativeHistoryObserved(history);
       if (historyProvesConversationMaterialized(history)) {
         observeHistory(history);
@@ -1055,7 +1159,7 @@ export function AgentChatPage({
           invalidateConversationNavigation(
             { chatId: effectiveChatId },
             false,
-            null,
+            projectId,
           );
         }
       }
@@ -1070,8 +1174,10 @@ export function AgentChatPage({
     [
       activeChatKey,
       authoritativeHistoryObserved,
+      conversationLazy,
       observeHistory,
       effectiveChatId,
+      projectId,
       setCurrentChatHistory,
     ],
   );
@@ -1079,13 +1185,13 @@ export function AgentChatPage({
   const handleSubmitAccepted = useCallback(() => {
     if (!effectiveChatId || !conversationLazy) return;
     statefulOperationAccepted();
-    invalidateConversationNavigation({ chatId: effectiveChatId }, false, null);
-  }, [
-    conversationLazy,
-    effectiveChatId,
-    selectedAgent,
-    statefulOperationAccepted,
-  ]);
+    if (projectId) clearProjectChatDraftState(projectId, effectiveChatId);
+    invalidateConversationNavigation(
+      { chatId: effectiveChatId },
+      false,
+      projectId,
+    );
+  }, [conversationLazy, effectiveChatId, projectId, statefulOperationAccepted]);
 
   const applyCommittedChatModel = useCallback(
     (model: ModelSlot) => {
@@ -1115,7 +1221,7 @@ export function AgentChatPage({
     const onSubmitted = (event: Event) => {
       const detail = (event as CustomEvent<ChatSubmittedEventDetail>).detail;
       if (detail?.chatId) {
-        clearDraftConversation(chatDraftScope(), detail.chatId);
+        clearDraftConversation(draftScope, detail.chatId);
       }
       if (detail?.chatId === effectiveChatId && detail.title.trim()) {
         const chatKey = `chat:${detail.chatId}`;
@@ -1132,7 +1238,7 @@ export function AgentChatPage({
     return () => {
       window.removeEventListener(CHAT_SUBMITTED_EVENT, onSubmitted);
     };
-  }, [effectiveChatId]);
+  }, [draftScope, effectiveChatId]);
 
   const loadSessions = useCallback(
     async (page = 1, mode: SessionLoadMode = "replace") => {
@@ -1491,7 +1597,7 @@ export function AgentChatPage({
   const handleChatDeleted = useCallback(
     async (deletedChatId: string, remainingKnownChats: ChatSpec[]) => {
       forgetChatId(deletedChatId);
-      clearDraftConversation(chatDraftScope(), deletedChatId);
+      clearDraftConversation(draftScope, deletedChatId);
       drafts.clear(`chat:${deletedChatId}`);
       setSessions((items) => items.filter((item) => item.id !== deletedChatId));
       setSessionsTotal((total) => Math.max(0, total - 1));
@@ -1507,21 +1613,7 @@ export function AgentChatPage({
         });
       }
     },
-    [effectiveChatId, navigate, selectedAgent],
-  );
-
-  useEffect(
-    () =>
-      subscribeConversationDeleted((address, remaining) => {
-        if (address.chatId !== effectiveChatId) return false;
-        void handleChatDeleted(address.chatId, remaining).catch(
-          (error: unknown) => {
-            toast.error(error instanceof Error ? error.message : String(error));
-          },
-        );
-        return true;
-      }),
-    [effectiveChatId, handleChatDeleted],
+    [draftScope, effectiveChatId, navigate, selectedAgent],
   );
 
   const deleteChat = async (chat: ChatSpec) => {
@@ -1566,6 +1658,78 @@ export function AgentChatPage({
     }
   };
 
+  const handleProjectChatSelect = useCallback(
+    (chat: ChatSpec) => {
+      if (!projectId) return;
+      rememberProjectChat(projectId, chat.id);
+      const mobile = compactLayout;
+      if (mobile && chat.id === effectiveChatId) {
+        setProjectDrawer(null);
+        return;
+      }
+      navigate(chatPath(chat.id), { replace: mobile });
+      setProjectDrawer(null);
+    },
+    [compactLayout, effectiveChatId, navigate, projectId],
+  );
+  const handleProjectChatUpdated = useCallback(
+    (chat: ChatSpec) => {
+      if (!projectId) return;
+      publishConversationMetadata({ chatId: chat.id }, chat, projectId);
+      if (chat.id !== effectiveChatId) return;
+      setCurrentChatHistory((current) =>
+        current ? { ...current, title: chat.name?.trim() || null } : current,
+      );
+    },
+    [effectiveChatId, projectId, setCurrentChatHistory],
+  );
+  const handleProjectChatDeleted = useCallback(
+    (chat: ChatSpec, remainingKnownChats: ChatSpec[]) => {
+      if (!projectId) return;
+      invalidateConversationNavigation({ chatId: chat.id }, false, projectId);
+      discardProjectChatLocalState(projectId, chat.id);
+      if (chat.id !== effectiveChatId) {
+        rememberProjectChat(projectId, effectiveChatId);
+        return;
+      }
+      setProjectDrawer(null);
+      const nextChat = mostRecentlyActiveChat(
+        remainingKnownChats.filter((item) => !item.archived),
+      );
+      if (nextChat) {
+        rememberProjectChat(projectId, nextChat.id);
+        navigate(chatPath(nextChat.id), { replace: true });
+        return;
+      }
+      const draftId = openChatDraft(projectId, activeChatModel);
+      if (draftId === effectiveChatId)
+        restoreDraftAgent(useAgentStore.getState().selectedAgent);
+      navigate(chatPath(draftId), { replace: true });
+    },
+    [activeChatModel, effectiveChatId, navigate, projectId, restoreDraftAgent],
+  );
+
+  useEffect(
+    () =>
+      subscribeConversationDeleted((address, remaining) => {
+        if (address.chatId !== effectiveChatId) return false;
+        if (projectId) {
+          handleProjectChatDeleted(
+            { id: address.chatId } as ChatSpec,
+            remaining,
+          );
+          return true;
+        }
+        void handleChatDeleted(address.chatId, remaining).catch(
+          (error: unknown) => {
+            toast.error(error instanceof Error ? error.message : String(error));
+          },
+        );
+        return true;
+      }),
+    [effectiveChatId, handleChatDeleted, handleProjectChatDeleted, projectId],
+  );
+
   const controlAcpStatus = acpStatusFromConversationControl(
     currentChatHistory?.control,
     effectiveChatId,
@@ -1600,6 +1764,7 @@ export function AgentChatPage({
       })
     : "";
   const authorityPlacementLocked =
+    archived ||
     acpActive ||
     (!conversationLazy &&
       (fixedExecutor ||
@@ -1618,7 +1783,12 @@ export function AgentChatPage({
         ))) ||
     (controlAuthorityPlacementLocked(currentChatHistory) ??
       chatPlacement.authorityPlacementLocked);
-  const authorityPlacementBlockedReason = acpActive
+  const effectiveSubmitDisabledReason = archived
+    ? t("projects.chat.archivedSubmitDisabled")
+    : submitDisabledReason;
+  const authorityPlacementBlockedReason = archived
+    ? t("projects.chat.archivedSubmitDisabled")
+    : acpActive
     ? t(
         "chat.authorityPlacement.acpLocked",
         "Exit ACP before changing execution devices.",
@@ -1719,6 +1889,18 @@ export function AgentChatPage({
     setAuthorityPlacementDraft(target ? { device_id: target } : null);
     setAuthorityPlacementModalOpen(true);
   };
+  const handleChipSelect = (deviceId: string) => {
+    if (authorityPlacementLocked) {
+      toast.warning(authorityPlacementBlockedReason);
+      return;
+    }
+    if (conversationLazy) {
+      if (!creationStarted) setDraftPosition({ device_id: deviceId });
+      return;
+    }
+    if (deviceId === authorityPlacementDeviceId) return;
+    void selectAuthorityPlacement({ device_id: deviceId });
+  };
   const saveAuthorityPlacementSelection = () => {
     if (!authorityPlacementDraft) return;
     void selectAuthorityPlacement(authorityPlacementDraft);
@@ -1733,7 +1915,9 @@ export function AgentChatPage({
     ? selectedAuthorityPlacementDevice
       ? deviceDisplayName(selectedAuthorityPlacementDevice)
       : authorityPlacementDeviceId
-    : t("chat.authorityPlacement.unavailable", "Authority unavailable");
+    : t("chat.authorityPlacement.unavailable", {
+        defaultValue: "Authority unavailable",
+      });
   const setBlockPreference = (
     key: ChatBlockPreferenceKey,
     expanded: boolean,
@@ -1747,6 +1931,16 @@ export function AgentChatPage({
 
   const mobileRuntime = androidRuntimeActions();
   const moreMenuItems: MenuProps["items"] = [
+    ...(projectId
+      ? [
+          {
+            key: "new-project",
+            icon: <FolderPlus size={14} />,
+            label: t("projects.newProject"),
+            onClick: () => setCreateProjectOpen(true),
+          },
+        ]
+      : []),
     {
       key: "export",
       icon: <Upload />,
@@ -1804,7 +1998,11 @@ export function AgentChatPage({
       ),
 
       disabled:
-        !effectiveChatId || acpStatusUnknown || acpActive || fixedExecutor,
+        archived ||
+        !effectiveChatId ||
+        acpStatusUnknown ||
+        acpActive ||
+        fixedExecutor,
       onClick: () => setACPEnterOpen(true),
     },
     ...(mobileRuntime
@@ -1846,8 +2044,11 @@ export function AgentChatPage({
         actions={[
           {
             key: "new-chat",
-            label: t("chat.newChatTooltip"),
+            label: projectId
+              ? t("projects.chat.new")
+              : t("chat.newChatTooltip"),
             icon: <MessageSquarePlus />,
+            disabled: archived,
             onClick: startNewChat,
           },
           {
@@ -1855,11 +2056,32 @@ export function AgentChatPage({
             label: t("navigation.manageConversations"),
             icon: <MessagesSquare />,
             pressed: sessionDrawerOpen,
-            onClick: () =>
-              setSessionDrawerPath(
-                sessionDrawerOpen ? null : location.pathname,
-              ),
+            onClick: () => {
+              if (projectId) {
+                setProjectDrawer((current) =>
+                  current === "chats" ? null : "chats",
+                );
+              } else {
+                setSessionDrawerPath(
+                  sessionDrawerOpen ? null : location.pathname,
+                );
+              }
+            },
           },
+          ...(projectId
+            ? [
+                {
+                  key: "workspace",
+                  label: t("projects.workspace.title"),
+                  icon: <PanelRight />,
+                  pressed: projectDrawer === "workspace",
+                  onClick: () =>
+                    setProjectDrawer((current) =>
+                      current === "workspace" ? null : "workspace",
+                    ),
+                },
+              ]
+            : []),
           {
             key: "tasks",
             label: t("chat.tasks.title", { defaultValue: "Task activity" }),
@@ -1868,29 +2090,50 @@ export function AgentChatPage({
             onClick: () => setTaskDrawerOpen(true),
           },
         ]}
-        moreLabel={t("common.more")}
+        moreLabel={projectId ? t("projects.moreActions") : t("common.more")}
         menuItems={moreMenuItems}
         menuFooter={
           effectiveChatId && selectedAgent ? (
             <LlmDebugCaptureControl
               agentId={selectedAgent}
               chatId={effectiveChatId}
+              projectId={projectId ?? undefined}
             />
           ) : null
         }
       >
-        <ChatAgentSelector {...selectorProps} />
+        <ChatAgentSelector
+          {...selectorProps}
+          switchable={!archived && selectorProps.switchable}
+          switchBlockedReason={
+            archived
+              ? t("projects.chat.archivedSubmitDisabled")
+              : selectorProps.switchBlockedReason
+          }
+        />
         <ProjectSelector
-          currentProject={null}
-          projects={projects}
+          currentProject={
+            initialProject
+              ? { ...initialProject, lifecycle: projectLifecycle }
+              : null
+          }
+          projects={projects.map((project) =>
+            project.project_id === projectId
+              ? { ...project, lifecycle: projectLifecycle }
+              : project,
+          )}
           onSelect={selectProject}
-          onSelectIndependent={() => undefined}
+          onSelectIndependent={
+            projectId ? () => navigate(resolveStandaloneChatPath()) : undefined
+          }
           onCreate={() => setCreateProjectOpen(true)}
           onOverview={() => navigate("/projects?overview=1")}
         />
-        <div className="rua-owned-chat-title">
-          {currentChatTitle || t("chat.untitled")}
-        </div>
+        {!projectId && (
+          <div className="rua-owned-chat-title">
+            {currentChatTitle || t("chat.untitled")}
+          </div>
+        )}
       </ChatHeader>
       {currentAcpStatus?.active && effectiveChatId && (
         <div className="rua-owned-chat-acp-banner" role="status">
@@ -1920,13 +2163,15 @@ export function AgentChatPage({
               onClick={() => {
                 const chatIdForExit = effectiveChatId;
                 if (!chatIdForExit) return;
-                void acpApi
-                  .exitChat(
-                    selectedAgent,
-                    chatIdForExit,
-                    currentAcpStatus.target_device_id ??
-                      authorityPlacementDeviceId,
-                  )
+                const exit = projectId
+                  ? conversationApi.exitAcp(conversationTarget, chatIdForExit)
+                  : acpApi.exitChat(
+                      selectedAgent,
+                      chatIdForExit,
+                      currentAcpStatus.target_device_id ??
+                        authorityPlacementDeviceId,
+                    );
+                void exit
                   .then(() => {
                     optimisticAcpControlBaselineRef.current = acpControlVersion;
                     setOptimisticAcpStatus({
@@ -1940,6 +2185,11 @@ export function AgentChatPage({
                         currentAcpStatus.target_device_id ?? null,
                     });
                     setCurrentChatHistory(removeAcpBindingFromHistory);
+                  })
+                  .catch((error: unknown) => {
+                    toast.error(
+                      error instanceof Error ? error.message : String(error),
+                    );
                   });
               }}
             >
@@ -1958,8 +2208,14 @@ export function AgentChatPage({
             key={effectiveChatId ? `chat:${effectiveChatId}` : selectedAgent}
             address={{ chatId: effectiveChatId }}
             executionAgentId={selectedAgent}
-            submitDisabled={Boolean(submitDisabledReason)}
-            submitDisabledReason={submitDisabledReason}
+            projectId={projectId ?? undefined}
+            draftKey={
+              projectId
+                ? projectChatDraftKey(projectId, effectiveChatId)
+                : undefined
+            }
+            submitDisabled={Boolean(effectiveSubmitDisabledReason)}
+            submitDisabledReason={effectiveSubmitDisabledReason}
             unmaterialized={conversationLazy}
             deferInitialAttach={conversationLazy}
             onSubmitAccepted={handleSubmitAccepted}
@@ -1990,12 +2246,13 @@ export function AgentChatPage({
                 chatId={effectiveChatId}
                 chatModel={activeChatModel}
                 draftSelection={conversationLazy}
-                target={agentConversationTarget(selectedAgent)}
+                target={conversationTarget}
                 onChatModelChange={handleChatModelChange}
               />
             }
             executionLocation={{
               devices: syncDevices,
+              archived,
               disabled: creationStarted,
               onDraftChange: setDraftPosition,
             }}
@@ -2003,12 +2260,11 @@ export function AgentChatPage({
               multiDeviceFeaturesAvailable ? (
                 <ChatDeviceChip
                   currentDeviceId={
-                    authorityPlacementPendingDeviceId ??
                     authorityPlacementDeviceId ??
                     (conversationLazy ? currentDeviceId : null)
                   }
                   devices={authorityPlacementDevices}
-                  onSelect={(deviceId) => openAuthorityPlacementModal(deviceId)}
+                  onSelect={handleChipSelect}
                   disabled={
                     creationStarted ||
                     !effectiveChatId ||
@@ -2021,83 +2277,109 @@ export function AgentChatPage({
             }
           />
         </ContentTransitionFrame>
-        <ChatHistoryDrawer
-          projectArchive={{
-            archived: sessionsArchived,
-            disabled: sessionsLoading,
-            onToggle: () => {
-              setSessionsArchived((value) => !value);
+        {projectId ? (
+          sessionDrawerOpen ? (
+            <ProjectChatsDrawer
+              projectId={projectId}
+              currentChatId={effectiveChatId}
+              currentChatRunning={currentChatHistory?.status === "running"}
+              readOnly={archived}
+              onClose={() => setProjectDrawer(null)}
+              onSelectChat={handleProjectChatSelect}
+              onChatUpdated={handleProjectChatUpdated}
+              onChatDeleted={handleProjectChatDeleted}
+            />
+          ) : null
+        ) : (
+          <ChatHistoryDrawer
+            projectArchive={{
+              archived: sessionsArchived,
+              disabled: sessionsLoading,
+              onToggle: () => {
+                setSessionsArchived((value) => !value);
+                setSessionSearch("");
+                setSessions([]);
+                setSessionsTotal(0);
+                setSessionsPage(1);
+              },
+              onChange: changeChatArchive,
+            }}
+            open={sessionDrawerOpen}
+            onClose={closeSessionList}
+            title={t("navigation.manageConversations")}
+            currentChatId={effectiveChatId}
+            conversationView={conversationView}
+            onConversationViewChange={(view) => {
+              setConversationView(view);
               setSessionSearch("");
               setSessions([]);
               setSessionsTotal(0);
               setSessionsPage(1);
-            },
-            onChange: changeChatArchive,
-          }}
-          open={sessionDrawerOpen}
-          onClose={closeSessionList}
-          title={t("navigation.manageConversations")}
-          currentChatId={effectiveChatId}
-          conversationView={conversationView}
-          onConversationViewChange={(view) => {
-            setConversationView(view);
-            setSessionSearch("");
-            setSessions([]);
-            setSessionsTotal(0);
-            setSessionsPage(1);
-          }}
-          collaborationFilters={collaborationFilters}
-          onCollaborationFiltersChange={(filters) => {
-            setCollaborationFilters(filters);
-            setSessions([]);
-            setSessionsTotal(0);
-            setSessionsPage(1);
-          }}
-          chats={sessions}
-          loading={sessionsLoading}
-          loadingMore={sessionsLoadingMore}
-          hasMore={hasMoreSessions}
-          searchValue={sessionSearch}
-          searchLabel={t("chat.chatListSearchPlaceholder")}
-          searchPlaceholder={t("chat.chatListSearchPlaceholder")}
-          sort={sessionSort}
-          tagFilter={sessionTagFilter}
-          sortDisabled={isSessionSearchActive}
-          emptyLabel={t("chat.noChats")}
-          createLabel={t("chat.createNewChat")}
-          createDisabled={
-            sessionsArchived || conversationView === "collaboration"
-          }
-          isActionDisabled={(chat) => pendingArchiveChatIds.has(chat.id)}
-          loadMoreLabel={t("chat.loadMoreChats", {
-            defaultValue: "Load more",
-          })}
-          loadingMoreLabel={t("chat.loadingMoreChats", {
-            defaultValue: "Loading...",
-          })}
-          searchContent={
-            isSessionSearchActive ? (
-              <ChatSearchResults
-                search={searchStandaloneChats}
-                query={sessionSearch}
-                onResultClick={(id) => switchToChat(id)}
-              />
-            ) : undefined
-          }
-          onCreate={startNewChat}
-          onSearchChange={setSessionSearch}
-          onSortChange={setSessionSort}
-          onTagFilterChange={setSessionTagFilter}
-          onSelect={(chat) => switchToChat(chat.id, chat.name)}
-          onRename={renameChat}
-          onTogglePin={togglePinChat}
-          onCycleTag={cycleChatTag}
-          onDelete={deleteChat}
-          onLoadMore={loadMoreSessions}
-          onScroll={handleSessionListScroll}
-          formatDate={formatChatDate}
-          titleForChat={chatTitle}
-        />
+            }}
+            collaborationFilters={collaborationFilters}
+            onCollaborationFiltersChange={(filters) => {
+              setCollaborationFilters(filters);
+              setSessions([]);
+              setSessionsTotal(0);
+              setSessionsPage(1);
+            }}
+            chats={sessions}
+            loading={sessionsLoading}
+            loadingMore={sessionsLoadingMore}
+            hasMore={hasMoreSessions}
+            searchValue={sessionSearch}
+            searchLabel={t("chat.chatListSearchPlaceholder")}
+            searchPlaceholder={t("chat.chatListSearchPlaceholder")}
+            sort={sessionSort}
+            tagFilter={sessionTagFilter}
+            sortDisabled={isSessionSearchActive}
+            emptyLabel={t("chat.noChats")}
+            createLabel={t("chat.createNewChat")}
+            createDisabled={
+              sessionsArchived || conversationView === "collaboration"
+            }
+            isActionDisabled={(chat) => pendingArchiveChatIds.has(chat.id)}
+            loadMoreLabel={t("chat.loadMoreChats", {
+              defaultValue: "Load more",
+            })}
+            loadingMoreLabel={t("chat.loadingMoreChats", {
+              defaultValue: "Loading...",
+            })}
+            searchContent={
+              isSessionSearchActive ? (
+                <ChatSearchResults
+                  search={searchStandaloneChats}
+                  query={sessionSearch}
+                  onResultClick={(id) => switchToChat(id)}
+                />
+              ) : undefined
+            }
+            onCreate={startNewChat}
+            onSearchChange={setSessionSearch}
+            onSortChange={setSessionSort}
+            onTagFilterChange={setSessionTagFilter}
+            onSelect={(chat) => switchToChat(chat.id, chat.name)}
+            onRename={renameChat}
+            onTogglePin={togglePinChat}
+            onCycleTag={cycleChatTag}
+            onDelete={deleteChat}
+            onLoadMore={loadMoreSessions}
+            onScroll={handleSessionListScroll}
+            formatDate={formatChatDate}
+            titleForChat={chatTitle}
+          />
+        )}
+        {projectId && initialProject && projectDrawer === "workspace" ? (
+          <ProjectShellDrawer
+            devices={syncDevices}
+            project={{ ...initialProject, lifecycle: projectLifecycle }}
+            lazy={conversationLazy}
+            resourcePolicy={resourcePolicy}
+            policyLoading={resourcePolicyLoading}
+            policyError={resourcePolicyError}
+            onClose={() => setProjectDrawer(null)}
+          />
+        ) : null}
       </div>
       <CreateProjectDialog
         open={createProjectOpen}
@@ -2119,6 +2401,7 @@ export function AgentChatPage({
         open={chatOptionsOpen}
         chatId={effectiveChatId}
         selectedAgent={selectedAgent}
+        target={conversationTarget}
         blockPreferences={blockPreferences}
         onBlockPreferenceChange={setBlockPreference}
         onClose={() => setChatOptionsOpen(false)}
@@ -2224,20 +2507,17 @@ export function AgentChatPage({
         unmaterialized={conversationLazy}
         draftSelection={
           effectiveChatId && conversationLazy
-            ? loadDraftConversationAcp(chatDraftScope(), effectiveChatId)
+            ? loadDraftConversationAcp(draftScope, effectiveChatId)
             : null
         }
         onDraftSelected={(selection) => {
           if (effectiveChatId)
-            saveDraftConversationAcp(
-              chatDraftScope(),
-              effectiveChatId,
-              selection,
-            );
+            saveDraftConversationAcp(draftScope, effectiveChatId, selection);
         }}
         open={acpEnterOpen}
         onClose={() => setACPEnterOpen(false)}
         agentId={selectedAgent}
+        target={conversationTarget}
         chatId={effectiveChatId}
         targetDeviceId={authorityPlacementDeviceId}
         defaultCwd={currentAcpStatus?.workspace_dir}
@@ -2265,3 +2545,17 @@ export function AgentChatPage({
 }
 
 export default AgentChatPage;
+
+function mostRecentlyActiveChat(chats: ChatSpec[]): ChatSpec | null {
+  return chats.reduce<ChatSpec | null>((latest, chat) => {
+    if (!latest) return chat;
+    return chatActivityTime(chat) > chatActivityTime(latest) ? chat : latest;
+  }, null);
+}
+
+function chatActivityTime(chat: ChatSpec): number {
+  const value = chat.updated_at || chat.created_at;
+  if (!value) return 0;
+  const timestamp = new Date(value).getTime();
+  return Number.isNaN(timestamp) ? 0 : timestamp;
+}

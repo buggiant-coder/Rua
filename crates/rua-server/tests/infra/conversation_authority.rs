@@ -279,10 +279,10 @@ async fn busy_submission_queues_without_running_persist_callback() {
 }
 
 #[tokio::test]
-async fn project_chat_rejects_every_authority_movement_operation() {
+async fn project_chat_uses_selectable_authority_policy_and_switchable_control() {
     let authority = ConversationAuthority::new();
     let temp = tempfile::tempdir().unwrap();
-    let address = ChatAddress::new("chat-fixed-authority");
+    let address = ChatAddress::new("chat-selectable-project-authority");
     let mut header = rua_session::ChatSessionHeader::new(rua_session::ChatMetadata {
         chat_id: address.chat_id().to_string(),
         agent_id: "default".into(),
@@ -300,34 +300,27 @@ async fn project_chat_rejects_every_authority_movement_operation() {
         .await
         .unwrap();
 
-    let target =
-        rua_server::services::conversation_authority_placement::ConversationAuthorityPlacement {
-            device_id: "other-device".to_string(),
-            authority_epoch: epoch(2),
-            base_manifest_hash: format!("sha256:{}", "2".repeat(64)),
-        };
+    let policy = rua_chat::ChatPolicy::from_metadata(
+        Some("project"),
+        &serde_json::Value::Object(header.extra.clone()),
+    );
+    assert_eq!(
+        policy.resource,
+        rua_chat::ResourcePolicy::ProjectBinding
+    );
+    assert_eq!(
+        policy.authority_placement,
+        rua_chat::AuthorityPlacementPolicy::Selectable
+    );
 
-    for result in [
-        authority
-            .switch_authority(None, temp.path(), &address, target.clone())
-            .await
-            .map(|_| ()),
-        authority
-            .apply_confirmed_authority_placement(temp.path(), &address, target.clone())
-            .await
-            .map(|_| ()),
-        authority
-            .apply_authority_supersession(temp.path(), &address, target)
-            .await
-            .map(|_| ()),
-    ] {
-        assert!(matches!(
-            result,
-            Err(rua_server::services::chat_metadata_store::ChatMetadataStoreError::Conflict(
-                ref detail
-            )) if detail.contains("fixed")
-        ));
-    }
+    let control = authority
+        .control_view(
+            &address,
+            &serde_json::json!({"project_id": "project"}),
+        )
+        .await;
+    assert!(control.placement.switchable);
+    assert_eq!(control.placement.lock_reason, None);
 }
 
 #[tokio::test]

@@ -2754,36 +2754,16 @@ describe("owned ChatPage route identity", () => {
       }),
     );
     fireEvent.click(screen.getByRole("button", { name: /Remote device/ }));
-    await screen.findByText(label("chat.authorityPlacement.title"));
-    expect(chatApiMock.setAuthorityPlacement).not.toHaveBeenCalled();
-    fireEvent.click(
-      screen.getByRole("combobox", {
-        name: label("executionLocation.directory"),
-      }),
-    );
-    fireEvent.click(
-      screen.getByRole("option", { name: label("executionLocation.explicit") }),
-    );
-    const path = screen.getByRole("textbox", {
-      name: label("executionLocation.path"),
-    });
-    expect(path).toHaveValue("");
-    expect(
-      screen.getByRole("button", { name: label("common.save") }),
-    ).toBeDisabled();
-    fireEvent.change(path, { target: { value: "~/photos" } });
-    fireEvent.click(screen.getByRole("button", { name: label("common.save") }));
+    // Selecting a Device in the chip applies the Chat-managed directory
+    // immediately; there is no intermediate directory confirmation step.
     await waitFor(() =>
       expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith(
         "chat-1",
-        { device_id: "device-remote", path: "/target/real/photos" },
+        { device_id: "device-remote" },
         "default",
       ),
     );
-    expect(directoryBrowseMock).toHaveBeenCalledWith(
-      "device-remote",
-      "~/photos",
-    );
+    expect(directoryBrowseMock).not.toHaveBeenCalled();
   });
 
   it("does not fall back to managed or switch when the target directory is invalid", async () => {
@@ -3197,7 +3177,9 @@ describe("owned ChatPage route identity", () => {
     const pendingChip = screen.getByRole("button", {
       name: "正在切换执行设备",
     });
-    expect(pendingChip).toHaveTextContent("Remote device");
+    // The confirmed authority stays displayed until the backend confirms the
+    // handoff; the pending target must not leak into the chip.
+    expect(pendingChip).not.toHaveTextContent("Remote device");
     expect(pendingChip.querySelector(".rua-spinner")).toBeInTheDocument();
 
     await act(async () => {

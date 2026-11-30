@@ -322,22 +322,16 @@ impl ConversationInputIntake {
             .as_ref()
             .ok_or("Approval Authority unavailable")?;
         let header = self.chat_header(address).await?;
-        // A Project Chat's authority is fixed at creation; report that before any
-        // transient blocker so the user is never told to drain a queue that could
-        // not make the handoff legal anyway.
-        let scope = ChatStore::resolve(self.session_sync.rua_root(), address.clone());
-        let policy =
-            rua_chat::ChatService::from_workspace(rua_core::WorkspaceRoot::new(scope.root()))
-                .policy(address)
-                .await
-                .map_err(|e| e.to_string())?;
-        if policy.authority_placement == rua_chat::AuthorityPlacementPolicy::Fixed {
-            return Err("Chat authority placement is fixed on its execution Device".into());
-        }
-        let state = crate::services::project_chat::chat_agent_state_from_header(
+        let mut state = crate::services::project_chat::chat_agent_state_from_header(
             address, &header, true, authority, approvals,
         )
         .await?;
+        // Collaboration fixes executor/driver identity, not the execution
+        // location. Its dedicated blocker applies to Agent switching only.
+        state.blockers.retain(|blocker| {
+            *blocker
+                != crate::services::project_chat::ChatAgentSwitchBlocker::FixedCollaborationExecutor
+        });
         if !state.blockers.is_empty() {
             use crate::services::project_chat::ChatAgentSwitchBlocker;
             if state.blockers.contains(&ChatAgentSwitchBlocker::ActiveTurn) {

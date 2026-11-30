@@ -200,7 +200,7 @@ async fn existing_project_chat_loads_membership_policy() {
         &ChatPolicy {
             agent_assignment: AgentAssignmentPolicy::Selectable,
             resource: ResourcePolicy::ProjectBinding,
-            authority_placement: AuthorityPlacementPolicy::Fixed,
+            authority_placement: AuthorityPlacementPolicy::Selectable,
         }
     );
     assert_eq!(
@@ -1557,4 +1557,110 @@ async fn history_locates_a_complete_turn_without_reading_intervening_history() {
             .await
             .is_err());
     }
+}
+
+#[tokio::test]
+async fn legacy_project_fixed_policy_is_upgraded_once_and_keeps_independent_fields() {
+    let root = tempfile::tempdir().expect("temporary Rua root");
+    let address = ChatAddress::new("018f5f61-c461-7a11-b24d-8f52af0f435b");
+    let scope_store = ChatStore::resolve(root.path(), address.clone());
+    let session_store = WorkspaceSessionStore::new(scope_store.root());
+    let mut header = ChatSessionHeader::new(ChatMetadata {
+        chat_id: address.chat_id().to_string(),
+        agent_id: "agent-a".to_string(),
+        title: "Legacy project chat".to_string(),
+        created_at: "2026-08-20T00:00:00Z".to_string(),
+        last_activity_at: "2026-08-20T00:00:00Z".to_string(),
+        pinned: false,
+        archived: false,
+        preview: None,
+    });
+    header.project_id = Some("project-a".into());
+    header.extra.insert(
+        "chat_policy".into(),
+        serde_json::to_value(ChatPolicy {
+            agent_assignment: AgentAssignmentPolicy::Selectable,
+            resource: ResourcePolicy::ProjectBinding,
+            authority_placement: AuthorityPlacementPolicy::Fixed,
+        })
+        .unwrap(),
+    );
+    header.extra.insert(
+        "authority_placement".into(),
+        serde_json::json!({"device_id": "device-a", "authority_epoch": 7, "base_manifest_hash": format!("sha256:{}", "a".repeat(64))}),
+    );
+    header
+        .extra
+        .insert("extension".into(), serde_json::json!({"keep": true}));
+    session_store
+        .save_chat_header(&header)
+        .await
+        .expect("seed legacy Project Session File");
+
+    let service = ChatService::new(root.path());
+    let chat = service
+        .load(&address)
+        .await
+        .expect("load legacy Project Chat")
+        .expect("legacy Project Chat");
+    assert_eq!(
+        chat.policy().authority_placement,
+        AuthorityPlacementPolicy::Selectable
+    );
+    assert_eq!(chat.policy().resource, ResourcePolicy::ProjectBinding);
+    assert_eq!(
+        chat.authority_placement(),
+        Some(
+            &serde_json::json!({"device_id": "device-a", "authority_epoch": 7, "base_manifest_hash": format!("sha256:{}", "a".repeat(64))})
+        )
+    );
+
+    let stored = session_store
+        .load_chat_header(address.chat_id().as_str())
+        .await
+        .expect("reload upgraded Session File")
+        .expect("upgraded Session File");
+    let policy: ChatPolicy =
+        serde_json::from_value(stored.extra.get("chat_policy").cloned().unwrap()).unwrap();
+    assert_eq!(
+        policy.authority_placement,
+        AuthorityPlacementPolicy::Selectable
+    );
+    assert_eq!(stored.extra["extension"], serde_json::json!({"keep": true}));
+    assert!(stored.extra.contains_key("authority_placement"));
+
+    // Repeating the upgrade is a no-op and keeps the authoritative Device/Epoch.
+    let again = service.load(&address).await.unwrap().unwrap();
+    assert_eq!(again.authority_placement(), chat.authority_placement());
+
+    service
+        .rebuild_index()
+        .await
+        .expect("rebuild Chat projection");
+    let projection = chat_index::get(scope_store.root(), address.chat_id().as_str())
+        .await
+        .expect("read rebuilt projection")
+        .expect("rebuilt projection");
+    let projected_policy: ChatPolicy =
+        serde_json::from_value(projection.meta["chat_policy"].clone()).unwrap();
+    assert_eq!(
+        projected_policy.authority_placement,
+        AuthorityPlacementPolicy::Selectable
+    );
+
+    let from_meta = ChatPolicy::from_metadata(
+        Some("project-a"),
+        &serde_json::json!({
+            "chat_policy": {
+                "agent_assignment": "selectable",
+                "resource": "project_binding",
+                "authority_placement": "fixed"
+            },
+            "authority_placement": {"device_id": "device-a", "authority_epoch": 7}
+        }),
+    );
+    assert_eq!(
+        from_meta.authority_placement,
+        AuthorityPlacementPolicy::Selectable
+    );
 }

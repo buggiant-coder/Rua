@@ -69,6 +69,8 @@ const {
   },
   conversationApiMock: {
     exitAcp: vi.fn(),
+    getRunningConfig: vi.fn().mockResolvedValue({}),
+    updateRunningConfig: vi.fn(),
   },
   projectChatsApiMock: {
     listChats: vi.fn(),
@@ -181,7 +183,8 @@ vi.mock("@/hooks/useMultiDeviceFeatureAvailability", () => ({
   }),
 }));
 
-vi.mock("@/pages/Chat", () => ({
+vi.mock("@/pages/Chat", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("@/pages/Chat")>()),
   ChatOptionsModal: (props: Record<string, unknown>) => {
     chatOptionsModalProps.current = props;
     return props.open ? <div role="dialog">Conversation options</div> : null;
@@ -682,14 +685,13 @@ describe("ProjectChatPage", () => {
     });
     expect(options).not.toHaveAttribute("aria-disabled", "true");
     fireEvent.click(options);
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Conversation options",
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    await waitFor(() =>
+      expect(conversationApiMock.getRunningConfig).toHaveBeenCalledWith(
+        { projectId: "project-1" },
+        "chat-lazy-options",
+      ),
     );
-    expect(chatOptionsModalProps.current).toMatchObject({
-      chatId: "chat-lazy-options",
-      selectedAgent: "default",
-      target: { projectId: "project-1" },
-    });
   });
 
   it("scopes Conversation options to a materialized Project Chat", async () => {
@@ -700,11 +702,18 @@ describe("ProjectChatPage", () => {
     });
 
     await screen.findByText("Default Agent");
-    expect(chatOptionsModalProps.current).toMatchObject({
-      chatId: "chat-materialized-options",
-      selectedAgent: "default",
-      target: { projectId: "project-1" },
-    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "More Project actions" }),
+    );
+    fireEvent.click(
+      await screen.findByRole("menuitem", { name: "Chat options" }),
+    );
+    await waitFor(() =>
+      expect(conversationApiMock.getRunningConfig).toHaveBeenCalledWith(
+        { projectId: "project-1" },
+        "chat-materialized-options",
+      ),
+    );
   });
 
   it.each(["header", "sidebar"])(
@@ -1311,9 +1320,10 @@ describe("ProjectChatPage", () => {
       ),
     ).toEqual([
       "New Project",
-      "Enter ACP pass-through",
       "Export conversation",
       "Edit model context",
+      "Choose authority devicechat.authorityPlacement.unavailable",
+      "Enter ACP pass-through",
       "divider",
       "Refresh page",
       "Chat options",
@@ -1322,13 +1332,11 @@ describe("ProjectChatPage", () => {
       screen.queryByRole("menuitem", { name: "Projects Overview" }),
     ).not.toBeInTheDocument();
     expect(
-      screen.queryByRole("menuitem", { name: /Execution device/i }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("menuitem", { name: /Choose authority device/i }),
+    ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("menuitem", { name: "Chat options" }));
-    expect(screen.getByRole("dialog")).toHaveTextContent(
-      "Conversation options",
-    );
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
   });
 
   it("exports Project Chat history by Chat ID", async () => {

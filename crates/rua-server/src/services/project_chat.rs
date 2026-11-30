@@ -172,63 +172,21 @@ pub async fn persist_first_project_submission(
     placement: &ConversationAuthorityPlacement,
     snapshot: ProjectChatMaterializationSnapshot,
 ) -> Result<(), String> {
-    let store = WorkspaceSessionStore::new(scope_root);
-    let indexed = chat_index::get(scope_root, address.chat_id().as_str()).await?;
-    let header = store
-        .load_chat_header(address.chat_id().as_str())
-        .await
-        .map_err(|error| error.to_string())?;
-    match (indexed, header) {
-        (None, None) => {
-            materialize_first_project_turn(
-                scope_root,
-                address,
-                assignment,
-                input,
-                persistence_context,
-                placement,
-                snapshot,
-            )
-            .await
-        }
-        (Some(_), Some(header)) => {
-            if header.project_id.as_deref() != Some(snapshot.project_id.as_str()) {
-                return Err("Chat already belongs to a different Project".into());
-            }
-            let winner_placement =
-                crate::services::conversation_authority_placement::parse_conversation_authority_placement(
-                    &serde_json::Value::Object(header.extra.clone()),
-                )
-                .map_err(|error| error.to_string())?;
-            if winner_placement.device_id != placement.device_id
-                || winner_placement.base_manifest_hash != placement.base_manifest_hash
-            {
-                return Err("Project Chat was materialized by a different target".to_string());
-            }
-            let winner = header
-                .extra
-                .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-                .cloned()
-                .ok_or_else(|| "Chat configuration snapshot is unavailable".to_string())
-                .and_then(crate::services::product_hooks::ChatHookConfiguration::from_persisted)?;
-            let winner_assignment = winner
-                .agent_assignment
-                .clone()
-                .ok_or_else(|| "Project Turn Agent Assignment is unavailable".to_string())?;
-            let effective_input =
-                crate::services::first_chat_submission::input_with_configuration(input, &winner)?;
-            crate::services::first_chat_submission::append_accepted_submission(
-                scope_root,
-                address,
-                &winner_assignment,
-                &effective_input,
-                persistence_context,
-                &winner_placement,
-            )
-            .await
-        }
-        _ => Err("Project Chat storage and index are inconsistent".to_string()),
-    }
+    let mut snapshot = snapshot;
+    // The caller's Turn assignment is authoritative for this accepted input;
+    // the remaining configuration snapshot is already validated by the Project
+    // adapter.
+    snapshot.configuration.agent_assignment = Some(assignment.clone());
+    crate::services::first_chat_submission::persist_first_submission(
+        scope_root,
+        address,
+        &assignment.agent_id,
+        input,
+        persistence_context,
+        placement,
+        crate::services::first_chat_submission::FirstSubmissionMaterialization::Project(snapshot),
+    )
+    .await
 }
 
 pub async fn materialize_project_chat_draft(

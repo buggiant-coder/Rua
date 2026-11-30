@@ -97,7 +97,10 @@ async fn project_chat_draft_materializes_scoped_metadata_without_a_turn() {
         "selectable"
     );
     assert_eq!(header.extra["chat_policy"]["resource"], "project_binding");
-    assert_eq!(header.extra["chat_policy"]["authority_placement"], "fixed");
+    assert_eq!(
+        header.extra["chat_policy"]["authority_placement"],
+        "selectable"
+    );
     assert_eq!(
         header.extra["authority_placement"]["device_id"],
         "resource-device"
