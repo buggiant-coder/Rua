@@ -1,23 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use rua_agent::error::AgentError;
 use rua_agent::memory_manager::*;
-
-struct StubSummaryGenerator;
-
-#[async_trait]
-impl rua_agent::compaction::SummaryGenerator for StubSummaryGenerator {
-    async fn summarize(
-        &self,
-        _messages: &[agent_types::ModelDialogueItem],
-        _previous_summary: Option<&str>,
-        _max_tokens: Option<usize>,
-        _model: Option<&rua_session::CheckpointModelIdentity>,
-    ) -> Result<String, AgentError> {
-        Ok("stub summary".into())
-    }
-}
 
 struct SemanticNameEmbedder;
 
@@ -112,8 +96,6 @@ impl rua_memory::Embedder for ExactGuardEmbedder {
 }
 
 fn build_manager() -> LlmMemoryManager {
-    let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
-        Arc::new(StubSummaryGenerator);
     let structured_store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store");
     let store =
@@ -121,7 +103,7 @@ fn build_manager() -> LlmMemoryManager {
             .expect("in-memory store");
     let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::MockEmbedder::new(32));
 
-    LlmMemoryManager::new(summary_gen)
+    LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(store, embedder)
 }
@@ -225,15 +207,13 @@ async fn write_three_memories_then_search_recalls_related() {
 
 #[tokio::test]
 async fn hybrid_search_merges_structured_lexical_and_vector_routes() {
-    let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
-        Arc::new(StubSummaryGenerator);
     let structured_store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store");
     let store =
         sqlite_vecstore::VecStore::open_in_memory(sqlite_vecstore::VecStoreConfig::default())
             .expect("in-memory store");
     let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(SemanticNameEmbedder);
-    let mm = LlmMemoryManager::new(summary_gen)
+    let mm = LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(store, embedder);
 
@@ -271,8 +251,6 @@ async fn hybrid_search_merges_structured_lexical_and_vector_routes() {
 
 #[tokio::test]
 async fn vector_index_embeds_semantic_projection_not_bare_content() {
-    let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
-        Arc::new(StubSummaryGenerator);
     let structured_store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store");
     let store =
@@ -280,7 +258,7 @@ async fn vector_index_embeds_semantic_projection_not_bare_content() {
             .expect("in-memory store");
     let recording = Arc::new(RecordingEmbedder::default());
     let embedder: Arc<dyn rua_memory::Embedder> = recording.clone();
-    let mm = LlmMemoryManager::new(summary_gen)
+    let mm = LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(store, embedder);
 
@@ -306,15 +284,13 @@ async fn vector_index_embeds_semantic_projection_not_bare_content() {
 
 #[tokio::test]
 async fn embedding_failure_is_explicit_and_grep_preserves_original_memory_access() {
-    let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
-        Arc::new(StubSummaryGenerator);
     let structured_store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store");
     let store =
         sqlite_vecstore::VecStore::open_in_memory(sqlite_vecstore::VecStoreConfig::default())
             .expect("in-memory store");
     let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(FailingEmbedder);
-    let mm = LlmMemoryManager::new(summary_gen)
+    let mm = LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(store, embedder);
 
@@ -357,15 +333,13 @@ async fn embedding_failure_is_explicit_and_grep_preserves_original_memory_access
 
 #[tokio::test]
 async fn exact_structured_match_is_not_displaced_by_vector_only_match() {
-    let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
-        Arc::new(StubSummaryGenerator);
     let structured_store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store");
     let store =
         sqlite_vecstore::VecStore::open_in_memory(sqlite_vecstore::VecStoreConfig::default())
             .expect("in-memory store");
     let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(ExactGuardEmbedder);
-    let mm = LlmMemoryManager::new(summary_gen)
+    let mm = LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(store, embedder);
 

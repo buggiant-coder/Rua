@@ -1,27 +1,8 @@
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use rua_agent::error::AgentError;
 use rua_agent::memory_manager::*;
 
-struct StubSummaryGenerator;
-
-#[async_trait]
-impl rua_agent::compaction::SummaryGenerator for StubSummaryGenerator {
-    async fn summarize(
-        &self,
-        _messages: &[agent_types::ModelDialogueItem],
-        _previous_summary: Option<&str>,
-        _max_tokens: Option<usize>,
-        _model: Option<&rua_session::CheckpointModelIdentity>,
-    ) -> Result<String, AgentError> {
-        Ok("stub summary".into())
-    }
-}
-
 fn build_manager() -> LlmMemoryManager {
-    let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
-        Arc::new(StubSummaryGenerator);
     let structured_store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store");
     let store =
@@ -29,7 +10,7 @@ fn build_manager() -> LlmMemoryManager {
             .expect("in-memory store");
     let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::MockEmbedder::new(32));
 
-    LlmMemoryManager::new(summary_gen)
+    LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(store, embedder)
 }
@@ -100,9 +81,7 @@ async fn dream_memory_empty_store_returns_zero() {
 
 #[tokio::test]
 async fn dream_memory_without_vec_store_returns_zero() {
-    let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
-        Arc::new(StubSummaryGenerator);
-    let mm = LlmMemoryManager::new(summary_gen);
+    let mm = LlmMemoryManager::new();
 
     let result = mm
         .dream_memory(DreamMemoryRequest {

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use rua_agent::context_manager::{
     ContextManager, ContextSummaryRequest, HistoryReplacementGenerationRequest,
-    HistoryReplacementGenerationResult,
+    HistoryReplacementGenerationResult, SummaryContextManager,
 };
 use rua_agent::error::AgentError;
 use rua_agent::memory_manager::{
@@ -64,7 +64,7 @@ fn vecstore_manager() -> LlmMemoryManager {
         sqlite_vecstore::VecStore::open_in_memory(sqlite_vecstore::VecStoreConfig::default())
             .expect("in-memory vecstore");
     let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::MockEmbedder::new(32));
-    LlmMemoryManager::new(summary_gen())
+    LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(store, embedder)
 }
@@ -74,7 +74,7 @@ fn text_only_vecstore_manager() -> LlmMemoryManager {
         sqlite_vecstore::VecStore::open_in_memory(sqlite_vecstore::VecStoreConfig::default())
             .expect("in-memory vecstore");
     let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::NullEmbedder);
-    LlmMemoryManager::new(summary_gen()).with_vec_store(store, embedder)
+    LlmMemoryManager::new().with_vec_store(store, embedder)
 }
 
 async fn write_test_memory(manager: &LlmMemoryManager, agent_id: &str, content: &str) -> String {
@@ -104,7 +104,7 @@ async fn write_test_memory(manager: &LlmMemoryManager, agent_id: &str, content: 
 #[tokio::test]
 async fn summarize_context_delegates_without_an_output_token_limit() {
     let generator = Arc::new(StubSummaryGenerator::default());
-    let manager = LlmMemoryManager::new(generator.clone());
+    let manager = SummaryContextManager::new(generator.clone());
     let model = rua_session::CheckpointModelIdentity {
         provider: "provider-a".into(),
         model: "model-a".into(),
@@ -133,7 +133,7 @@ async fn summarize_context_delegates_without_an_output_token_limit() {
 #[tokio::test]
 async fn summarize_context_forwards_an_output_token_limit() {
     let generator = Arc::new(StubSummaryGenerator::default());
-    let manager = LlmMemoryManager::new(generator);
+    let manager = SummaryContextManager::new(generator);
 
     let result = manager
         .summarize_context(ContextSummaryRequest {
@@ -157,7 +157,7 @@ async fn summarize_context_forwards_an_output_token_limit() {
 #[tokio::test]
 async fn history_replacement_delegates_with_active_chat_model_and_4k_budget() {
     let generator = Arc::new(StubSummaryGenerator::default());
-    let manager = LlmMemoryManager::new(generator.clone());
+    let manager = SummaryContextManager::new(generator.clone());
     let model = rua_session::CheckpointModelIdentity {
         provider: "provider-a".into(),
         model: "model-a".into(),
@@ -191,7 +191,7 @@ async fn history_replacement_delegates_with_active_chat_model_and_4k_budget() {
 
 #[tokio::test]
 async fn summarize_context_does_not_derive_an_output_budget_from_context_settings() {
-    let manager = LlmMemoryManager::new(summary_gen());
+    let manager = SummaryContextManager::new(summary_gen());
 
     let result = manager
         .summarize_context(ContextSummaryRequest {
@@ -214,7 +214,7 @@ async fn summarize_context_does_not_derive_an_output_budget_from_context_setting
 
 #[tokio::test]
 async fn summary_generation_ignores_disabled_context_compaction_switch() {
-    let manager = LlmMemoryManager::new(summary_gen());
+    let manager = SummaryContextManager::new(summary_gen());
 
     let summarized = manager
         .summarize_context(ContextSummaryRequest {
@@ -234,6 +234,55 @@ async fn summary_generation_ignores_disabled_context_compaction_switch() {
     assert!(
         !summarized.summary.is_empty(),
         "summary generation must not inherit a stale workspace compaction switch"
+    );
+}
+
+#[tokio::test]
+async fn context_summary_is_independent_of_memory_store_availability() {
+    let generator = Arc::new(StubSummaryGenerator::default());
+    let context_manager = SummaryContextManager::new(generator);
+
+    // No structured store is attached: durable Memory writes are rejected, but
+    // context projection must still summarize through its own owner.
+    let memory = LlmMemoryManager::new();
+    let write = memory
+        .memory_write(MemoryWriteRequest {
+            title: "Rejected memory".into(),
+            agent_id: "a1".into(),
+            kind: MemoryKind::ProjectFact,
+            scope: MemoryScope::Project,
+            content: "no canonical store".into(),
+            confidence: None,
+            importance: None,
+            ttl_days: None,
+            labels: vec![],
+            search_terms: vec![],
+            evidence: None,
+            metadata: serde_json::Value::Null,
+        })
+        .await
+        .expect("memory write outcome");
+    assert!(write.rejected, "memory without canonical store must reject writes");
+
+    let result = context_manager
+        .summarize_context(ContextSummaryRequest {
+            session_id: "s1".into(),
+            agent_id: "a1".into(),
+            messages: vec![agent_types::ModelDialogueItem::text(
+                agent_types::Role::User,
+                "context survives memory failure",
+            )],
+            previous_summary: None,
+            max_tokens: None,
+            model: None,
+            model_call_context: None,
+        })
+        .await
+        .expect("summary without memory store");
+
+    assert_eq!(
+        result.summary,
+        "summary(max=None): context survives memory failure"
     );
 }
 
@@ -321,7 +370,7 @@ async fn delete_memory_removes_vecstore_document_and_search_result_by_id() {
 #[tokio::test]
 async fn manager_without_structured_store_or_vecstore_searches_empty_and_reindexes_zero() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    let manager = LlmMemoryManager::new(summary_gen());
+    let manager = LlmMemoryManager::new();
 
     let hits = manager
         .memory_search(MemorySearchRequest {

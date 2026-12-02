@@ -7,35 +7,12 @@ use rua_agent::memory_manager::{
 use rua_contract::Tool;
 use rua_core::tool::ToolContext;
 
-struct StubSummaryGenerator;
-
-#[async_trait::async_trait]
-impl rua_agent::compaction::SummaryGenerator for StubSummaryGenerator {
-    async fn summarize(
-        &self,
-        messages: &[agent_types::ModelDialogueItem],
-        _previous_summary: Option<&str>,
-        _max_tokens: Option<usize>,
-        _model: Option<&rua_session::CheckpointModelIdentity>,
-    ) -> Result<String, rua_agent::AgentError> {
-        Ok(messages
-            .iter()
-            .map(agent_types::ModelDialogueItem::text_content)
-            .collect::<Vec<_>>()
-            .join(" "))
-    }
-}
-
-fn summary_gen() -> Arc<dyn rua_agent::compaction::SummaryGenerator> {
-    Arc::new(StubSummaryGenerator)
-}
-
 #[tokio::test]
 async fn memory_search_returns_structured_hit_then_memory_get_loads_evidence() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
     let manager =
-        Arc::new(LlmMemoryManager::new(summary_gen()).with_structured_memory_store(store));
+        Arc::new(LlmMemoryManager::new().with_structured_memory_store(store));
 
     let written = manager
         .memory_write(MemoryWriteRequest {

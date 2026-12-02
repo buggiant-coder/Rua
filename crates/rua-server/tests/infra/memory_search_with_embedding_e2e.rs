@@ -1,27 +1,10 @@
 use std::sync::Arc;
 
-use async_trait::async_trait;
-use rua_agent::error::AgentError;
 use rua_agent::memory_manager::*;
 use rua_memory::HttpEmbeddingTransport;
 use rua_memory::LlmEmbedder;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
-
-struct StubSummaryGenerator;
-
-#[async_trait]
-impl rua_agent::compaction::SummaryGenerator for StubSummaryGenerator {
-    async fn summarize(
-        &self,
-        _messages: &[agent_types::ModelDialogueItem],
-        _previous_summary: Option<&str>,
-        _max_tokens: Option<usize>,
-        _model: Option<&rua_session::CheckpointModelIdentity>,
-    ) -> Result<String, AgentError> {
-        Ok("stub summary".into())
-    }
-}
 
 const DIM: usize = 32;
 
@@ -85,11 +68,9 @@ async fn mock_embedding_endpoint_store_and_recall() {
         sqlite_vecstore::VecStore::open_in_memory(sqlite_vecstore::VecStoreConfig::default())
             .expect("in-memory store");
 
-    let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
-        Arc::new(StubSummaryGenerator);
     let structured_store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store");
-    let mm = LlmMemoryManager::new(summary_gen)
+    let mm = LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(store, embedder);
 
@@ -141,9 +122,7 @@ async fn mock_embedding_endpoint_store_and_recall() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn fallback_null_embedder_no_vecstore_returns_empty() {
-    let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
-        Arc::new(StubSummaryGenerator);
-    let mm = LlmMemoryManager::new(summary_gen);
+    let mm = LlmMemoryManager::new();
 
     let hits = mm
         .memory_search(MemorySearchRequest {
