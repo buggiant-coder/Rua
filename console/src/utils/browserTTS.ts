@@ -8,7 +8,6 @@ export interface BrowserTTSConfig {
 }
 
 export const MOBILE_TTS_CONFIG_KEY = "mobile-tts-config";
-const LEGACY_VOICE_NAME_KEY = "tts_browser_voice";
 
 export const DEFAULT_BROWSER_TTS_CONFIG: BrowserTTSConfig = {
   enabled: true,
@@ -64,20 +63,7 @@ export function loadBrowserTTSConfig(): BrowserTTSConfig {
   } catch {
     // Unavailable or invalid local preferences use the defaults.
   }
-  const cfg = normalizeConfig(parsed);
-
-  if (!cfg.voiceURI) {
-    try {
-      const legacyName = window.localStorage.getItem(LEGACY_VOICE_NAME_KEY);
-      if (legacyName) {
-        const match = getBrowserVoices().find((v) => v.name === legacyName);
-        if (match) cfg.voiceURI = match.voiceURI;
-      }
-    } catch {
-      // The legacy preference is optional.
-    }
-  }
-  return cfg;
+  return normalizeConfig(parsed);
 }
 
 export function saveBrowserTTSConfig(cfg: Partial<BrowserTTSConfig>): void {

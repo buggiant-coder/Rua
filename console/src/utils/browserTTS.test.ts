@@ -63,7 +63,7 @@ describe("browserTTS", () => {
     vi.stubGlobal("SpeechSynthesisUtterance", FakeSpeechSynthesisUtterance);
   });
 
-  it("loads normalized config and falls back to a legacy voice name", () => {
+  it("loads normalized config and ignores legacy voice-name preferences", () => {
     localStorage.setItem(
       MOBILE_TTS_CONFIG_KEY,
       JSON.stringify({
@@ -76,7 +76,7 @@ describe("browserTTS", () => {
 
     expect(loadBrowserTTSConfig()).toMatchObject({
       enabled: true,
-      voiceURI: "legacy-uri",
+      voiceURI: "",
       rate: 10,
       pitch: 0,
       volume: 1,
