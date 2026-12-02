@@ -187,10 +187,10 @@ async fn active_task_tracker_drain_waits_until_complete_or_times_out() {
 }
 
 #[tokio::test]
-async fn workspace_runtime_has_active_work_includes_background_tasks() {
+async fn workspace_runtime_background_task_count_tracks_task_tracker() {
     let (_tmp, runtime) = build_runtime("agent-bg");
 
-    assert!(!runtime.has_active_work());
+    assert_eq!(runtime.background_task_count(), 0);
     let cancel = runtime
         .task_tracker()
         .register(
@@ -199,16 +199,11 @@ async fn workspace_runtime_has_active_work_includes_background_tasks() {
         )
         .await;
 
-    assert!(runtime.has_active_work());
     assert_eq!(runtime.background_task_count(), 1);
     assert!(!cancel.is_cancelled());
 
-    runtime.begin_drain().await;
-    assert!(!runtime.wait_drain(Duration::from_millis(1)).await);
-
     runtime.task_tracker().complete("task-1").await;
-    assert!(runtime.wait_drain(Duration::from_millis(1)).await);
-    assert!(!runtime.has_active_work());
+    assert_eq!(runtime.background_task_count(), 0);
 }
 
 #[tokio::test]

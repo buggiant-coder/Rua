@@ -112,11 +112,11 @@ async fn new_runtime_preserves_agent_identity_and_stays_uninitialized_until_star
         WorkspaceLifecycleState::New
     );
     assert!(!runtime.can_accept_requests().await);
-    assert_eq!(runtime.active_session_count(), 0);
     assert_eq!(runtime.background_task_count(), 0);
 
     let health = runtime.health().await;
     assert_eq!(health.agent_id, "default");
+    assert_eq!(health.active_sessions, 0);
     assert_eq!(health.lifecycle, WorkspaceLifecycleState::New);
     assert!(health
         .components

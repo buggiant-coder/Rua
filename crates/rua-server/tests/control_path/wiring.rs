@@ -13,8 +13,6 @@ use rua_server::services::conversation_authority::{
 use rua_server::services::conversation_authority_placement::ConversationAuthorityEpoch;
 use rua_server::services::foreground_operation::ForegroundOperationRegistry;
 use rua_server::streaming::ActiveStreamRegistry;
-use rua_workspace::{ActiveSessionTracker, SessionConcurrencyPolicy};
-use tokio_util::sync::CancellationToken;
 
 struct TestApproval;
 #[async_trait]
@@ -53,33 +51,6 @@ async fn stream_cancel_adapter_delegates_to_active_stream_registry() {
 
     let count = adapter.active_session_count().await;
     assert_eq!(count, 0);
-}
-
-#[tokio::test]
-async fn stream_cancel_adapter_keeps_channel_sessions_out_of_chat_stream_namespace() {
-    let registry = Arc::new(ActiveStreamRegistry::new());
-    let runtime_sessions = Arc::new(ActiveSessionTracker::new(
-        SessionConcurrencyPolicy::CancelPrevious,
-    ));
-    let cancel = CancellationToken::new();
-    runtime_sessions
-        .try_acquire("channel-session-1", "request-1", "default", cancel.clone())
-        .await
-        .expect("acquire runtime session");
-    let adapter =
-        StreamCancelAdapter::new(registry).with_runtime_sessions(Arc::clone(&runtime_sessions));
-
-    assert!(
-        !rua_command::SessionCanceller::cancel_session(&adapter, "console", "channel-session-1",)
-            .await
-    );
-    assert!(!cancel.is_cancelled());
-
-    assert!(
-        rua_command::SessionCanceller::cancel_session(&adapter, "dingtalk", "channel-session-1",)
-            .await
-    );
-    assert!(cancel.is_cancelled());
 }
 
 #[tokio::test]

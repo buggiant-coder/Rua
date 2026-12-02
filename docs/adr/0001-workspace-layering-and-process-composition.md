@@ -54,6 +54,10 @@ Conversation Authority、Task Runtime 等所属领域拥有，不另建 Workspac
 `WorkspaceContext` 接收进程级共享依赖，通过 `ServiceManager` 管理
 Agent 级服务，并通过 `WorkspaceRegistry` 按 `agent_id` 获取或创建实例。
 
+未接入生产执行的 Workspace 会话并发调度器已经移除；`WorkspaceSummary` 与
+health 中的 `active_sessions` 从 `AgentWorkAuthority::outstanding_work`
+的实时投影读取，不保留第二套镜像计数，排空仍只由 Authority 的终态确认决定。
+
 `DefaultWorkspaceRegistry` 是进程内 Agent runtime 的索引和生命周期入口。
 生产组合调用方依赖 `WorkspaceRegistry` trait，而不是自行构造并缓存
 `WorkspaceRuntime`。`WorkspaceRuntime::new` 仍是公开构造器，供 registry、
