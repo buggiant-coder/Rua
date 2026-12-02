@@ -14,10 +14,7 @@ pub mod skill_frontmatter;
 
 pub use android::{AndroidSchedulerBridge, MockAndroidScheduler};
 pub use cells::{CronCell, CronCells};
-pub use cleanup::{
-    run_session_cleanup, run_workspace_maintenance, ChatInfo, NullSessionCleanupStore,
-    SessionCleanupConfig, SessionCleanupStore, WorkspaceMaintenanceConfig,
-};
+pub use cleanup::{run_workspace_maintenance, WorkspaceMaintenanceConfig};
 pub use dream::{build_dream_job_spec, dream_job_id, DREAM_JOB_ID_PREFIX};
 pub use executor::{
     CronAgentRunOptions, CronAgentRunner, CronChannelSender, CronExecutor, CronJobStatus,

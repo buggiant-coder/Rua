@@ -13,6 +13,7 @@ test-util = []
 
 [dependencies]
 rua-prompts.workspace = true
+rua-usage.workspace = true
 
 rua-device-network.workspace = true
 iroh = { workspace = true }

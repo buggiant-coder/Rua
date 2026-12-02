@@ -208,7 +208,6 @@ async fn failed_terminal_materialization_retains_outbox_and_retry_persists_once(
     let scope = rua_core::ChatStore::resolve(&fixture.target_state.rua_root, address.clone());
     let invalid_pending = scope
         .root()
-        .join("sessions")
         .join(&fixture.chat_id)
         .join(".pending_runtime_notes.json");
     assert!(!invalid_pending.exists());

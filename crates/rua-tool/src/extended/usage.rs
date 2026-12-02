@@ -127,7 +127,7 @@ impl Tool for GetTokenUsageTool {
             Err(e) => {
                 return Ok(ToolResult::text(
                     "token_usage",
-                    format!("Failed to read token_usage_ledger.json: {e}"),
+                    format!("Failed to query the token usage ledger: {e}"),
                 ));
             }
         };

@@ -34,7 +34,7 @@ impl ConsoleChatFacade for CapturingFacade {
 fn build_app_with_capturing_facade(
 ) -> (super::support::TestApp, Arc<Mutex<Vec<ConsoleChatRequest>>>) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed workspace");
     let mut state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Test);
     let captured = Arc::new(Mutex::new(Vec::new()));
     state.console_facade = Arc::new(CapturingFacade {

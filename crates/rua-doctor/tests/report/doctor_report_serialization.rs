@@ -75,21 +75,21 @@ fn make_realistic_checks() -> Vec<CheckResult> {
         agents: vec![
             AgentWorkspaceDiag {
                 agent_id: "default-agent".into(),
-                workspace_dir: "~/.rua-rust/workspaces/default-agent".into(),
+                workspace_dir: "~/.rua-rust/agents/default-agent".into(),
                 enabled: true,
                 workspace_exists: true,
                 agent_json_exists: true,
             },
             AgentWorkspaceDiag {
                 agent_id: "code-review".into(),
-                workspace_dir: "~/.rua-rust/workspaces/code-review".into(),
+                workspace_dir: "~/.rua-rust/agents/code-review".into(),
                 enabled: true,
                 workspace_exists: true,
                 agent_json_exists: true,
             },
             AgentWorkspaceDiag {
                 agent_id: "ops-bot".into(),
-                workspace_dir: "~/.rua-rust/workspaces/ops-bot".into(),
+                workspace_dir: "~/.rua-rust/agents/ops-bot".into(),
                 enabled: false,
                 workspace_exists: true,
                 agent_json_exists: false,

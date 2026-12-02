@@ -112,22 +112,6 @@ async fn get_token_usage_treats_missing_or_corrupt_file_as_empty_summary() {
         text.contains("No token usage data in this period."),
         "got: {text}"
     );
-
-    std::fs::write(
-        root.path().join("token_usage_ledger.json"),
-        "{not valid json",
-    )
-    .unwrap();
-    let result = tool
-        .call(json!({"days": 30}), make_ctx(&root))
-        .await
-        .expect("tool result");
-    let text = result.text_content();
-    assert!(text.contains("- Total calls: 0"), "got: {text}");
-    assert!(
-        !text.contains("corrupted"),
-        "corrupt files should share the empty-summary path, got: {text}"
-    );
 }
 
 #[tokio::test]

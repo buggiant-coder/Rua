@@ -9,7 +9,7 @@ use rua_mcp::AgentMcpCells;
 
 fn make_cells() -> (TempDir, AgentMcpCells) {
     let tmp = TempDir::new().expect("tempdir");
-    let workspaces = tmp.path().join("workspaces");
+    let workspaces = tmp.path().join("agents");
     std::fs::create_dir_all(&workspaces).expect("create workspaces dir");
     let store = Arc::new(FileSystemCellStore::new());
     (tmp, AgentMcpCells::new(store, workspaces))
@@ -42,7 +42,7 @@ fn sample_mcp_config(server_name: &str) -> McpConfig {
 }
 
 fn ensure_agent_dir(tmp: &TempDir, agent_id: &str) {
-    let dir = tmp.path().join("workspaces").join(agent_id);
+    let dir = tmp.path().join("agents").join(agent_id);
     std::fs::create_dir_all(&dir).expect("create agent dir");
 }
 
@@ -60,7 +60,7 @@ async fn cell_write_persists_to_agent_json_mcp_section() {
     let cfg = sample_mcp_config("my-server");
     cells.cell("agent-2").write(cfg).await.expect("write");
 
-    let path = tmp.path().join("workspaces/agent-2/agent.json");
+    let path = tmp.path().join("agents/agent-2/agent.json");
     let raw: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).expect("read file")).expect("json");
 
@@ -80,7 +80,7 @@ async fn cell_write_does_not_affect_other_sections() {
     let (tmp, cells) = make_cells();
     ensure_agent_dir(&tmp, "agent-3");
 
-    let agent_json = tmp.path().join("workspaces/agent-3/agent.json");
+    let agent_json = tmp.path().join("agents/agent-3/agent.json");
     let initial = serde_json::json!({
         "name": "Test Agent",
         "description": "pre-existing agent",
@@ -161,7 +161,7 @@ async fn cell_delete_removes_section_keeps_file() {
     let (tmp, cells) = make_cells();
     ensure_agent_dir(&tmp, "agent-5");
 
-    let agent_json = tmp.path().join("workspaces/agent-5/agent.json");
+    let agent_json = tmp.path().join("agents/agent-5/agent.json");
     let initial = serde_json::json!({
         "name": "Keep Me",
         "mcp": { "clients": { "x": { "name": "x", "transport": "stdio", "command": "", "args": [], "env": {} } } }
@@ -223,8 +223,8 @@ async fn multiple_agents_isolated() {
     assert!(bob_cfg.clients.contains_key(&McpServerId::new("bob-srv")));
     assert!(!bob_cfg.clients.contains_key(&McpServerId::new("alice-srv")));
 
-    let alice_json = tmp.path().join("workspaces/alice/agent.json");
-    let bob_json = tmp.path().join("workspaces/bob/agent.json");
+    let alice_json = tmp.path().join("agents/alice/agent.json");
+    let bob_json = tmp.path().join("agents/bob/agent.json");
     assert!(alice_json.exists());
     assert!(bob_json.exists());
 }

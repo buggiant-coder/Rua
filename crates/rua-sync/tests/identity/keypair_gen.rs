@@ -42,15 +42,6 @@ fn network_secret_derive_sync_key_deterministic() {
 }
 
 #[test]
-fn network_secret_derive_sync_key_preserves_persisted_protocol() {
-    let ns = NetworkSecret::from_bytes(&std::array::from_fn(|i| i as u8));
-    assert_eq!(
-        hex::encode(ns.derive_sync_key().as_bytes()),
-        "16081d43d5baa6257016f4305f8f7880bd00e853ccac9ec40f15f54973ce85bb"
-    );
-}
-
-#[test]
 fn device_identity_roundtrip() {
     let dir = tempfile::tempdir().unwrap();
 

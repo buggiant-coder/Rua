@@ -577,7 +577,7 @@ fn cron_cells_for_agent(state: &AppState, agent_id: &str) -> rua_cron::CronCells
         Arc::clone(&state.cron_scheduler),
         state
             .rua_root
-            .join("workspaces")
+            .join("agents")
             .join(agent_id)
             .join("jobs.json"),
     )

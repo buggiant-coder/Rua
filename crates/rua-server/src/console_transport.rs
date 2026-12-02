@@ -311,7 +311,13 @@ async fn run(
         return;
     }
     let auth_request = request_context(&parts, &token);
-    if auth::authentication_error_with_shell(&transport.state, &auth_request, transport.shell.as_ref()).is_some() {
+    if auth::authentication_error_with_shell(
+        &transport.state,
+        &auth_request,
+        transport.shell.as_ref(),
+    )
+    .is_some()
+    {
         send(
             &mut socket,
             json!({"type":"fatal", "detail":"Authentication required or expired"}),

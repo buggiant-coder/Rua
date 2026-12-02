@@ -9,12 +9,12 @@ use tempfile::TempDir;
 
 fn build_cells(tmp: &TempDir) -> AgentCells {
     let store = Arc::new(FileSystemCellStore::new());
-    let workspaces = tmp.path().join("workspaces");
+    let workspaces = tmp.path().join("agents");
     AgentCells::new(store, workspaces)
 }
 
 fn write_agent_json(tmp: &TempDir, id: &str, value: serde_json::Value) -> PathBuf {
-    let dir = tmp.path().join("workspaces").join(id);
+    let dir = tmp.path().join("agents").join(id);
     std::fs::create_dir_all(&dir).expect("create workspace dir");
     let path = dir.join("agent.json");
     std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).expect("write agent.json");
@@ -60,7 +60,7 @@ async fn full_write_persists_full_config() {
     let cfg = sample_config("alice");
     cells.full("alice").write(cfg.clone()).await.unwrap();
 
-    let path = tmp.path().join("workspaces/alice/agent.json");
+    let path = tmp.path().join("agents/alice/agent.json");
     let raw = std::fs::read_to_string(&path).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["id"], "alice");
@@ -107,7 +107,7 @@ async fn full_delete_removes_file() {
         .write(sample_config("doomed"))
         .await
         .unwrap();
-    let path = tmp.path().join("workspaces/doomed/agent.json");
+    let path = tmp.path().join("agents/doomed/agent.json");
     assert!(path.exists());
 
     cells.full("doomed").delete().await.unwrap();
@@ -168,7 +168,7 @@ async fn section_write_modifies_only_target_section() {
         .await
         .unwrap();
 
-    let path = tmp.path().join("workspaces/dave/agent.json");
+    let path = tmp.path().join("agents/dave/agent.json");
     let raw = std::fs::read_to_string(&path).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["mcp"], new_mcp);
@@ -270,7 +270,7 @@ async fn list_returns_all_agent_ids_in_workspaces() {
         serde_json::json!({"id": "beta", "name": "beta"}),
     );
 
-    std::fs::create_dir_all(tmp.path().join("workspaces/no-agent-json")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("agents/no-agent-json")).unwrap();
 
     let ids = cells.list().await.unwrap();
     assert_eq!(ids, vec!["alpha", "beta", "default"]);
@@ -343,7 +343,7 @@ async fn section_heartbeat_round_trip() {
     assert_eq!(read_back.every, "1h");
     assert_eq!(read_back.target, "email");
 
-    let raw = std::fs::read_to_string(tmp.path().join("workspaces/hb-agent/agent.json")).unwrap();
+    let raw = std::fs::read_to_string(tmp.path().join("agents/hb-agent/agent.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["channels"]["console"]["enabled"], true);
 }
@@ -385,7 +385,7 @@ async fn section_template_id_round_trip() {
         .unwrap();
     assert_eq!(read_back, "new-template");
 
-    let raw = std::fs::read_to_string(tmp.path().join("workspaces/tpl-agent/agent.json")).unwrap();
+    let raw = std::fs::read_to_string(tmp.path().join("agents/tpl-agent/agent.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["heartbeat"]["enabled"], true);
     assert_eq!(parsed["template_id"], "new-template");
@@ -437,7 +437,7 @@ async fn section_last_dispatch_round_trip() {
         .unwrap();
     assert_eq!(read_back, new_dispatch);
 
-    let raw = std::fs::read_to_string(tmp.path().join("workspaces/ld-agent/agent.json")).unwrap();
+    let raw = std::fs::read_to_string(tmp.path().join("agents/ld-agent/agent.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["template_id"], "tpl-keep");
 }
@@ -488,7 +488,7 @@ async fn section_llm_routing_round_trip() {
         .unwrap();
     assert_eq!(read_back, new_routing);
 
-    let raw = std::fs::read_to_string(tmp.path().join("workspaces/lr-agent/agent.json")).unwrap();
+    let raw = std::fs::read_to_string(tmp.path().join("agents/lr-agent/agent.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["heartbeat"]["enabled"], false);
     assert_eq!(parsed["llm_routing"]["default_provider"], "azure");
@@ -522,7 +522,7 @@ async fn agent_profile_config_serde_round_trip_preserves_extra_flatten() {
         cfg.extra.get("scalar_extra")
     );
 
-    let raw_path = tmp.path().join("workspaces/rich/agent.json");
+    let raw_path = tmp.path().join("agents/rich/agent.json");
     let raw = std::fs::read_to_string(&raw_path).unwrap();
     let raw_value: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(raw_value["nested_extra"]["a"], 1);
@@ -578,7 +578,7 @@ async fn running_section_round_trip() {
     assert_eq!(read_back.max_iters, 200);
     assert!(read_back.auto_continue_on_text_only);
 
-    let raw = std::fs::read_to_string(tmp.path().join("workspaces/run-agent/agent.json")).unwrap();
+    let raw = std::fs::read_to_string(tmp.path().join("agents/run-agent/agent.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["channels"]["console"]["enabled"], true);
 }
@@ -605,7 +605,7 @@ async fn running_external_edit_takes_effect_on_next_read() {
         .unwrap();
     assert_eq!(r1.max_iters, 10);
 
-    let path = tmp.path().join("workspaces/ext-run/agent.json");
+    let path = tmp.path().join("agents/ext-run/agent.json");
     let mut doc: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     doc["running"]["max_iters"] = serde_json::json!(999);
@@ -671,7 +671,7 @@ async fn default_model_section_round_trip() {
     assert_eq!(read_back.provider_id, "azure");
     assert_eq!(read_back.model, "gpt-4-turbo");
 
-    let raw = std::fs::read_to_string(tmp.path().join("workspaces/am-agent/agent.json")).unwrap();
+    let raw = std::fs::read_to_string(tmp.path().join("agents/am-agent/agent.json")).unwrap();
     let parsed: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(parsed["running"]["max_iters"], 100);
 }

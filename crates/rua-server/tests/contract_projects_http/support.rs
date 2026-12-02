@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{Method, Request};
+use axum::http::{header, Method, Request};
 use axum::response::Response;
 use axum::Router;
 use http_body_util::BodyExt;
@@ -27,7 +27,26 @@ pub fn build_app_with_console_facade(facade: Option<Arc<dyn ConsoleChatFacade>>)
     if let Some(facade) = facade {
         state.console_facade = facade;
     }
-    let app = router::build_app(state.clone(), None);
+    // Structural authentication is always on. Register one fixture user and
+    // attach its signed token to every request made through this TestApp.
+    let token = state
+        .auth
+        .register_user("fixture-user", "fixture-password", None)
+        .expect("register fixture user");
+    let app = router::build_app(state.clone(), None).layer(axum::middleware::from_fn(
+        move |mut request: Request<Body>, next: axum::middleware::Next| {
+            let token = token.clone();
+            async move {
+                request.headers_mut().insert(
+                    header::AUTHORIZATION,
+                    format!("Bearer {token}")
+                        .parse()
+                        .expect("fixture authorization header"),
+                );
+                next.run(request).await
+            }
+        },
+    ));
     TestApp {
         app,
         state,

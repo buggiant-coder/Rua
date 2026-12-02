@@ -51,7 +51,7 @@ fn seed_shared_client(data_dir: &std::path::Path, create: &SharedMcpClientCreate
 }
 
 fn write_agent_json(data_dir: &std::path::Path, agent_id: &str, json: serde_json::Value) {
-    let dir = data_dir.join("workspaces").join(agent_id);
+    let dir = data_dir.join("agents").join(agent_id);
     std::fs::create_dir_all(&dir).expect("mkdir agent dir");
     std::fs::write(dir.join("agent.json"), serde_json::to_vec(&json).unwrap())
         .expect("write agent.json");
@@ -85,7 +85,7 @@ async fn broadcast_to_explicit_agents_writes_into_agent_json() {
 
     let path = store
         .data_dir()
-        .join("workspaces")
+        .join("agents")
         .join("default")
         .join("agent.json");
     let raw: serde_json::Value =
@@ -120,7 +120,7 @@ async fn encrypted_broadcast_writes_agent_copy_encrypted_but_decryptable() {
 
     let path = store
         .data_dir()
-        .join("workspaces")
+        .join("agents")
         .join("default")
         .join("agent.json");
     let raw = read_json(&path);
@@ -176,7 +176,7 @@ async fn broadcast_with_conflict_mode_skip_does_not_overwrite() {
 
     let path = store
         .data_dir()
-        .join("workspaces")
+        .join("agents")
         .join("default")
         .join("agent.json");
     let raw: serde_json::Value =

@@ -900,6 +900,35 @@ pub struct ChatMediaPreparedResponse {
     pub authority_epoch: ConversationAuthorityEpoch,
 }
 
+/// Reads one bounded slice of a Chat's tool-call archive from the Device that
+/// executed the call. The archive never travels through ordinary Sync.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ChatToolArchiveReadCommand {
+    pub command_id: String,
+    pub source_device_id: String,
+    pub target_device_id: String,
+    pub chat_id: String,
+    pub recall_key: String,
+    pub start_line: u64,
+    pub end_line: u64,
+    pub max_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+pub enum ChatToolArchiveReadResponse {
+    Found {
+        tool_name: String,
+        content: String,
+        total_lines: u64,
+        total_bytes: u64,
+    },
+    Missing,
+    Unavailable {
+        detail: String,
+    },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CollaborationDeviceCommand {
     pub command_id: String,
@@ -984,6 +1013,7 @@ pub(crate) enum DeviceCommandEnvelope {
     ChatTask(Box<super::chat_task::ChatTaskCommand>),
     ChatHandoff(Box<super::conversation_input_intake::handoff::ChatHandoffCommand>),
     ChatMediaPrepare(ChatMediaPrepareCommand),
+    ChatToolArchiveRead(Box<ChatToolArchiveReadCommand>),
     AgentsInstructions(AgentsInstructionCommand),
     FileOperation {
         request: DeviceReadCheckRequest,
@@ -1044,6 +1074,9 @@ impl DeviceCommandEnvelope {
             Self::Terminal(command) => ("terminal", command.command_id.as_str()),
             Self::SyncTransfer(command) => ("sync_transfer", command.command_id.as_str()),
             Self::ChatMediaPrepare(command) => ("chat_media_prepare", command.command_id.as_str()),
+            Self::ChatToolArchiveRead(command) => {
+                ("chat_tool_archive_read", command.command_id.as_str())
+            }
             Self::FileOperation {
                 request,
                 kind: FileOperationKind::ReadAllowed { .. },
@@ -1115,6 +1148,9 @@ pub enum DeviceCommandResponse {
     },
     ChatMediaPrepared {
         response: ChatMediaPreparedResponse,
+    },
+    ChatToolArchive {
+        response: ChatToolArchiveReadResponse,
     },
     AgentsInstructions {
         response: rua_core::agents_instruction_discovery::AgentsInstructionDiscovery,
@@ -1629,6 +1665,21 @@ impl DeviceCommandHandler {
             {
                 return device_file_operation_denied(*kind);
             }
+            DeviceCommandEnvelope::ChatToolArchiveRead(command)
+                if validate_session_source(peer, &command.source_device_id).is_err()
+                    || command.source_device_id.trim().is_empty()
+                    || command.target_device_id != self.local_device_id
+                    || command.source_device_id == self.local_device_id
+                    || uuid::Uuid::parse_str(&command.chat_id).is_err()
+                    || !valid_archive_key(&command.recall_key)
+                    || !(1..=MAX_TOOL_ARCHIVE_SLICE_BYTES as u64).contains(&command.max_bytes) =>
+            {
+                return DeviceCommandResponse::Rejected {
+                    reason: "invalid_tool_archive_route".into(),
+                    detail: "Tool archive read does not match the authenticated Device route"
+                        .into(),
+                };
+            }
             DeviceCommandEnvelope::ChatTransfer(command)
                 if validate_session_source(peer, &command.context.call.source_device_id)
                     .is_err()
@@ -1832,6 +1883,9 @@ impl DeviceCommandHandler {
             }
             DeviceCommandEnvelope::ChatMediaPrepare(command) => {
                 self.handle_chat_media_prepare(command).await
+            }
+            DeviceCommandEnvelope::ChatToolArchiveRead(command) => {
+                self.handle_chat_tool_archive_read(*command).await
             }
             DeviceCommandEnvelope::AgentsInstructions(command) => {
                 let Some(context) = &self.read_check_context else {
@@ -2153,6 +2207,23 @@ impl DeviceCommandHandler {
                 detail,
             },
         }
+    }
+
+    async fn handle_chat_tool_archive_read(
+        &self,
+        command: ChatToolArchiveReadCommand,
+    ) -> DeviceCommandResponse {
+        let Some(data_dir) = self.data_dir.as_deref() else {
+            return DeviceCommandResponse::Rejected {
+                reason: "tool_archive_unavailable".into(),
+                detail: "Tool archives are unavailable on this Device".into(),
+            };
+        };
+        let response = match read_local_tool_archive_slice(data_dir, &command).await {
+            Ok(response) => response,
+            Err(detail) => ChatToolArchiveReadResponse::Unavailable { detail },
+        };
+        DeviceCommandResponse::ChatToolArchive { response }
     }
 
     async fn handle_chat_media_prepare(
@@ -4728,6 +4799,152 @@ pub async fn deliver_read_check_via_session(
     }
 }
 
+/// Upper bound on one archive slice returned to a paired Device.
+pub(crate) const MAX_TOOL_ARCHIVE_SLICE_BYTES: usize = 1024 * 1024;
+
+fn valid_archive_key(key: &str) -> bool {
+    key.len() == 16
+        && key
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+}
+
+#[derive(serde::Deserialize)]
+struct PersistedToolArchive {
+    #[serde(default)]
+    tool_name: String,
+    #[serde(default)]
+    output: String,
+}
+
+async fn read_local_tool_archive_slice(
+    data_dir: &Path,
+    command: &ChatToolArchiveReadCommand,
+) -> Result<ChatToolArchiveReadResponse, String> {
+    let chat_root = data_dir.join("chats");
+    let path = chat_root
+        .join(&command.chat_id)
+        .join("tool_call_logs")
+        .join(format!("{}.json", command.recall_key));
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ChatToolArchiveReadResponse::Missing)
+        }
+        Err(error) => return Err(format!("inspect tool archive: {error}")),
+    };
+    if !metadata.file_type().is_file() {
+        return Ok(ChatToolArchiveReadResponse::Missing);
+    }
+    if !chat_references_archive_key(&chat_root, &command.chat_id, &command.recall_key).await? {
+        return Ok(ChatToolArchiveReadResponse::Missing);
+    }
+    let bytes = std::fs::read(&path).map_err(|error| format!("read tool archive: {error}"))?;
+    let archive: PersistedToolArchive =
+        serde_json::from_slice(&bytes).map_err(|error| format!("parse tool archive: {error}"))?;
+    let total_bytes = archive.output.len() as u64;
+    let lines: Vec<&str> = archive.output.lines().collect();
+    let total_lines = lines.len() as u64;
+    let start_idx = command
+        .start_line
+        .max(1)
+        .saturating_sub(1)
+        .min(lines.len() as u64) as usize;
+    let end_idx = command
+        .end_line
+        .max(command.start_line.max(1))
+        .min(lines.len() as u64) as usize;
+    let max_bytes = command.max_bytes.min(MAX_TOOL_ARCHIVE_SLICE_BYTES as u64) as usize;
+    let mut content = String::new();
+    for line in &lines[start_idx..end_idx] {
+        let line_size = line.len() + 1;
+        if !content.is_empty() && content.len() + line_size > max_bytes {
+            break;
+        }
+        content.push_str(line);
+        content.push('\n');
+    }
+    Ok(ChatToolArchiveReadResponse::Found {
+        tool_name: archive.tool_name,
+        content,
+        total_lines,
+        total_bytes,
+    })
+}
+
+async fn chat_references_archive_key(
+    chat_root: &Path,
+    chat_id: &str,
+    recall_key: &str,
+) -> Result<bool, String> {
+    let store = rua_session::WorkspaceSessionStore::new(chat_root);
+    let Some(header) = store
+        .load_chat_header(chat_id)
+        .await
+        .map_err(|error| error.to_string())?
+    else {
+        return Ok(false);
+    };
+    let latest = header.message_log.latest_sequence;
+    if latest == 0 {
+        return Ok(false);
+    }
+    let messages = store
+        .read_message_range_from_header(chat_id, 1, latest as usize, &header.message_log)
+        .await
+        .map_err(|error| error.to_string())?;
+    Ok(messages
+        .iter()
+        .any(|message| json_references_archive_key(&message.content, recall_key)))
+}
+
+fn json_references_archive_key(value: &serde_json::Value, recall_key: &str) -> bool {
+    match value {
+        serde_json::Value::Object(map) => {
+            if map
+                .get("tool_archive")
+                .and_then(|archive| archive.get("recall_key"))
+                .and_then(serde_json::Value::as_str)
+                == Some(recall_key)
+            {
+                return true;
+            }
+            if map
+                .get("tool_output")
+                .and_then(|output| output.get("archive_key"))
+                .and_then(serde_json::Value::as_str)
+                == Some(recall_key)
+            {
+                return true;
+            }
+            map.values()
+                .any(|child| json_references_archive_key(child, recall_key))
+        }
+        serde_json::Value::Array(items) => items
+            .iter()
+            .any(|child| json_references_archive_key(child, recall_key)),
+        _ => false,
+    }
+}
+
+pub async fn deliver_chat_tool_archive_read_via_session(
+    session_manager: &rua_device_network::DeviceSessionManager,
+    command: &ChatToolArchiveReadCommand,
+    timeout: Duration,
+) -> Result<ChatToolArchiveReadResponse, DeviceCommandDeliveryError> {
+    match deliver_envelope_via_session(
+        session_manager,
+        &command.target_device_id,
+        DeviceCommandEnvelope::ChatToolArchiveRead(Box::new(command.clone())),
+        timeout,
+    )
+    .await?
+    {
+        DeviceCommandResponse::ChatToolArchive { response } => Ok(response),
+        response => unexpected_response(response, "Chat tool archive read"),
+    }
+}
+
 pub async fn deliver_agents_instructions_via_session(
     session_manager: &rua_device_network::DeviceSessionManager,
     command: &AgentsInstructionCommand,
@@ -5300,6 +5517,7 @@ fn device_command_response_kind(response: &DeviceCommandResponse) -> &'static st
         DeviceCommandResponse::ChatCommand { .. } => "Chat foreground command",
         DeviceCommandResponse::ChatTask { .. } => "Chat Task",
         DeviceCommandResponse::ChatMediaPrepared { .. } => "Chat Media Prepared",
+        DeviceCommandResponse::ChatToolArchive { .. } => "Chat Tool Archive",
         DeviceCommandResponse::AgentsInstructions { .. } => "AGENTS.md discovery",
         DeviceCommandResponse::FileRead { .. } => "Previously allowed file read",
         DeviceCommandResponse::ReadCheck { .. } => "Read permission check",

@@ -10,7 +10,7 @@ fn make_module(dir: &std::path::Path) -> Arc<SecurityModule> {
 }
 
 fn write_agent_security(dir: &std::path::Path, agent_id: &str, deny_echo: bool) {
-    let ws = dir.join("workspaces").join(agent_id);
+    let ws = dir.join("agents").join(agent_id);
     std::fs::create_dir_all(&ws).unwrap();
     let custom_rules = if deny_echo {
         serde_json::json!([{

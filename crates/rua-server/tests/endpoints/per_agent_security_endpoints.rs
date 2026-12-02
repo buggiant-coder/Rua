@@ -22,9 +22,9 @@ fn enable_sync(tmp: &TempDir) {
 
 fn build_app() -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed default workspace");
-    std::fs::create_dir_all(tmp.path().join("workspaces/agent-a")).expect("seed agent-a workspace");
-    std::fs::create_dir_all(tmp.path().join("workspaces/agent-b")).expect("seed agent-b workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/agent-a")).expect("seed agent-a workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/agent-b")).expect("seed agent-b workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     let app = Router::new()
         .nest("/api", security::router())
@@ -38,9 +38,9 @@ fn build_app() -> (Router, TempDir) {
 
 fn build_sync_enabled_app() -> (Router, TempDir, AppState) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed default workspace");
-    std::fs::create_dir_all(tmp.path().join("workspaces/agent-a")).expect("seed agent-a workspace");
-    std::fs::create_dir_all(tmp.path().join("workspaces/agent-b")).expect("seed agent-b workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/agent-a")).expect("seed agent-a workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/agent-b")).expect("seed agent-b workspace");
     enable_sync(&tmp);
 
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
@@ -178,7 +178,7 @@ async fn put_agent_tool_guard_persists_and_returns_updated() {
     assert_eq!(body["disabled_rules"], json!(["TOOL_CMD_DANGEROUS_RM"]));
 
     let on_disk: Value = serde_json::from_str(
-        &std::fs::read_to_string(tmp.path().join("workspaces/agent-a/security.json")).unwrap(),
+        &std::fs::read_to_string(tmp.path().join("agents/agent-a/security.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(

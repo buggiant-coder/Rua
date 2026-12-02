@@ -465,9 +465,9 @@ async fn managed_directories_are_isolated_and_created_only_for_accepted_chats() 
     assert!(store.load_chat_header(&empty).await.unwrap().is_none());
     assert!(!state
         .rua_root
-        .join("chat-workdirs")
-        .join(&device)
+        .join("chats")
         .join(&empty)
+        .join("workdir")
         .exists());
 
     let mut directories = Vec::new();

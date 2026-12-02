@@ -135,7 +135,7 @@ async fn existing_chat_loads_default_policy_without_recreating_storage() {
         .await
         .expect("seed existing Session File");
 
-    let session_path = scope_store.evergreen_chat_root().join("session.json");
+    let session_path = scope_store.chat_dir().join("session.json");
     let original_bytes = tokio::fs::read(&session_path)
         .await
         .expect("read seeded Session File");
@@ -155,10 +155,7 @@ async fn existing_chat_loads_default_policy_without_recreating_storage() {
             authority_placement: AuthorityPlacementPolicy::Selectable,
         }
     );
-    assert_eq!(
-        scope_store.evergreen_chat_root(),
-        session_path.parent().unwrap()
-    );
+    assert_eq!(scope_store.chat_dir(), session_path.parent().unwrap());
     assert_eq!(
         tokio::fs::read(&session_path)
             .await
@@ -204,11 +201,8 @@ async fn existing_project_chat_loads_membership_policy() {
         }
     );
     assert_eq!(
-        scope_store.evergreen_chat_root(),
-        scope_store
-            .root()
-            .join("sessions")
-            .join(address.chat_id().as_str())
+        scope_store.chat_dir(),
+        scope_store.root().join(address.chat_id().as_str())
     );
 }
 

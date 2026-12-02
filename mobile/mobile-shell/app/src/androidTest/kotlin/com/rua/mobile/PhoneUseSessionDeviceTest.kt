@@ -237,7 +237,7 @@ class PhoneUseSessionDeviceTest {
                     providerCreated = true
                     for (agent in agents) {
                         api("POST", "/agents", JSONObject().put("id", agent).put("name", "Phone session fixture")
-                            .put("workspace_dir", "${MainActivity.HOME_DIR}/.rua/workspaces/$agent"))
+                            .put("workspace_dir", "${MainActivity.HOME_DIR}/.rua/agents/$agent"))
                         createdAgents.add(agent)
                     }
                     context.startActivity(Intent().setComponent(ComponentName("com.rua.mobile.test", "com.rua.mobile.PhoneFixtureJavaActivity"))

@@ -9,7 +9,7 @@ pub fn resolve_agent_id(agent_id: Option<&str>) -> &str {
 
 pub fn agent_json_path(data_dir: &Path, agent_id: Option<&str>) -> PathBuf {
     let id = resolve_agent_id(agent_id);
-    data_dir.join("workspaces").join(id).join("agent.json")
+    data_dir.join("agents").join(id).join("agent.json")
 }
 
 pub fn read_json_file<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {

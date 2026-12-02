@@ -80,7 +80,7 @@ async fn agent_scoped_preview_streams_absolute_local_image_bytes() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_scoped_preview_resolves_relative_paths_from_agent_workspace() {
     let test = build_app();
-    let output_dir = test.tmp.path().join("workspaces/default/output");
+    let output_dir = test.tmp.path().join("agents/default/output");
     std::fs::create_dir_all(&output_dir).expect("create output directory");
     std::fs::write(output_dir.join("photo.webp"), b"workspace image")
         .expect("write workspace image");

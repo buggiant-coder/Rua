@@ -231,7 +231,7 @@ async fn heartbeat_null_section_reads_as_default_and_put_replaces_only_heartbeat
 
     let agent_path = app
         .data_dir
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .join("agent.json");
     let mut stored: serde_json::Value =

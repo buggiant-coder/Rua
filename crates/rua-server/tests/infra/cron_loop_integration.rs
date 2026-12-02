@@ -75,7 +75,7 @@ fn make_text_job(id: &str, text: &str) -> CronJobSpec {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cron_scheduler_picks_up_job_and_sends_text() {
     let tmp = TempDir::new().expect("tempdir");
-    let ws_dir = tmp.path().join("workspaces").join("test_ws");
+    let ws_dir = tmp.path().join("agents").join("test_ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
 
     let jobs_path = ws_dir.join("jobs.json");
@@ -118,7 +118,7 @@ async fn cron_scheduler_picks_up_job_and_sends_text() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cron_reload_detects_new_and_deleted_jobs() {
     let tmp = TempDir::new().expect("tempdir");
-    let ws_dir = tmp.path().join("workspaces").join("test_ws");
+    let ws_dir = tmp.path().join("agents").join("test_ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
 
     let jobs_path = ws_dir.join("jobs.json");
@@ -148,7 +148,7 @@ async fn cron_file_watcher_triggers_on_jobs_json_change() {
     use notify::{RecursiveMode, Watcher};
 
     let tmp = TempDir::new().expect("tempdir");
-    let ws_dir = tmp.path().join("workspaces").join("test_ws");
+    let ws_dir = tmp.path().join("agents").join("test_ws");
     std::fs::create_dir_all(&ws_dir).unwrap();
 
     let (tx, mut rx) = tokio::sync::mpsc::channel::<()>(4);
@@ -168,10 +168,7 @@ async fn cron_file_watcher_triggers_on_jobs_json_change() {
         .expect("watcher");
 
     watcher
-        .watch(
-            tmp.path().join("workspaces").as_ref(),
-            RecursiveMode::Recursive,
-        )
+        .watch(tmp.path().join("agents").as_ref(), RecursiveMode::Recursive)
         .expect("watch");
 
     tokio::time::sleep(Duration::from_millis(200)).await;

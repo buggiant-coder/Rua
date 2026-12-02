@@ -20,6 +20,7 @@ pub mod chat_storage;
 pub mod chat_task;
 pub mod chat_task_approval;
 pub mod chat_task_tools;
+pub(crate) mod chat_tool_archive_loader;
 pub mod chat_transfer;
 pub mod context_projection;
 pub mod conversation_authority;

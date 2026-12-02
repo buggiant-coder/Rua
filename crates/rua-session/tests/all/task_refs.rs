@@ -29,7 +29,7 @@ fn record(attempt: u32, state: TaskState) -> TaskRecord {
 #[test]
 fn unconfirmed_reference_survives_reload_and_preserves_unknown_fields_without_a_task_database() {
     let root = tempfile::tempdir().unwrap();
-    let chat = root.path().join("sessions/chat-one");
+    let chat = root.path().join("chat-one");
     let reference = reference();
     assert!(ChatTaskRef::list(&chat, "chat-one").unwrap().is_empty());
     assert!(reference.register(&chat, "chat-one").unwrap());

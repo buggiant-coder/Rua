@@ -1061,6 +1061,12 @@ impl WorkspaceRuntime {
         self.ctx.chat_media_loader.clone()
     }
 
+    pub(crate) fn chat_tool_archive_loader(
+        &self,
+    ) -> Option<Arc<dyn rua_core::ChatToolArchiveLoader>> {
+        self.ctx.chat_tool_archive_loader.clone()
+    }
+
     pub(crate) fn task_runtime(&self) -> Arc<rua_task::TaskRuntime> {
         Arc::clone(&self.ctx.task_runtime)
     }
@@ -1578,7 +1584,7 @@ impl WorkspaceRuntime {
         };
 
         let mut mm = rua_agent::memory_manager::LlmMemoryManager::new(summary_gen)
-            .with_workspace_memory_root(self.ctx.rua_root.join("workspaces"))
+            .with_workspace_memory_root(self.ctx.rua_root.join("agents"))
             .with_publication_hook_cell(Arc::clone(&self.ctx.memory_publication_hook));
         match rua_memory::StructuredMemoryStore::open(ws_dir.join("memory.db")) {
             Ok(store) => {
@@ -1773,6 +1779,7 @@ impl WorkspaceRuntime {
             .with_task_tool_router(self.ctx.task_tool_router.clone())
             .with_collaboration_runtime(Arc::clone(&self.ctx.collaboration_runtime))
             .with_chat_media_loader(self.chat_media_loader())
+            .with_chat_tool_archive_loader(self.chat_tool_archive_loader())
             .with_device_read_access(self.ctx.device_read_access.clone())
             .with_sync_transfer_runtime(Arc::clone(&self.ctx.sync_transfer_runtime))
             .with_plugin_registry(Arc::clone(&self.ctx.plugin_registry))

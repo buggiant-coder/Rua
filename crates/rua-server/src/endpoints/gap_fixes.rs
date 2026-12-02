@@ -893,7 +893,7 @@ async fn get_agent_stats(
         }
     };
     let usage_root_dir = runtime.rua_root();
-    let workspace_dir = runtime.workspace_dir();
+    let workspace_dir = state.chat_workspace().as_path().to_path_buf();
 
     let token_summary = {
         let usage_query = TokenUsageQuery::new(usage_root_dir);
@@ -907,7 +907,7 @@ async fn get_agent_stats(
     };
 
     let conversation_stats =
-        collect_agent_conversation_stats(&workspace_dir, start_date, end_date).await;
+        collect_agent_conversation_stats(&workspace_dir, &ctx.agent_id, start_date, end_date).await;
 
     let mut by_date = Vec::new();
     let mut current = start_date;
@@ -923,6 +923,11 @@ async fn get_agent_stats(
             .get(&date_key)
             .cloned()
             .unwrap_or_default();
+        let turns = conversation_stats
+            .turns_by_date
+            .get(&date_key)
+            .cloned()
+            .unwrap_or_default();
         by_date.push(serde_json::json!({
             "date": date_key,
             "chats": conversation.chats,
@@ -934,6 +939,12 @@ async fn get_agent_stats(
             "completion_tokens": usage.completion_tokens,
             "llm_calls": usage.call_count,
             "tool_calls": conversation.tool_calls,
+            "turn_stats": {
+                "turns": turns.turns,
+                "user_messages": turns.user_messages,
+                "assistant_messages": turns.assistant_messages,
+                "tool_calls": turns.tool_calls,
+            },
         }));
         current += ChronoDuration::days(1);
     }
@@ -963,6 +974,12 @@ async fn get_agent_stats(
         "total_completion_tokens": token_summary.total_completion_tokens,
         "total_llm_calls": token_summary.total_calls,
         "total_tool_calls": conversation_stats.total.tool_calls,
+        "historical_turn_stats": {
+            "turns": conversation_stats.turns_total.turns,
+            "user_messages": conversation_stats.turns_total.user_messages,
+            "assistant_messages": conversation_stats.turns_total.assistant_messages,
+            "tool_calls": conversation_stats.turns_total.tool_calls,
+        },
         "by_date": by_date,
         "channel_stats": channel_stats,
         "start_date": start_date.to_string(),
@@ -986,10 +1003,21 @@ struct AgentConversationStats {
     total: ConversationStatsBucket,
     by_date: BTreeMap<String, ConversationStatsBucket>,
     by_channel: BTreeMap<String, ConversationStatsBucket>,
+    turns_total: TurnStatsBucket,
+    turns_by_date: BTreeMap<String, TurnStatsBucket>,
+}
+
+#[derive(Debug, Clone, Default)]
+struct TurnStatsBucket {
+    turns: u64,
+    user_messages: u64,
+    assistant_messages: u64,
+    tool_calls: u64,
 }
 
 async fn collect_agent_conversation_stats(
     workspace_dir: &std::path::Path,
+    agent_id: &str,
     start_date: NaiveDate,
     end_date: NaiveDate,
 ) -> AgentConversationStats {
@@ -1007,9 +1035,14 @@ async fn collect_agent_conversation_stats(
     let mut active_seen_by_channel: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
 
     for chat in chats {
+        let chat_agent = chat
+            .meta
+            .get("agent_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or_default();
         let chat_date = chat.updated_at.date_naive();
         let chat_in_range = date_in_range(chat_date, start_date, end_date);
-        if chat_in_range {
+        if chat_in_range && chat_agent == agent_id {
             chat_seen.insert(chat.id.clone());
             add_chat_stat(&mut stats.total, &mut active_seen, &chat);
             let channel_active_seen = active_seen_by_channel
@@ -1027,6 +1060,8 @@ async fn collect_agent_conversation_stats(
             }
         }
 
+        // Historical turns are attributed by the Agent recorded on the Turn,
+        // not by the Agent currently selected for the Chat.
         let messages = match store.read_message_range(&chat.id, 1, usize::MAX).await {
             Ok(messages) => messages,
             Err(e) => {
@@ -1034,6 +1069,19 @@ async fn collect_agent_conversation_stats(
                 continue;
             }
         };
+        let mut turn_agents: std::collections::HashMap<String, String> =
+            std::collections::HashMap::new();
+        for message in &messages {
+            if let Some(assigned) = message
+                .metadata
+                .get(rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY)
+                .and_then(|value| value.get("agent_id"))
+                .and_then(serde_json::Value::as_str)
+            {
+                turn_agents.insert(message.turn_id.clone(), assigned.to_string());
+            }
+        }
+        let mut counted_turns = BTreeSet::new();
         for message in messages {
             let Some(date) = parse_message_date(&message) else {
                 continue;
@@ -1041,12 +1089,33 @@ async fn collect_agent_conversation_stats(
             if !date_in_range(date, start_date, end_date) {
                 continue;
             }
-            add_message_stat(&mut stats.total, &message);
-            add_message_stat(stats.by_date.entry(date.to_string()).or_default(), &message);
-            add_message_stat(
-                stats.by_channel.entry(chat.channel.clone()).or_default(),
-                &message,
-            );
+            if chat_agent == agent_id {
+                add_message_stat(&mut stats.total, &message);
+                add_message_stat(stats.by_date.entry(date.to_string()).or_default(), &message);
+                add_message_stat(
+                    stats.by_channel.entry(chat.channel.clone()).or_default(),
+                    &message,
+                );
+            }
+            let assigned = turn_agents
+                .get(&message.turn_id)
+                .map(String::as_str)
+                .unwrap_or(chat_agent);
+            if assigned != agent_id {
+                continue;
+            }
+            let bucket = stats.turns_by_date.entry(date.to_string()).or_default();
+            bucket.user_messages += u64::from(message.role == "user");
+            bucket.assistant_messages += u64::from(message.role == "assistant");
+            bucket.tool_calls += count_tool_calls(&message);
+            let total = &mut stats.turns_total;
+            total.user_messages += u64::from(message.role == "user");
+            total.assistant_messages += u64::from(message.role == "assistant");
+            total.tool_calls += count_tool_calls(&message);
+            if message.role == "user" && counted_turns.insert(message.turn_id.clone()) {
+                bucket.turns += 1;
+                total.turns += 1;
+            }
         }
     }
 

@@ -17,10 +17,7 @@ fn hlc(wall_ms: u64) -> HlcTimestamp {
 }
 
 fn security_json(data_dir: &std::path::Path, agent_id: &str) -> std::path::PathBuf {
-    data_dir
-        .join("workspaces")
-        .join(agent_id)
-        .join("security.json")
+    data_dir.join("agents").join(agent_id).join("security.json")
 }
 
 fn write_security(data_dir: &std::path::Path, agent_id: &str, value: serde_json::Value) {

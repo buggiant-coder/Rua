@@ -489,7 +489,7 @@
     "nameRequired": "エージェント名を入力してください",
     "namePlaceholder": "例：マイエージェント",
     "descriptionPlaceholder": "このエージェントの目的を簡単に説明してください...",
-    "workspaceHelp": "空欄のままにすると、~/.rua/workspaces/<id> に自動生成されます",
+    "workspaceHelp": "空欄のままにすると、~/.rua/agents/<id> に自動生成されます",
     "dragHandleTooltip": "ドラッグしてエージェントの順序を変更",
     "reorderSuccess": "エージェントの順序を保存しました",
     "reorderFailed": "エージェントの順序を保存できませんでした",

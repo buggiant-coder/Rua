@@ -232,7 +232,7 @@ fn static_scan_only_keeps_probe_absent() {
 fn runtime_authority_probe_plans_android_skills_in_linux_compat() {
     let temp = tempfile::tempdir().unwrap();
     let native = temp.path().join("native");
-    let workspace = temp.path().join("files/home/.rua/workspaces/default");
+    let workspace = temp.path().join("files/home/.rua/agents/default");
     let authority = mobile_runtime_authority(&native, &workspace, true);
     let skill = temp.path().join("skill");
     fs::create_dir_all(&skill).unwrap();
@@ -267,7 +267,7 @@ fn runtime_authority_probe_plans_android_skills_in_linux_compat() {
 fn runtime_authority_probe_reports_unavailable_linux_compat_diagnostics() {
     let temp = tempfile::tempdir().unwrap();
     let native = temp.path().join("native");
-    let workspace = temp.path().join("files/home/.rua/workspaces/default");
+    let workspace = temp.path().join("files/home/.rua/agents/default");
     let authority = mobile_runtime_authority(&native, &workspace, false);
     let skill = temp.path().join("skill");
     fs::create_dir_all(&skill).unwrap();

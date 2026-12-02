@@ -14,9 +14,9 @@ use rua_server::AppState;
 
 fn build_state() -> (AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
     std::fs::write(
-        tmp.path().join("workspaces/default/agent.json"),
+        tmp.path().join("agents/default/agent.json"),
         serde_json::to_string_pretty(&json!({
             "id": "default",
             "name": "default",
@@ -31,9 +31,9 @@ fn build_state() -> (AppState, TempDir) {
 
 fn build_sync_enabled_state() -> (AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
     std::fs::write(
-        tmp.path().join("workspaces/default/agent.json"),
+        tmp.path().join("agents/default/agent.json"),
         serde_json::to_string_pretty(&json!({
             "id": "default",
             "name": "default",
@@ -211,7 +211,7 @@ async fn system_prompt_files_endpoint_write_persists_then_external_read_sees() {
     assert_eq!(body, json!(["AGENT.md", "TOOLS.md"]));
 
     let raw: Value = serde_json::from_str(
-        &std::fs::read_to_string(tmp.path().join("workspaces/default/agent.json")).unwrap(),
+        &std::fs::read_to_string(tmp.path().join("agents/default/agent.json")).unwrap(),
     )
     .unwrap();
     let on_disk: Vec<String> = raw
@@ -306,7 +306,7 @@ async fn system_prompt_files_external_edit_visible_after_mtime_bump() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert_eq!(read_json(resp).await, json!([]));
 
-    let agent_json_path = tmp.path().join("workspaces/default/agent.json");
+    let agent_json_path = tmp.path().join("agents/default/agent.json");
     std::fs::write(
         &agent_json_path,
         serde_json::to_string_pretty(&json!({

@@ -24,7 +24,7 @@ use tower::ServiceExt;
 
 fn build_app(profile: ServerProfile) -> (Router, TempDir, AppState) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), profile);
     let app = Router::new()
         .nest("/api", sync_router())

@@ -13,7 +13,7 @@ use rua_server::middleware::agent_context_middleware;
 use rua_server::AppState;
 
 fn seed_agent(tmp: &TempDir, id: &str) {
-    let dir = tmp.path().join("workspaces").join(id);
+    let dir = tmp.path().join("agents").join(id);
     std::fs::create_dir_all(&dir).expect("seed workspace");
     std::fs::write(
         dir.join("agent.json"),
@@ -39,7 +39,7 @@ async fn applying_saved_mcp_defers_unloaded_agents_and_preserves_loaded_runtime(
     let tmp = TempDir::new().unwrap();
     seed_agent(&tmp, "mcp-apply-isolated");
     // Linux has no bundled desktop MCP drivers; give this runtime an explicit owner.
-    let agent_path = tmp.path().join("workspaces/mcp-apply-isolated/agent.json");
+    let agent_path = tmp.path().join("agents/mcp-apply-isolated/agent.json");
     let mut agent: Value = serde_json::from_slice(&std::fs::read(&agent_path).unwrap()).unwrap();
     agent["mcp"] = json!({"clients": {"disabled-fixture": {
         "name": "Fixture", "enabled": false, "transport": "stdio",
@@ -229,7 +229,7 @@ async fn mcp_section_write_persists_to_agent_json() {
         .await
         .expect("write mcp");
 
-    let path = tmp.path().join("workspaces/default/agent.json");
+    let path = tmp.path().join("agents/default/agent.json");
     let raw: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
 
@@ -263,7 +263,7 @@ async fn agent_external_edit_mcp_section_takes_effect() {
         .expect("read");
     assert!(before.is_none(), "no mcp section initially");
 
-    let path = tmp.path().join("workspaces/default/agent.json");
+    let path = tmp.path().join("agents/default/agent.json");
     let mut raw: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("json");
     raw["mcp"] = json!({
@@ -438,7 +438,7 @@ async fn create_agent_mcp_client_emits_agent_config_v4_when_sync_enabled() {
     assert_eq!(resp.status(), StatusCode::CREATED);
 
     let raw_agent_json =
-        std::fs::read_to_string(tmp.path().join("workspaces/default/agent.json")).expect("read");
+        std::fs::read_to_string(tmp.path().join("agents/default/agent.json")).expect("read");
     assert!(
         !raw_agent_json.contains("agent-mcp-secret")
             && !raw_agent_json.contains("Bearer agent-mcp-auth"),
@@ -547,7 +547,7 @@ async fn mcp_oauth_callback_emits_agent_config_v4_with_logical_tokens() {
     token_server.abort();
 
     let raw_agent_json =
-        std::fs::read_to_string(tmp.path().join("workspaces/default/agent.json")).expect("read");
+        std::fs::read_to_string(tmp.path().join("agents/default/agent.json")).expect("read");
     assert!(
         !raw_agent_json.contains("mcp-oauth-access-token")
             && !raw_agent_json.contains("mcp-oauth-refresh-token"),

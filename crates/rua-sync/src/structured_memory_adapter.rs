@@ -179,7 +179,7 @@ impl StructuredMemorySyncAdapter {
     }
 
     fn workspaces_dir(&self) -> PathBuf {
-        self.data_dir.join("workspaces")
+        self.data_dir.join("agents")
     }
 
     fn workspace_structured_memory_db(&self, agent_id: &str) -> SyncResult<PathBuf> {

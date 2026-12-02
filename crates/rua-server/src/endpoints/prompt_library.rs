@@ -233,7 +233,7 @@ async fn broadcast(
     Json(body): Json<dto::PromptBroadcastRequest>,
 ) -> Response {
     let lib = prompt_library(&state);
-    let workspaces_root = state.rua_root.join("workspaces");
+    let workspaces_root = state.rua_root.join("agents");
     let resolver = move |agent_id: &str| -> Option<std::path::PathBuf> {
         let dir = workspaces_root.join(agent_id);
         if dir.is_dir() {

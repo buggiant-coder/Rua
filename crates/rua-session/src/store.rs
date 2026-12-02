@@ -907,23 +907,28 @@ fn default_message_chunk_size() -> u64 {
     1000
 }
 
+/// Session storage for every Chat under one Rua data root.
+///
+/// The supplied root is the shared Chat root (`<rua-root>/chats`); each Chat
+/// directory lives directly beneath it. Chat data is never nested inside an
+/// Agent or Project workspace.
 #[derive(Clone)]
 pub struct WorkspaceSessionStore {
-    sessions_dir: PathBuf,
+    chat_root: PathBuf,
     effective_projection_cache:
         Arc<tokio::sync::Mutex<HashMap<ChatAddress, EffectiveProjectionCacheEntry>>>,
 }
 
 impl WorkspaceSessionStore {
-    pub fn new(workspace_dir: impl Into<PathBuf>) -> Self {
+    pub fn new(chat_root: impl Into<PathBuf>) -> Self {
         Self {
-            sessions_dir: workspace_dir.into().join("sessions"),
+            chat_root: chat_root.into(),
             effective_projection_cache: Arc::new(tokio::sync::Mutex::new(HashMap::new())),
         }
     }
 
-    pub fn sessions_dir(&self) -> &Path {
-        &self.sessions_dir
+    pub fn chat_root(&self) -> &Path {
+        &self.chat_root
     }
 
     fn chat_write_lock(&self, chat_id: &str) -> Arc<tokio::sync::Mutex<()>> {
@@ -931,8 +936,7 @@ impl WorkspaceSessionStore {
     }
 
     pub fn chat_dir(&self, chat_id: &str) -> PathBuf {
-        self.sessions_dir
-            .join(sanitize_chat_path_component(chat_id))
+        self.chat_root.join(sanitize_chat_path_component(chat_id))
     }
 
     pub async fn lock_chat_storage(&self, chat_id: &str) -> tokio::sync::OwnedMutexGuard<()> {
@@ -1111,6 +1115,19 @@ impl WorkspaceSessionStore {
     }
 
     pub async fn delete_chat_storage_by_chat_id(&self, chat_id: &str) -> Result<()> {
+        self.delete_chat_storage_by_chat_id_with_workdir(chat_id, false)
+            .await
+    }
+
+    /// Deletes Chat-managed state while never removing a non-empty managed
+    /// work directory. Work files may still be referenced by a Task or a
+    /// collaboration that outlived this Chat; an empty work directory is
+    /// reclaimed with the Chat.
+    pub async fn delete_chat_storage_by_chat_id_with_workdir(
+        &self,
+        chat_id: &str,
+        preserve_non_empty_workdir: bool,
+    ) -> Result<()> {
         let path = self.chat_dir(chat_id);
         let metadata = match tokio::fs::symlink_metadata(&path).await {
             Ok(metadata) => metadata,
@@ -1121,6 +1138,43 @@ impl WorkspaceSessionStore {
                 });
             }
         };
+        if preserve_non_empty_workdir && metadata.is_dir() {
+            let mut entries =
+                tokio::fs::read_dir(&path)
+                    .await
+                    .map_err(|e| rua_core::RuaError::Io {
+                        message: format!("read chat storage {}: {e}", path.display()),
+                    })?;
+            while let Some(entry) =
+                entries
+                    .next_entry()
+                    .await
+                    .map_err(|e| rua_core::RuaError::Io {
+                        message: format!("read chat storage entry under {}: {e}", path.display()),
+                    })?
+            {
+                if entry.file_name() == "workdir" {
+                    continue;
+                }
+                let entry_path = entry.path();
+                let entry_metadata =
+                    entry.metadata().await.map_err(|e| rua_core::RuaError::Io {
+                        message: format!("inspect {}: {e}", entry_path.display()),
+                    })?;
+                let removal = if entry_metadata.is_dir() {
+                    tokio::fs::remove_dir_all(&entry_path).await
+                } else {
+                    tokio::fs::remove_file(&entry_path).await
+                };
+                removal.map_err(|e| rua_core::RuaError::Io {
+                    message: format!("delete {}: {e}", entry_path.display()),
+                })?;
+            }
+            // Empty work directories are reclaimable; non-empty ones are kept.
+            let _ = tokio::fs::remove_dir(path.join("workdir")).await;
+            let _ = tokio::fs::remove_dir(&path).await;
+            return Ok(());
+        }
         let result = if metadata.is_dir() {
             tokio::fs::remove_dir_all(&path).await
         } else {
@@ -1158,13 +1212,6 @@ impl WorkspaceSessionStore {
         let Some(mut header) = self.read_session_header(chat_id).await? else {
             return Ok(None);
         };
-        header.extra.remove("projection_cache");
-        if header.extra.remove("runtime_notes").is_some() {
-            tracing::warn!(
-                chat_id,
-                "discarded unsupported legacy Session-header Runtime Notes during pre-release migration"
-            );
-        }
         project_configuration(&mut header);
         Ok(Some(header))
     }
@@ -1405,11 +1452,7 @@ impl WorkspaceSessionStore {
         let next = serde_json::to_vec_pretty(&header).map_err(|e| rua_core::RuaError::Io {
             message: e.to_string(),
         })?;
-        let workspace = self
-            .sessions_dir
-            .parent()
-            .expect("sessions has a workspace parent")
-            .to_owned();
+        let workspace = self.chat_root.clone();
         let chat_id = chat_id.to_owned();
         let new_agent_id = new_agent_id.to_owned();
         tokio::task::spawn_blocking(move || {
@@ -5298,11 +5341,7 @@ impl WorkspaceSessionStore {
                 crate::chat_media::referenced_ids(display, &mut media_ids);
             }
         }
-        let media_dir = self
-            .sessions_dir
-            .parent()
-            .expect("sessions are under the Chat store")
-            .join("media");
+        let media_dir = self.chat_root.join("media");
         let chat_dir = self.chat_dir(chat_id);
         let chat_id = chat_id.to_owned();
         let mut by_chunk: Vec<(u64, Vec<MessageLogEntry>)> = Vec::new();
@@ -5433,18 +5472,15 @@ impl WorkspaceSessionStore {
         offset: usize,
         limit: usize,
     ) -> Result<Vec<ChatSessionHeader>> {
-        if !self.sessions_dir.exists() {
+        if !self.chat_root.exists() {
             return Ok(vec![]);
         }
 
         let mut entries =
-            tokio::fs::read_dir(&self.sessions_dir)
+            tokio::fs::read_dir(&self.chat_root)
                 .await
                 .map_err(|e| rua_core::RuaError::Io {
-                    message: format!(
-                        "failed to read sessions dir {}: {e}",
-                        self.sessions_dir.display()
-                    ),
+                    message: format!("failed to read Chat root {}: {e}", self.chat_root.display()),
                 })?;
 
         let mut headers = Vec::new();
@@ -6005,11 +6041,7 @@ fn validate_history_replacement_source(
 }
 
 fn early_background_compaction_key(store: &WorkspaceSessionStore, chat_id: &str) -> String {
-    let workspace_dir = store
-        .sessions_dir()
-        .parent()
-        .unwrap_or_else(|| store.sessions_dir());
-    format!("{}::{chat_id}", workspace_dir.display())
+    format!("{}::{chat_id}", store.chat_root().display())
 }
 
 fn checkpoint_checksum(checkpoint: &SummaryCheckpoint) -> Result<String> {

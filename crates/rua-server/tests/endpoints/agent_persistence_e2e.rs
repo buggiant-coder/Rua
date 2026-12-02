@@ -7,7 +7,7 @@ use tempfile::TempDir;
 use rua_server::AppState;
 
 fn seed_default_agent(tmp: &TempDir) {
-    let dir = tmp.path().join("workspaces").join("default");
+    let dir = tmp.path().join("agents").join("default");
     std::fs::create_dir_all(&dir).expect("seed default workspace");
     std::fs::write(
         dir.join("agent.json"),
@@ -25,7 +25,7 @@ fn seed_default_agent(tmp: &TempDir) {
 }
 
 fn agent_json_path(tmp: &TempDir, id: &str) -> std::path::PathBuf {
-    tmp.path().join("workspaces").join(id).join("agent.json")
+    tmp.path().join("agents").join(id).join("agent.json")
 }
 
 fn bump_mtime(path: &std::path::Path) {
@@ -205,7 +205,7 @@ async fn heartbeat_section_cells_write_read_through_state() {
 async fn section_write_preserves_other_sections_through_state() {
     let tmp = TempDir::new().expect("tempdir");
 
-    let dir = tmp.path().join("workspaces").join("multi");
+    let dir = tmp.path().join("agents").join("multi");
     std::fs::create_dir_all(&dir).expect("mkdir");
     std::fs::write(
         dir.join("agent.json"),

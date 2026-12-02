@@ -444,7 +444,7 @@ async fn project_list_activity_comes_from_chat_index_without_reading_history() {
     let list = response_json(list).await;
     assert_eq!(list["projects"][0]["display_name"], "Renamed Project");
     assert_eq!(list["projects"][0]["last_activity_at"], json!(activity_at));
-    assert!(!scope.root().join("sessions").exists());
+    assert!(!scope.chat_dir().exists());
     let stored = test
         .state
         .project_catalog
@@ -788,7 +788,7 @@ async fn local_project_chat_first_submit_materializes_history_by_chat_id() {
     let address = rua_core::ChatAddress::new(chat_id);
     let scope = rua_core::ChatStore::resolve(&test.state.rua_root, address);
     assert!(scope.chat_index_path().is_file());
-    assert!(scope.evergreen_chat_root().join("session.json").is_file());
+    assert!(scope.chat_dir().join("session.json").is_file());
     assert!(!first_repo.join("sessions").exists());
     let header = rua_session::WorkspaceSessionStore::new(scope.root())
         .load_chat_header(chat_id)
@@ -1983,7 +1983,7 @@ async fn project_chat_control_routes_share_chat_authority() {
     let policy: rua_security::EffectiveProjectResourcePolicy =
         serde_json::from_value(view["policy"].clone()).unwrap();
     let managed = rua_core::RuaRoot::new(&test.state.rua_root)
-        .managed_chat_directory(chat_id, &local_device_id)
+        .managed_chat_directory(chat_id)
         .unwrap();
     assert_eq!(Path::new(&policy.cwd), new_cwd.as_path());
     assert!(policy.permits_write(&managed.join("allowed.txt")));
@@ -2854,12 +2854,19 @@ async fn project_lifecycle_metadata_ignores_offline_or_removed_resource_devices(
         .apply_descriptor(offline_project.clone())
         .unwrap();
     assert!(
+        test.state
+            .rua_root
+            .join("projects/project-offline/project.json")
+            .is_file(),
+        "a synchronized descriptor is the only Project state it creates"
+    );
+    assert!(
         !test
             .state
             .rua_root
-            .join("projects/project-offline")
+            .join("projects/project-offline/chats")
             .exists(),
-        "synchronized Project metadata alone must not create a Workspace"
+        "a synchronized descriptor must not create Chat storage"
     );
     let sync_dir = test.state.rua_root.join("sync");
     std::fs::create_dir_all(&sync_dir).unwrap();
@@ -2917,12 +2924,19 @@ async fn project_lifecycle_metadata_ignores_offline_or_removed_resource_devices(
         .apply_descriptor(revoked_project.clone())
         .unwrap();
     assert!(
+        test.state
+            .rua_root
+            .join("projects/project-revoked/project.json")
+            .is_file(),
+        "a synchronized descriptor is the only local Project state"
+    );
+    assert!(
         !test
             .state
             .rua_root
-            .join("projects/project-revoked")
+            .join("projects/project-revoked/chats")
             .exists(),
-        "metadata-only Project must remain without a local Workspace"
+        "a metadata-only Project must remain without Chat storage"
     );
     let preview = request(
         &test.app,
@@ -3743,7 +3757,8 @@ async fn chat_metadata_reads_only_the_index_including_archived_project_chats() {
     )
     .await
     .unwrap();
-    let history_path = scope.root().join("sessions");
+    let history_path = scope.chat_dir().join("session.json");
+    std::fs::create_dir_all(scope.chat_dir()).unwrap();
     std::fs::write(&history_path, b"history must not be read").unwrap();
     let response = request(&test.app, Method::GET, &uri, None).await;
     assert_eq!(response.status(), StatusCode::OK);

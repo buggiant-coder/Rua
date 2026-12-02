@@ -75,10 +75,7 @@ async fn agent_chat_capture_can_start_query_and_stop() {
         serde_json::json!({"chat_id": CHAT_ID})
     );
     assert!(manifest["created_at"].as_str().is_some());
-    let state_path = scope_root
-        .join("sessions")
-        .join(CHAT_ID)
-        .join("llm_debug_capture.json");
+    let state_path = scope_root.join(CHAT_ID).join("llm_debug_capture.json");
     let persisted: Value =
         serde_json::from_slice(&std::fs::read(&state_path).expect("persisted capture state"))
             .expect("persisted capture state JSON");

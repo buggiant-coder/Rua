@@ -266,7 +266,7 @@ fn get_install_task_snapshot(agent_id: &str, task_id: &str) -> Option<AcpRunnerI
 fn acp_probe_cwd(state: &AppState, agent_id: &str) -> String {
     state
         .rua_root
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .to_string_lossy()
         .to_string()
@@ -299,7 +299,7 @@ async fn write_acp_config(
         .map_err(|e| ApiError::Internal(format!("acp cell write: {e}")))?;
     let path = state
         .rua_root
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .join("agent.json");
     crate::sync_publication::publish_agent_config_file_committed(

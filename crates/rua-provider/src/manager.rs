@@ -466,12 +466,6 @@ impl ProviderManager {
                 message: "no config loader configured".into(),
             })?;
 
-        if let Err(e) = crate::migrate::migrate_legacy_providers(loader.secret_dir()) {
-            return Err(LlmError::Config {
-                message: format!("provider migration failed: {e}"),
-            });
-        }
-
         match loader.load_default_model().await {
             Ok(active) => {
                 self.store_default_model(active).await;

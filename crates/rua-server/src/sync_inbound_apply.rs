@@ -1413,7 +1413,7 @@ async fn apply_agent_resources_after_inbound_config_inner(
     let agent_id = &apply_result.record_id;
     let cells = rua_mcp::AgentMcpCells::new(
         Arc::new(cell_store::FileSystemCellStore::new()),
-        runtime.rua_root().join("workspaces"),
+        runtime.rua_root().join("agents"),
     );
     let mcp = crate::mcp_reload::apply_loaded(&runtime, &cells, device_key, agent_id).await;
     if let Some(resources) = resources {
@@ -1623,7 +1623,7 @@ fn domain_apply_priority(domain: &str) -> u8 {
         | rua_sync::chat_adapter::CHAT_DOMAIN
         | rua_sync::device_list_adapter::DEVICE_LIST_DOMAIN
         | rua_sync::project_adapter::PROJECT_CATALOG_DOMAIN
-        | rua_sync::project_sidebar_adapter::PROJECT_SIDEBAR_DOMAIN
+        | rua_sync::usage_adapter::USAGE_DOMAIN
         | rua_sync::prompt_adapter::PROMPT_DOMAIN
         | rua_sync::shared_mcp_adapter::SHARED_MCP_DOMAIN => 0,
         rua_sync::agent_template_adapter::AGENT_TEMPLATE_DOMAIN

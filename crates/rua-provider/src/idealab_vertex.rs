@@ -13,9 +13,7 @@ use llm_multiplex::providers::gemini::{
 use llm_multiplex::traits::{
     ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo,
 };
-use llm_multiplex::transport::{
-    parse_sse_lines, HttpTransport, TransportConfig, Utf8StreamBuffer,
-};
+use llm_multiplex::transport::{parse_sse_lines, HttpTransport, TransportConfig, Utf8StreamBuffer};
 
 use crate::idealab::{is_valid_base64, strip_anyof_null};
 

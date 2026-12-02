@@ -15,8 +15,7 @@ repairable local database and make deletion or rebuild capable of losing durable
 state. Stable list data and transient runtime activity also have different
 lifetimes and must not be forced into one persistence model.
 
-The current implementation uses a scoped `chat-index.sqlite` and projects Chat
-metadata through the session and server Chat Index modules.
+The unified Chat service uses the shared index. Lower-level SQLite entry points still accept an arbitrary workspace path, which permits other callers to open additional indexes.
 
 ## Decision
 
@@ -24,7 +23,7 @@ metadata through the session and server Chat Index modules.
 
 Every durable field needed to render, filter, search, sort, or paginate a Chat
 list is present in Chat Index. Normal Agent-Scoped and Project-Scoped list
-requests return these fields from one scoped database query.
+requests return these fields from one filtered query on the unified index.
 
 A list request must not open Session Files, Message Log chunks, Turn Indexes,
 Summary Checkpoints, or History Replacement files to complete ordinary rows.
@@ -44,22 +43,9 @@ A missing Index row is not proof that a Chat does not exist. A present Index row
 is not sufficient authority to execute, route, or mutate a Chat whose Session
 File is absent or invalid.
 
-### D3 - Index scope follows Workspace ownership
+### D3 - One active Chat Index per Device
 
-Each Agent or Project Workspace has its own:
-
-```text
-<workspace-root>/chat-index.sqlite
-```
-
-Rows are keyed within that scope and correspond to materialized Chats owned by
-the same Workspace. The row primary key can therefore be the Chat ID, but the
-database path plus that ID form the scoped identity; callers must not combine
-rows from different Workspace databases as if the bare ID were global.
-Cross-scope listing combines explicit scoped queries at the application layer.
-
-Lazy Chats have no row until materialization. Deleted Chats are removed through
-the Chat deletion boundary, not by treating list omission as deletion.
+The local instance projects saved Chats into `<rua-root>/chats/chat-index.sqlite`, keyed by independent Chat ID. Agent and Project filters apply before counting and pagination. A fresh empty read returns an empty page without creating a database. A missing projection for known current facts requires explicit repair. Lazy Chats have no row.
 
 ### D4 - Stable and transient list fields remain separate
 
@@ -91,9 +77,7 @@ Startup or maintenance repair scans authoritative Session Files and rebuilds
 missing or stale rows. Normal list reads do not repair inline and do not hide
 projection bugs through Session File read-through.
 
-Schema evolution uses idempotent migrations and deterministic defaults. After
-migration, normal code uses one current schema rather than permanent old/new
-query branches.
+Repair reconciles local headers, synchronized list-only facts, durable delete intents and Sync tombstones. A list-only row may lack a local transcript. The clean cutover creates the current schema directly (ADR 0061).
 
 ### D7 - Synchronization replicates facts, not SQLite files
 
@@ -122,9 +106,7 @@ as a portable database authority.
 decide their respective durable facts. Chat Index may answer reads but cannot
 authorize execution, placement, or mutation.
 
-**Persistence.** Index updates occur after authoritative commits. Migrations and
-rebuilds are local and idempotent. Legacy denormalized columns may exist, but
-runtime routing must not read them as current authority.
+**Persistence.** Index updates occur after authoritative commits. Rebuilds are local and idempotent. Routing reads current authority facts.
 
 **Concurrency.** Writers serialize a Chat mutation through its authoritative
 service, then upsert the row. List queries observe a coherent SQLite snapshot;
@@ -133,7 +115,7 @@ authoritative value.
 
 **Failure.** A projection failure is reported and repairable. The Session File
 commit remains valid. A missing Session File fails execution and routing closed;
-an orphan Index row may be removed during repair.
+repair preserves a verified list-only fact until terminal deletion.
 
 ## Consequences
 
@@ -167,33 +149,11 @@ Current implementation anchors include:
 
 ### Current implementation gaps
 
-The current code implements scoped SQLite CRUD, paginated list reads, pin/order
-and tag filtering, and idempotent schema migration, including removal of the
-legacy duplicate `session_id` column. It does not yet provide the complete
-proposed projection:
-
-- `crates/rua-session/src/chat_index.rs::ChatIndexRecord` has no dedicated
-  preview field even though `crates/rua-session/src/store.rs::ChatMetadata`
-  persists `preview`;
-- no explicit startup or maintenance scan rebuilds missing or stale Index rows
-  from Session Files;
-- `crates/rua-server/src/endpoints/chats.rs::update_pin_order_core` writes
-  `pin_order` directly to SQLite and publishes the resulting Index row, while
-  the authoritative `ChatMetadata` schema persists `pinned` but has no
-  `pin_order`. Index loss therefore loses the ordering fact and D2/D5 are not
-  conformant for batch reorder.
-
-Because completeness, repair, and recoverable pin ordering are central to this
-decision, the record remains Proposed until these gaps are closed. They are not
-permission for normal list reads to fall
-back to per-Chat Session File reads. Existing
-`crates/rua-session/tests/all/chat_index.rs` cases verify SQLite CRUD,
-filtering, and ordering, but do not prove preview projection or recovery of
-preview and pin order after deleting or rebuilding the Index.
+The current server already calls `chat_metadata_store::rebuild_chat_index` on startup. `update_pin_order_core` persists order in a local Session header when present. These are starting points for the shared store. Remaining work includes read-only empty lookup, repair after loss of list-only remote projections, precedence of terminal deletions, and removal of legacy policy rewriting and schema upgrades from current-format initialization.
 
 Verification must prove one-query durable list reads, complete row projection
 including preview, authoritative persistence of pin order, rebuild from Session
-Files, idempotent schema migration, scope isolation, and separation of transient
+Files and synchronized list-only facts, fresh initialization, membership filters, and separation of transient
 runtime overlays. Existing
 coverage includes
 `crates/rua-session/tests/all/chat_index.rs`,

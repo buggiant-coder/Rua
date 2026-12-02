@@ -17,8 +17,6 @@ async fn empty_summary_returns_console_token_usage_shape() {
 
     assert_eq!(resp.status(), StatusCode::OK);
     let body = read_json(resp).await;
-    assert_eq!(body["total_prompt_tokens"], 0);
-    assert_eq!(body["total_completion_tokens"], 0);
     assert_eq!(body["total_calls"], 0);
     assert_eq!(body["total_tokens"], 0);
     assert_eq!(body["count"], 0);
@@ -28,7 +26,7 @@ async fn empty_summary_returns_console_token_usage_shape() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn corrupt_usage_file_returns_empty_summary_contract() {
+async fn corrupt_usage_ledger_reports_a_storage_error() {
     let test = build_app();
     seed_raw_usage_file(&test.tmp, "{invalid json");
 
@@ -39,16 +37,17 @@ async fn corrupt_usage_file_returns_empty_summary_contract() {
     )
     .await;
 
-    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
     let body = read_json(resp).await;
-    assert_eq!(body["total_prompt_tokens"], 0);
-    assert_eq!(body["total_completion_tokens"], 0);
-    assert_eq!(body["total_calls"], 0);
-    assert_eq!(body["total_tokens"], 0);
-    assert_eq!(body["count"], 0);
-    assert_eq!(body["by_model"], json!({}));
-    assert_eq!(body["by_provider"], json!({}));
-    assert_eq!(body["by_date"], json!({}));
+    let detail = body["detail"].as_str().unwrap_or_default();
+    assert!(
+        detail.contains("token usage"),
+        "unexpected detail: {detail}"
+    );
+    assert!(
+        !detail.contains("token_usage_ledger"),
+        "legacy wording: {detail}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

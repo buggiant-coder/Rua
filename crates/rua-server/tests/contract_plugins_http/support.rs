@@ -18,7 +18,7 @@ pub struct TestApp {
 
 pub async fn build_app() -> TestApp {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("default workspace");
     let data_dir = tmp.path().to_path_buf();
     let state =
         tokio::task::spawn_blocking(move || AppState::from_tempdir(data_dir, ServerProfile::Test))

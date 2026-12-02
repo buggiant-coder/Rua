@@ -16,7 +16,7 @@ use rua_server::{AppState, ServerProfile};
 #[serial]
 async fn sync_disabled_startup_initializes_device_identity_without_network_secret() {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
 
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Desktop);
 
@@ -39,7 +39,7 @@ async fn sync_disabled_startup_initializes_device_identity_without_network_secre
 #[serial]
 async fn enable_sync_does_not_create_network_secret() {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
 
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Desktop);
 
@@ -101,7 +101,7 @@ async fn enable_sync_does_not_create_network_secret() {
 #[serial]
 async fn create_sync_network_explicitly_creates_network_secret() {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Desktop);
@@ -150,7 +150,7 @@ async fn create_sync_network_explicitly_creates_network_secret() {
 #[serial]
 async fn disable_delete_enable_reopens_sync_storage_without_restarting_app() {
     let tmp = TempDir::new().unwrap();
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("agents/default")).unwrap();
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Desktop);
     let app = Router::new()
         .nest("/api", sync_router())
@@ -161,7 +161,7 @@ async fn disable_delete_enable_reopens_sync_storage_without_restarting_app() {
         .id();
     let hash = iroh_blobs::Hash::new(b"old network content");
     let identity = std::fs::read(tmp.path().join("device_identity.json")).unwrap();
-    let business_file = tmp.path().join("workspaces/default/keep.txt");
+    let business_file = tmp.path().join("agents/default/keep.txt");
     std::fs::write(&business_file, "local business data").unwrap();
 
     for path in ["/api/sync/enable", "/api/sync/network/create"] {

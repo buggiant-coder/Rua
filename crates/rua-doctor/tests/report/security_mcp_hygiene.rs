@@ -66,7 +66,7 @@ fn mcp_client_registered() {
 #[test]
 fn diagnostics_read_active_agent_policy_and_mcp_instead_of_retired_root_values() {
     let dir = tempfile::tempdir().unwrap();
-    let workspace = dir.path().join("workspaces/active");
+    let workspace = dir.path().join("agents/active");
     std::fs::create_dir_all(&workspace).unwrap();
     rua_config::atomic_write_json(
         &dir.path().join("config.json"),
@@ -239,7 +239,7 @@ fn hygiene_sum_missing_files_zero() {
 fn normal_config_all_pass() {
     let dir = tempfile::tempdir().unwrap();
     let tmp = dir.path();
-    let workspace = tmp.join("workspaces/default");
+    let workspace = tmp.join("agents/default");
     std::fs::create_dir_all(&workspace).unwrap();
 
     let config = serde_json::json!({

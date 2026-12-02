@@ -43,7 +43,7 @@ fn mock_acp_service(
         agents,
         extra: Default::default(),
     };
-    let agent_path = test.state.rua_root.join("workspaces/default/agent.json");
+    let agent_path = test.state.rua_root.join("agents/default/agent.json");
     let mut agent = std::fs::read(&agent_path)
         .ok()
         .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())

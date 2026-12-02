@@ -512,10 +512,7 @@ fn responses_reasoning_string_option_is_coerced_to_object() {
     // `.get()`-based option parsing with an opaque HTTP 500.
     let provider = responses_provider_with_id_and_kwargs(
         "dashscope",
-        json!({"reasoning": "medium"})
-            .as_object()
-            .unwrap()
-            .clone(),
+        json!({"reasoning": "medium"}).as_object().unwrap().clone(),
     );
     let request = ChatRequest::new(vec![user_message("hello")]).with_model("qwen3.8-max");
     let body = provider.build_request_body(&request);
@@ -1001,7 +998,10 @@ fn openai_responses_never_sends_string_content_alongside_media() {
                 "text parts must be retyped for the Responses API"
             );
         }
-        assert_eq!(content[content.as_array().unwrap().len() - 1]["type"], expected);
+        assert_eq!(
+            content[content.as_array().unwrap().len() - 1]["type"],
+            expected
+        );
     }
 }
 
@@ -1561,7 +1561,10 @@ fn responses_phase_round_trip_preserves_each_assistant_message_boundary() {
         ("final_answer", "Done."),
     ]) {
         assert_eq!(item["phase"], phase);
-        assert_eq!(item["content"], json!([{ "type": "output_text", "text": text }]));
+        assert_eq!(
+            item["content"],
+            json!([{ "type": "output_text", "text": text }])
+        );
     }
     let chat = provider_with_kwargs(Default::default()).build_request_body(&request);
     assert!(chat["messages"]

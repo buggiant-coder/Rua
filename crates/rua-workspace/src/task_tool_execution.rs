@@ -382,15 +382,17 @@ impl ToolTaskExecution for WorkspaceToolTaskExecution {
                 serde_json::to_value(&request.dependencies).unwrap_or_default(),
             );
         }
+        let tool_result_store_dir = tool_result_scope_root.join(&chat_id).join("tool_call_logs");
         let tool_context = rua_core::tool::ToolContext {
             local_device_id: Some(execution_device.to_owned()),
             chat_media_loader: runtime.chat_media_loader(),
+            chat_tool_archive_loader: runtime.chat_tool_archive_loader(),
             device_read_access: None,
             device_read_confirmation_wait: None,
             agent_id: execution_agent_id,
             session_id: chat_id,
             working_dir,
-            tool_result_store_dir: Some(tool_result_scope_root.join("tool_call_logs")),
+            tool_result_store_dir: Some(tool_result_store_dir),
             conversation_store_dir: Some(tool_result_scope_root),
             metadata,
             cancel: Some(cancel_rx),

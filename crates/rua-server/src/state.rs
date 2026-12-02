@@ -522,16 +522,16 @@ impl AppState {
 
         let agent_cells = Arc::new(rua_agent::AgentCells::new(
             Arc::clone(&cell_store),
-            data_dir.join("workspaces"),
+            data_dir.join("agents"),
         ));
         let agent_profile_store = Arc::new(rua_agent::AgentProfileStore::new(data_dir.clone()));
         let agent_mcp_cells = Arc::new(rua_mcp::AgentMcpCells::new(
             Arc::clone(&cell_store),
-            data_dir.join("workspaces"),
+            data_dir.join("agents"),
         ));
         let agent_tools_cells = Arc::new(rua_tool::AgentToolsCells::new(
             Arc::clone(&cell_store),
-            data_dir.join("workspaces"),
+            data_dir.join("agents"),
         ));
         let tool_catalog = Arc::new(
             crate::services::collaboration_runtime::server_tool_catalog()
@@ -544,7 +544,7 @@ impl AppState {
         );
         let workspace_skill_cells = Arc::new(rua_skills::WorkspaceSkillCells::new(
             Arc::clone(&cell_store),
-            data_dir.join("workspaces"),
+            data_dir.join("agents"),
         ));
 
         {
@@ -619,7 +619,6 @@ impl AppState {
         {
             let pm = Arc::clone(&provider_manager);
             let cells = Arc::clone(&provider_cells);
-            let secret = secret_dir.clone();
             let _ = std::thread::Builder::new()
                 .name("provider-hydration".into())
                 .spawn(move || {
@@ -628,12 +627,6 @@ impl AppState {
                         .build()
                         .expect("failed to build provider hydration runtime");
                     rt.block_on(async move {
-                        if let Err(e) = rua_provider::migrate_legacy_providers(&secret) {
-                            tracing::warn!(
-                                error = %e,
-                                "legacy provider migration failed at startup, continuing without"
-                            );
-                        }
                         let configs = match cells.list().await {
                             Ok(c) => c,
                             Err(e) => {
@@ -682,7 +675,7 @@ impl AppState {
         let cron_scheduler: Arc<dyn SystemScheduler> = cron_scheduler_impl.clone();
 
         let cron_jobs_path = data_dir
-            .join("workspaces")
+            .join("agents")
             .join(&active_agent_id)
             .join("jobs.json");
         let cron_cells = Arc::new(rua_cron::CronCells::new(
@@ -873,6 +866,13 @@ impl AppState {
                     network: Arc::clone(&device_network_cell),
                 },
             )),
+            chat_tool_archive_loader: Some(Arc::new(
+                crate::services::chat_tool_archive_loader::RuntimeChatToolArchiveLoader {
+                    rua_root: data_dir.clone(),
+                    device: Arc::clone(&sync_device_cell),
+                    network: Arc::clone(&device_network_cell),
+                },
+            )),
             agent_cells: Arc::clone(&agent_cells),
             agent_profile_store,
             provider_manager: Arc::clone(&provider_manager),
@@ -998,7 +998,7 @@ impl AppState {
                     )
                         as Arc<dyn WorkspaceRegistry>));
                     let skills_lister = Arc::new(SkillsListerAdapter::new(Some(
-                        dd_f.join("workspaces").join(agent_id),
+                        dd_f.join("agents").join(agent_id),
                     )));
 
                     let control_registry = rua_command::build_control_registry();
@@ -1506,10 +1506,9 @@ impl AppState {
                     let reload_adapter: Arc<WorkspaceReloadAdapter> =
                         Arc::new(WorkspaceReloadAdapter::new(Arc::clone(&reg_for_ctrl)));
                     let noop_queue: Arc<NoopQueueClearer> = Arc::new(NoopQueueClearer);
-                    let skills_lister: Arc<SkillsListerAdapter> =
-                        Arc::new(SkillsListerAdapter::new(Some(
-                            dd.join("workspaces").join(&agent_id_for_ctrl),
-                        )));
+                    let skills_lister: Arc<SkillsListerAdapter> = Arc::new(
+                        SkillsListerAdapter::new(Some(dd.join("agents").join(&agent_id_for_ctrl))),
+                    );
                     let started_at = std::time::Instant::now();
 
                     let channel_ctrl_ctx =
@@ -1587,7 +1586,7 @@ impl AppState {
                 let process = workspace_rt
                     .channel_chat_process()
                     .map_err(|error| error.to_string())?;
-                let ws_dir = dd.join("workspaces").join(&agent_id);
+                let ws_dir = dd.join("agents").join(&agent_id);
                 let skill_svc = match rua_skills::SkillService::new(&ws_dir) {
                     Ok(svc) => Arc::new(svc),
                     Err(e) => {
@@ -2050,7 +2049,7 @@ impl AppState {
         }
 
         let mut available: Vec<String> = Vec::new();
-        let ws_dir = data_dir.join("workspaces");
+        let ws_dir = data_dir.join("agents");
         if ws_dir.exists() {
             if let Ok(entries) = std::fs::read_dir(&ws_dir) {
                 for entry in entries.flatten() {

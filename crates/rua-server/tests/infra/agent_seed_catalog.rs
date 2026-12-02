@@ -158,12 +158,12 @@ fn builtin_agent_seed_materializes_catalog_entries_and_records_manifest() {
     assert!(rua_core::seed_manifest::is_entry_materialized(tmp.path(), "agent:rua_qa").unwrap());
     assert!(rua_core::seed_manifest::is_file_untouched_seed(
         tmp.path(),
-        "workspaces/default/agent.json"
+        "agents/default/agent.json"
     )
     .unwrap());
     assert!(rua_core::seed_manifest::is_file_untouched_seed(
         tmp.path(),
-        "workspaces/rua_qa/agent.json"
+        "agents/rua_qa/agent.json"
     )
     .unwrap());
 
@@ -190,18 +190,16 @@ fn builtin_agent_seed_copies_workspace_prompts_and_records_hashes() {
 
     ensure_builtin_agents_seeded(tmp.path());
 
-    let qa_prompt = tmp
-        .path()
-        .join("workspaces/rua_qa/prompts/92_QA_WORKFLOW.md");
+    let qa_prompt = tmp.path().join("agents/rua_qa/prompts/92_QA_WORKFLOW.md");
     assert!(qa_prompt.is_file());
     assert!(rua_core::seed_manifest::is_file_untouched_seed(
         tmp.path(),
-        "workspaces/rua_qa/prompts/92_QA_WORKFLOW.md"
+        "agents/rua_qa/prompts/92_QA_WORKFLOW.md"
     )
     .unwrap());
     assert!(rua_core::seed_manifest::is_file_untouched_seed(
         tmp.path(),
-        "workspaces/default/prompts/10_AGENT_SAFETY.md"
+        "agents/default/prompts/10_AGENT_SAFETY.md"
     )
     .unwrap());
 }
@@ -214,7 +212,7 @@ fn builtin_agent_seed_installs_initial_workspace_skills_and_records_entries() {
 
     assert!(tmp
         .path()
-        .join("workspaces/rua_qa/skills/guidance/SKILL.md")
+        .join("agents/rua_qa/skills/guidance/SKILL.md")
         .is_file());
     assert!(rua_core::seed_manifest::is_entry_materialized(
         tmp.path(),
@@ -223,7 +221,7 @@ fn builtin_agent_seed_installs_initial_workspace_skills_and_records_entries() {
     .unwrap());
     assert!(rua_core::seed_manifest::is_entity_untouched_seed(
         tmp.path(),
-        "workspaces/rua_qa/skills/guidance"
+        "agents/rua_qa/skills/guidance"
     )
     .unwrap());
 }
@@ -231,7 +229,7 @@ fn builtin_agent_seed_installs_initial_workspace_skills_and_records_entries() {
 #[test]
 fn builtin_agent_seed_does_not_claim_existing_agent_without_manifest_entry() {
     let tmp = TempDir::new().unwrap();
-    let qa_dir = tmp.path().join("workspaces/rua_qa");
+    let qa_dir = tmp.path().join("agents/rua_qa");
     std::fs::create_dir_all(&qa_dir).unwrap();
     std::fs::write(
         qa_dir.join("agent.json"),
@@ -254,11 +252,11 @@ fn builtin_agent_seed_does_not_claim_existing_agent_without_manifest_entry() {
 fn builtin_agent_seed_does_not_recreate_deleted_materialized_agent() {
     let tmp = TempDir::new().unwrap();
     ensure_builtin_agents_seeded(tmp.path());
-    std::fs::remove_file(tmp.path().join("workspaces/default/agent.json")).unwrap();
+    std::fs::remove_file(tmp.path().join("agents/default/agent.json")).unwrap();
 
     ensure_builtin_agents_seeded(tmp.path());
 
-    assert!(!tmp.path().join("workspaces/default/agent.json").exists());
+    assert!(!tmp.path().join("agents/default/agent.json").exists());
     assert!(rua_core::seed_manifest::is_entry_materialized(tmp.path(), "agent:default").unwrap());
 }
 
@@ -266,7 +264,7 @@ fn builtin_agent_seed_does_not_recreate_deleted_materialized_agent() {
 fn startup_preserves_existing_research_policy_even_when_seed_hash_matches() {
     let tmp = TempDir::new().unwrap();
     ensure_builtin_agents_seeded(tmp.path());
-    let relative = "workspaces/research/agent.json";
+    let relative = "agents/research/agent.json";
     let path = tmp.path().join(relative);
     let mut previous = read_agent(tmp.path(), "research");
     previous["tools"]
@@ -294,23 +292,16 @@ fn startup_preserves_existing_research_policy_even_when_seed_hash_matches() {
 fn builtin_agent_seed_does_not_backfill_deleted_workspace_prompt_or_skill() {
     let tmp = TempDir::new().unwrap();
     ensure_builtin_agents_seeded(tmp.path());
-    std::fs::remove_file(
-        tmp.path()
-            .join("workspaces/rua_qa/prompts/92_QA_WORKFLOW.md"),
-    )
-    .unwrap();
-    std::fs::remove_dir_all(tmp.path().join("workspaces/rua_qa/skills/guidance")).unwrap();
+    std::fs::remove_file(tmp.path().join("agents/rua_qa/prompts/92_QA_WORKFLOW.md")).unwrap();
+    std::fs::remove_dir_all(tmp.path().join("agents/rua_qa/skills/guidance")).unwrap();
 
     ensure_builtin_agents_seeded(tmp.path());
 
     assert!(!tmp
         .path()
-        .join("workspaces/rua_qa/prompts/92_QA_WORKFLOW.md")
+        .join("agents/rua_qa/prompts/92_QA_WORKFLOW.md")
         .exists());
-    assert!(!tmp
-        .path()
-        .join("workspaces/rua_qa/skills/guidance")
-        .exists());
+    assert!(!tmp.path().join("agents/rua_qa/skills/guidance").exists());
 }
 
 #[test]
@@ -318,7 +309,7 @@ fn builtin_agent_seed_preserves_old_prompt_selection_and_files_without_migration
     let tmp = TempDir::new().unwrap();
     ensure_builtin_agents_seeded(tmp.path());
 
-    let default_path = tmp.path().join("workspaces/default/agent.json");
+    let default_path = tmp.path().join("agents/default/agent.json");
     let mut default_agent = read_agent(tmp.path(), "default");
     default_agent["system_prompt_files"] =
         serde_json::json!(["AGENT_SAFETY.md", "AGENT_zOther.md"]);
@@ -327,7 +318,7 @@ fn builtin_agent_seed_preserves_old_prompt_selection_and_files_without_migration
         serde_json::to_vec_pretty(&default_agent).unwrap(),
     )
     .unwrap();
-    let default_prompt_dir = tmp.path().join("workspaces/default/prompts");
+    let default_prompt_dir = tmp.path().join("agents/default/prompts");
     std::fs::write(default_prompt_dir.join("AGENT_SAFETY.md"), "seeded safety").unwrap();
     std::fs::write(default_prompt_dir.join("AGENT_zOther.md"), "seeded other").unwrap();
     rua_core::seed_manifest::record_seed_entry(
@@ -335,8 +326,8 @@ fn builtin_agent_seed_preserves_old_prompt_selection_and_files_without_migration
         "agent:default:legacy-prompts",
         "legacy_agent_seed",
         &[
-            "workspaces/default/prompts/AGENT_SAFETY.md",
-            "workspaces/default/prompts/AGENT_zOther.md",
+            "agents/default/prompts/AGENT_SAFETY.md",
+            "agents/default/prompts/AGENT_zOther.md",
         ],
     )
     .unwrap();
@@ -346,7 +337,7 @@ fn builtin_agent_seed_preserves_old_prompt_selection_and_files_without_migration
     )
     .unwrap();
 
-    let qa_path = tmp.path().join("workspaces/rua_qa/agent.json");
+    let qa_path = tmp.path().join("agents/rua_qa/agent.json");
     let mut qa_agent = read_agent(tmp.path(), "rua_qa");
     qa_agent["system_prompt_files"] = serde_json::json!(["CUSTOM.md"]);
     std::fs::write(&qa_path, serde_json::to_vec_pretty(&qa_agent).unwrap()).unwrap();
@@ -377,7 +368,7 @@ fn builtin_agent_seed_does_not_rewrite_custom_agents_with_old_virtual_prompt_nam
     let tmp = TempDir::new().unwrap();
     ensure_builtin_agents_seeded(tmp.path());
 
-    let custom_dir = tmp.path().join("workspaces/custom");
+    let custom_dir = tmp.path().join("agents/custom");
     std::fs::create_dir_all(custom_dir.join("prompts")).unwrap();
     std::fs::write(
         custom_dir.join("agent.json"),
@@ -404,13 +395,7 @@ fn builtin_agent_seed_does_not_rewrite_custom_agents_with_old_virtual_prompt_nam
 
 fn read_agent(data_dir: &std::path::Path, agent_id: &str) -> serde_json::Value {
     serde_json::from_slice(
-        &std::fs::read(
-            data_dir
-                .join("workspaces")
-                .join(agent_id)
-                .join("agent.json"),
-        )
-        .unwrap(),
+        &std::fs::read(data_dir.join("agents").join(agent_id).join("agent.json")).unwrap(),
     )
     .unwrap()
 }

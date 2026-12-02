@@ -183,7 +183,7 @@ async fn bound_sync_network_reports_corrupt_disk_secret() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pending_network_migration_switches_secret_rebinds_runtime_and_clears_marker() {
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
     std::fs::create_dir_all(tmp.path().join("prompt_library")).expect("prompt dir");
     std::fs::write(
         tmp.path().join("prompt_library/pre-migration.md"),

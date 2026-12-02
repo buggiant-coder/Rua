@@ -15,8 +15,7 @@ projection data. This separation is a domain boundary: current Chat state and
 append-only Conversation facts have different write and recovery behavior.
 
 The historical name Session File does not introduce a second Session identity.
-All files remain addressed by the Chat ID within the Workspace selected by the
-complete Chat Address.
+The local Rua instance resolves each Chat ID in its unified Chat store (ADR 0061).
 
 ## Decision
 
@@ -25,18 +24,18 @@ complete Chat Address.
 The canonical path is:
 
 ```text
-<workspace-root>/sessions/<chat-id>/session.json
+<rua-root>/chats/<chat-id>/session.json
 ```
 
 The Session File owns current durable Chat metadata, control configuration,
 history metadata, and projection pointers. This includes title, activity time,
-pinned/archived booleans, preview, tag, Chat Policy, selected Agent,
+pinned/archived booleans, pin_order, preview, tag, Chat Policy, selected Agent,
 model/thinking selection, Conversation Authority Placement/Epoch, ACP binding,
 Harness configuration, Message Log and Turn Index heads, active checkpoint,
 `projection_boundary`, and Context Snapshot. Its `extra` map preserves unknown
 fields during schema evolution.
 
-It is not the authority for every Chat-owned value. `pin_order`, list status,
+It is not the authority for every Chat-owned value. List status
 and other stable list projection fields live in Chat Index; complete Chat
 Running Config lives in `running_config.json`; and the Projection Exclusion Set
 lives in `projection_exclusions.json`. Turn-stable Agent/model/reasoning
@@ -121,7 +120,7 @@ evidence that the Chat or its messages do not exist.
 - Session File is authoritative for current Chat metadata and control
   configuration represented by `ChatSessionHeader`; Chat Index is never the
   fallback authority for placement, model, selected Agent, or policy.
-- List ordering/status, Chat Running Config, and Projection Exclusions retain
+- List status, Chat Running Config, and Projection Exclusions retain
   their dedicated stores.
 - Message Log records are append-only after commit.
 - Every persisted Message has stable identity and sequence ordering.

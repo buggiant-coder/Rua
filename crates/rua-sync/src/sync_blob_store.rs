@@ -389,10 +389,6 @@ pub async fn build_sync_blob_store_from_dir(
 }
 
 pub fn resolve_sync_blob_store_dir(sync_dir: &Path) -> std::path::PathBuf {
-    let legacy_dir = sync_dir.join("iroh-blobs");
-    if legacy_dir.join("blobs.db").exists() || legacy_dir.join("data").is_dir() {
-        return legacy_dir;
-    }
     sync_dir.join("blobs")
 }
 

@@ -15,6 +15,22 @@ const PROFILE_TOP_LEVEL_KEYS: &[&str] = &[
     "plan",
 ];
 
+/// Production mounts the Agent endpoints under `/api` with Agent context.
+/// This test needs that composition without inventing another auth fixture.
+fn agents_router_with_context(state: rua_server::AppState) -> axum::Router {
+    axum::Router::new()
+        .nest("/api", rua_server::endpoints::agents::router())
+        .nest(
+            "/api",
+            rua_server::endpoints::config::agent_scoped_config_router(),
+        )
+        .layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            rua_server::middleware::agent_context_middleware,
+        ))
+        .with_state(state)
+}
+
 fn agent_ids(payload: &Value) -> Vec<String> {
     payload["agents"]
         .as_array()
@@ -36,8 +52,10 @@ async fn create_agent(app: &axum::Router, id: &str, name: &str) -> Value {
         })),
     )
     .await;
-    assert_eq!(resp.status(), StatusCode::CREATED);
-    read_json(resp).await
+    let status = resp.status();
+    let body = read_json(resp).await;
+    assert_eq!(status, StatusCode::CREATED, "create agent body: {body}");
+    body
 }
 
 async fn delete_agent(app: &axum::Router, id: &str) {
@@ -60,13 +78,8 @@ fn read_config_agent_order(data_dir: &Path) -> Vec<String> {
 
 fn read_agent_json(data_dir: &Path, agent_id: &str) -> Value {
     serde_json::from_slice(
-        &std::fs::read(
-            data_dir
-                .join("workspaces")
-                .join(agent_id)
-                .join("agent.json"),
-        )
-        .expect("agent json"),
+        &std::fs::read(data_dir.join("agents").join(agent_id).join("agent.json"))
+            .expect("agent json"),
     )
     .expect("agent json parse")
 }
@@ -88,16 +101,16 @@ fn without_ids(ids: &[String], excluded: &[&str]) -> Vec<String> {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_created_under_home_reopens_with_its_saved_approval_mode() {
-    use rua_server::{router, AppState, ServerProfile};
+    use rua_server::{AppState, ServerProfile};
 
     let root = tempfile::tempdir_in(rua_config::dirs::home_dir()).unwrap();
     let data = root.path().join("rua");
     let id = "home-reader";
-    let workspace = data.join("workspaces").join(id);
+    let workspace = data.join("agents").join(id);
     let mode_path = format!("/api/agents/{id}/config/security/approval-mode");
     {
         let state = AppState::from_tempdir(data.clone(), ServerProfile::Test);
-        let app = router::build_app(state, None);
+        let app = agents_router_with_context(state);
         let created = create_agent(&app, id, "Home reader").await;
         let registered = created["workspace_dir"].as_str().unwrap();
         assert_eq!(rua_config::dirs::shellexpand_path(registered), workspace);
@@ -112,7 +125,7 @@ async fn agent_created_under_home_reopens_with_its_saved_approval_mode() {
     }
 
     let state = AppState::from_tempdir(data.clone(), ServerProfile::Test);
-    let app = router::build_app(state.clone(), None);
+    let app = agents_router_with_context(state.clone());
     let resp = request(&app, Method::GET, &format!("/api/agents/{id}"), None).await;
     let status = resp.status();
     let detail = read_json(resp).await;
@@ -186,7 +199,7 @@ async fn list_agents_reports_registered_profile_errors_without_fabrication() {
     let app = build_app();
     let id = "broken-profile";
     create_agent(&app.app, id, "Broken profile").await;
-    let path = app.data_dir.join("workspaces").join(id).join("agent.json");
+    let path = app.data_dir.join("agents").join(id).join("agent.json");
     std::fs::remove_file(&path).unwrap();
     let response = request(&app.app, Method::GET, "/api/agents", None).await;
     assert!(response.status().is_server_error());
@@ -629,7 +642,7 @@ async fn create_agent_initializes_rust_runtime_workspace_layout() {
 
     create_agent(&app.app, agent_id, "Workspace init agent").await;
 
-    let workspace = app.data_dir.join("workspaces").join(agent_id);
+    let workspace = app.data_dir.join("agents").join(agent_id);
     assert!(workspace.join("agent.json").is_file());
     assert!(!workspace.join("sessions").exists());
     assert!(workspace.join("skills").is_dir());
@@ -727,7 +740,7 @@ async fn create_agent_applies_selected_template_prompt_files_to_workspace() {
     assert_eq!(created["template_id"], "custom-research");
     assert_eq!(created["system_prompt_files"], json!(["CUSTOM_PROMPT.md"]));
 
-    let workspace = app.data_dir.join("workspaces").join(agent_id);
+    let workspace = app.data_dir.join("agents").join(agent_id);
     assert_eq!(
         std::fs::read_to_string(workspace.join("prompts").join("CUSTOM_PROMPT.md"))
             .expect("workspace prompt"),
@@ -758,7 +771,7 @@ async fn created_agent_persists_policy_and_missing_policy_is_rejected_without_re
     let app = build_app();
     let id = "explicit-tool-inventory";
     create_agent(&app.app, id, "Explicit tools").await;
-    let path = app.data_dir.join("workspaces").join(id).join("agent.json");
+    let path = app.data_dir.join("agents").join(id).join("agent.json");
     let mut profile: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let builtin = profile["tools"]["builtin_tools"].as_object().unwrap();
     assert!(builtin.is_empty());
@@ -808,7 +821,7 @@ async fn template_errors_do_not_create_agents_or_restore_deleted_prompts() {
             "{}",
             read_json(response).await
         );
-        assert!(!app.data_dir.join("workspaces").join(id).exists());
+        assert!(!app.data_dir.join("agents").join(id).exists());
     }
     let default = store.get("default").unwrap().unwrap();
     let deleted = app
@@ -825,10 +838,7 @@ async fn template_errors_do_not_create_agents_or_restore_deleted_prompts() {
     .await;
     assert!(response.status().is_client_error());
     assert!(!deleted.exists());
-    assert!(!app
-        .data_dir
-        .join("workspaces/deleted-prompt-agent")
-        .exists());
+    assert!(!app.data_dir.join("agents/deleted-prompt-agent").exists());
     let blank = request(
         &app.app,
         Method::POST,
@@ -847,10 +857,7 @@ async fn template_errors_do_not_create_agents_or_restore_deleted_prompts() {
     )
     .await;
     assert!(response.status().is_server_error());
-    assert!(!app
-        .data_dir
-        .join("workspaces/corrupt-template-agent")
-        .exists());
+    assert!(!app.data_dir.join("agents/corrupt-template-agent").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

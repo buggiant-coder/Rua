@@ -20,6 +20,7 @@ pub struct WorkspaceContext {
     pub task_tool_router: Option<Arc<dyn rua_tool::extended::task_tools::TaskToolRouter>>,
     pub collaboration_runtime: Arc<dyn std::any::Any + Send + Sync>,
     pub chat_media_loader: Option<Arc<dyn rua_core::ChatMediaLoader>>,
+    pub chat_tool_archive_loader: Option<Arc<dyn rua_core::ChatToolArchiveLoader>>,
     pub device_read_access: Option<Arc<dyn rua_core::tool::DeviceReadAccess>>,
     pub agents_instruction_loader:
         Option<Arc<dyn rua_core::agents_instruction_discovery::AgentsInstructionLoader>>,

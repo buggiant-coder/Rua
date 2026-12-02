@@ -121,9 +121,7 @@ pub enum SyncPublicationFact {
         device_id_hex: String,
         name_record: rua_sync::device_list::DeviceNameRecord,
     },
-    ProjectSidebarRecordsCommitted {
-        records: Vec<rua_project::ProjectSidebarRecord>,
-    },
+
     ProjectDescriptorCommitted {
         descriptor: rua_project::ProjectDescriptor,
     },

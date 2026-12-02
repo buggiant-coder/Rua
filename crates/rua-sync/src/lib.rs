@@ -41,6 +41,7 @@ pub mod sync_registry;
 mod sync_state;
 pub mod transport;
 pub mod trigger;
+pub mod usage_adapter;
 pub mod wormhole;
 
 #[derive(Debug, thiserror::Error)]
@@ -86,7 +87,5 @@ impl SyncError {
 }
 
 pub type SyncResult<T> = Result<T, SyncError>;
-
-pub mod project_sidebar_adapter;
 
 mod prompt_file_apply;

@@ -289,11 +289,11 @@ pub fn remove_local_attachments(
         shared_media_preserved: removable_media(snapshot, deleting_chat_ids).1,
         ..AttachmentCleanup::default()
     };
-    let tool_log_dir = scope_root.join("tool_call_logs");
     for chat_id in deleting_chat_ids {
         let Some(references) = snapshot.references.get(chat_id) else {
             continue;
         };
+        let tool_log_dir = scope_root.join(chat_id).join("tool_call_logs");
         for tool_use_id in &references.tool_use_ids {
             let key = rua_tool::result_store::recall_key(tool_use_id);
             for extension in ["json", "output"] {
@@ -327,24 +327,17 @@ pub fn planned_freed_bytes(
         .filter(|entry| deleting_chat_ids.contains(entry.address.chat_id().as_str()))
         .map(|entry| entry.session_bytes.saturating_add(entry.task_bytes))
         .fold(0_u64, u64::saturating_add);
-    let tool_ids = deleting_chat_ids
-        .iter()
-        .filter_map(|chat_id| snapshot.references.get(chat_id))
-        .flat_map(|references| references.tool_use_ids.iter())
-        .collect::<BTreeSet<_>>();
-    for tool_use_id in tool_ids {
-        let key = rua_tool::result_store::recall_key(tool_use_id);
-        total = total
-            .saturating_add(file_size(
-                &scope_root
-                    .join("tool_call_logs")
-                    .join(format!("{key}.json")),
-            )?)
-            .saturating_add(file_size(
-                &scope_root
-                    .join("tool_call_logs")
-                    .join(format!("{key}.output")),
-            )?);
+    for chat_id in deleting_chat_ids {
+        let Some(references) = snapshot.references.get(chat_id) else {
+            continue;
+        };
+        let tool_log_dir = scope_root.join(chat_id).join("tool_call_logs");
+        for tool_use_id in &references.tool_use_ids {
+            let key = rua_tool::result_store::recall_key(tool_use_id);
+            total = total
+                .saturating_add(file_size(&tool_log_dir.join(format!("{key}.json")))?)
+                .saturating_add(file_size(&tool_log_dir.join(format!("{key}.output")))?);
+        }
     }
     for media_id in removable_media_ids {
         total = total.saturating_add(media_size(scope_root, media_id)?);
@@ -378,9 +371,16 @@ fn measure_chat(
     let chat_dir = store.chat_dir(&record.id);
     let task_dir = chat_dir.join("tasks");
     let task_bytes = regular_files_size(&task_dir)?;
-    let session_bytes = regular_files_size_excluding(&chat_dir, Some(&task_dir))?;
-
-    let tool_log_dir = scope_root.join("tool_call_logs");
+    let tool_log_dir = chat_dir.join("tool_call_logs");
+    let workdir = chat_dir.join("workdir");
+    let session_bytes = regular_files_size_excluding_any(
+        &chat_dir,
+        &[
+            task_dir.as_path(),
+            tool_log_dir.as_path(),
+            workdir.as_path(),
+        ],
+    )?;
     let mut tool_log_bytes = 0_u64;
     for tool_use_id in &references.tool_use_ids {
         let key = rua_tool::result_store::recall_key(tool_use_id);
@@ -443,10 +443,11 @@ pub(crate) async fn collect_chat_references(
 
 pub(crate) fn remove_tool_archives(
     scope_root: &Path,
+    chat_id: &str,
     references: &ChatReferences,
 ) -> Result<u64, String> {
     let mut freed = 0_u64;
-    let tool_log_dir = scope_root.join("tool_call_logs");
+    let tool_log_dir = scope_root.join(chat_id).join("tool_call_logs");
     for tool_use_id in &references.tool_use_ids {
         let key = rua_tool::result_store::recall_key(tool_use_id);
         for extension in ["json", "output"] {
@@ -484,13 +485,23 @@ fn regular_files_size(path: &Path) -> Result<u64, String> {
 }
 
 fn regular_files_size_excluding(path: &Path, excluded: Option<&Path>) -> Result<u64, String> {
+    match excluded {
+        Some(excluded) => regular_files_size_excluding_any(path, &[excluded]),
+        None => regular_files_size_excluding_any(path, &[]),
+    }
+}
+
+fn regular_files_size_excluding_any(path: &Path, excluded: &[&Path]) -> Result<u64, String> {
     if !path.exists() {
         return Ok(0);
     }
     let mut total = 0_u64;
     for entry in walkdir::WalkDir::new(path).follow_links(false) {
         let entry = entry.map_err(|error| format!("scan {}: {error}", path.display()))?;
-        if excluded.is_some_and(|excluded| entry.path().starts_with(excluded)) {
+        if excluded
+            .iter()
+            .any(|excluded| entry.path().starts_with(excluded))
+        {
             continue;
         }
         if entry.file_type().is_file() {

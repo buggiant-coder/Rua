@@ -301,7 +301,7 @@ export function AgentModal({
             render={({ field }) => (
               <InputWithExample
                 {...field}
-                placeholder="~/.rua/workspaces/my-agent"
+                placeholder="~/.rua/agents/my-agent"
                 readOnly={!!editingAgent}
               />
             )}

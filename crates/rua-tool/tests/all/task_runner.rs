@@ -2078,7 +2078,7 @@ async fn tool_attachments_are_externalized_when_raw_result_is_bounded() {
         .expect("artifact file name");
     // Derive the attempt directory from the runtime's own layout instead of
     // hardcoding a storage path: the Task workspace moved from
-    // `workspaces/<agent>/sessions/<chat>` to the Chat-scoped root.
+    // `chats/<chat>` under the shared Chat root.
     let artifact_path = TaskRuntimeConfig::new(dir.path())
         .attempt_dir(&owner, task_id, 1)
         .join("artifacts")

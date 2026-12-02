@@ -373,7 +373,7 @@ async fn first_project_turn_commits_complete_project_owned_storage() {
         parse_conversation_authority_placement(&indexed.meta).unwrap(),
         placement
     );
-    assert!(!temp.path().join("workspaces/default").exists());
+    assert!(!temp.path().join("agents/default").exists());
 }
 
 #[tokio::test]
@@ -707,7 +707,7 @@ async fn chat_index_commit_failure_rolls_back_the_complete_staged_session() {
     .unwrap_err();
 
     assert!(error.contains("sqlite") || error.contains("database"));
-    assert!(!scope.evergreen_chat_root().exists());
+    assert!(!scope.chat_dir().exists());
 }
 
 #[tokio::test]
@@ -749,7 +749,7 @@ async fn failed_project_staging_cleans_draft_and_first_turn_without_publishing()
             result.is_err(),
             "invalid snapshot must fail before publication"
         );
-        assert!(!scope.evergreen_chat_root().exists());
+        assert!(!scope.chat_dir().exists());
         assert!(
             rua_server::services::chat_index::get(scope.root(), address.chat_id().as_str())
                 .await

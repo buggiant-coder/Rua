@@ -53,9 +53,9 @@ impl NetworkSecret {
         use hkdf::Hkdf;
         use sha2::Sha256;
 
-        // Persisted ciphertext and entry keys depend on this protocol salt.
-        // Keep it stable across product renames.
-        let hk = Hkdf::<Sha256>::new(Some(b"copal-sync-v3"), &self.to_bytes());
+        // Current protocol salt. Previous product salts are retired with the
+        // clean storage cutover; only newly created networks use this value.
+        let hk = Hkdf::<Sha256>::new(Some(b"rua-sync-v1"), &self.to_bytes());
         let mut okm = [0u8; 32];
         hk.expand(b"chacha20poly1305", &mut okm)
             .expect("32-byte output is always valid for HKDF-SHA256");

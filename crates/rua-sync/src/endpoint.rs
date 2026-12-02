@@ -235,7 +235,7 @@ impl SyncNode {
                 (blobs_store, Some(protect_handler), Some(task))
             }
             None => {
-                let blobs_dir = sync_dir.join("iroh-blobs");
+                let blobs_dir = crate::sync_blob_store::resolve_sync_blob_store_dir(sync_dir);
                 std::fs::create_dir_all(&blobs_dir)
                     .map_err(|e| SyncError::Store(format!("create blobs dir: {e}")))?;
                 let (protect_handler, protect_cb) = ProtectCallbackHandler::new();
@@ -326,22 +326,7 @@ impl SyncNode {
             ),
         );
 
-        recover_proven_own_removals(sync_dir, namespace_secret, device, &doc, &blobs_store_saved)
-            .await?;
-
         start_paired_document_sync(&doc, &network_runtime).await?;
-
-        let removed_auto_tags = blobs_store_saved
-            .tags()
-            .delete_prefix(b"auto-")
-            .await
-            .map_err(|e| SyncError::Store(format!("remove legacy Sync Blob auto tags: {e}")))?;
-        if removed_auto_tags > 0 {
-            info!(
-                removed_auto_tags,
-                "removed legacy Sync Blob auto tags; unreferenced blobs will be reclaimed by GC"
-            );
-        }
 
         let node_id = network_runtime.endpoint().id();
         info!(node_id = %node_id.fmt_short(), "Device Network Runtime bound with Sync consumer");
@@ -541,9 +526,6 @@ impl SyncNode {
             .await
             .map_err(|e| SyncError::Store(format!("import namespace: {e}")))?;
 
-        recover_proven_own_removals(sync_dir, namespace_secret, device, &doc, &blobs_store_saved)
-            .await?;
-
         start_paired_document_sync(&doc, &network_runtime).await?;
 
         let node_id = network_runtime.endpoint().id();
@@ -561,64 +543,6 @@ impl SyncNode {
             payload_gc_context: Arc::new(PayloadGcContext::default()),
         })
     }
-}
-
-async fn recover_proven_own_removals(
-    sync_dir: &Path,
-    namespace_secret: &iroh_docs::NamespaceSecret,
-    device: &DeviceIdentity,
-    doc: &Doc,
-    blobs_store: &BlobsApiStore,
-) -> Result<(), SyncError> {
-    let candidates = crate::sync_state::quarantined_tombstone_records(sync_dir)?;
-    if candidates.is_empty() {
-        return Ok(());
-    }
-    let network = crate::identity::NetworkSecret::from_namespace_secret(
-        iroh_docs::NamespaceSecret::from_bytes(&namespace_secret.to_bytes()),
-    );
-    let log = crate::opaque_replica_log::OpaqueReplicaLog::new(
-        doc.clone(),
-        device.to_iroh_author(),
-        network.derive_sync_key(),
-        blobs_store.clone(),
-    );
-    let local_device_id = hex::encode(device.device_id_short());
-    let author = device.to_iroh_author().id();
-    let namespace_id = namespace_secret.id();
-    let mut recovered = 0usize;
-    let mut unavailable = 0usize;
-    for (domain, record_id) in candidates {
-        let key = log.record_entry_key(&domain, &record_id);
-        // This reads local content only. Startup does not wait for a provider;
-        // missing or unproven history stays quarantined for later recovery.
-        match log.read_change(author, &key).await {
-            Ok(Some(change)) if change.device_id == local_device_id => {
-                if crate::sync_state::restore_verified_removal(
-                    sync_dir,
-                    namespace_id.as_bytes(),
-                    &change,
-                )? {
-                    recovered += 1;
-                }
-            }
-            Ok(_) => {}
-            Err(error) => {
-                unavailable += 1;
-                tracing::debug!(%error, %domain, %record_id, "own removal proof unavailable");
-            }
-        }
-    }
-    if recovered > 0 {
-        info!(recovered, "restored current-network own removal ordering");
-    }
-    if unavailable > 0 {
-        warn!(
-            unavailable,
-            "legacy tombstones remain quarantined without local proof"
-        );
-    }
-    Ok(())
 }
 
 async fn spawn_docs_persistent(

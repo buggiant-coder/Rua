@@ -310,25 +310,18 @@ where
             .load_chat_header(address.chat_id().as_str())
             .await
             .map_err(|e| e.to_string())?;
-        let directory = staged
-            .as_ref()
-            .and_then(|header| header.extra.get(rua_session::EXECUTION_DIRECTORY_KEY))
-            .cloned()
-            .map(serde_json::from_value::<rua_session::ChatExecutionDirectory>)
-            .transpose()
-            .map_err(|e| e.to_string())?;
-        let created = match directory {
-            Some(directory) => super::chat_context::create_managed_directory(&directory).await?,
-            None => None,
-        };
-        let result = commit_staged_chat(scope_root, address, &staging_root, entry).await;
-        if result.is_err() {
-            if let Some(path) = created {
-                // Never remove a pre-existing directory or any files in it.
-                let _ = tokio::fs::remove_dir(path).await;
-            }
+        if staged.is_none() {
+            return Err("staged Chat header is missing".to_string());
         }
-        result
+        // The empty managed work directory is part of the same atomic publish as
+        // the header and first input. Creating it at the final path first would
+        // leave the rename target non-empty.
+        let staged_chat_dir =
+            WorkspaceSessionStore::new(&staging_root).chat_dir(address.chat_id().as_str());
+        tokio::fs::create_dir_all(staged_chat_dir.join("workdir"))
+            .await
+            .map_err(|error| format!("create staged Chat work directory: {error}"))?;
+        commit_staged_chat(scope_root, address, &staging_root, entry).await
     }
     .await;
     remove_dir_if_exists(&staging_root).await;
@@ -525,8 +518,8 @@ async fn commit_staged_chat(
     let final_chat_dir = final_store.chat_dir(address.chat_id().as_str());
     let staging_chat_dir =
         WorkspaceSessionStore::new(staging_root).chat_dir(address.chat_id().as_str());
-    let final_sessions_dir = final_store.sessions_dir().to_path_buf();
-    tokio::fs::create_dir_all(&final_sessions_dir)
+    let final_chat_root = final_store.chat_root().to_path_buf();
+    tokio::fs::create_dir_all(&final_chat_root)
         .await
         .map_err(|error| format!("create Chat storage directory: {error}"))?;
     rename_directory_atomically(staging_chat_dir, final_chat_dir.clone()).await?;

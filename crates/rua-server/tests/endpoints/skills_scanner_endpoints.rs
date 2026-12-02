@@ -329,7 +329,7 @@ async fn manual_scan_uses_saved_settings_and_reloads_them_without_restart() {
     let fixtures = [
         (
             "workspace-probe",
-            tmp.path().join("workspaces/default/skills/workspace-probe"),
+            tmp.path().join("agents/default/skills/workspace-probe"),
         ),
         ("pool-probe", tmp.path().join("skill_pool/pool-probe")),
     ];

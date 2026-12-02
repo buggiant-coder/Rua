@@ -237,10 +237,7 @@ async fn header_chat_submit_materializes_structured_selected_model() {
     assert_eq!(header.extra["model"]["model"], json!("selected-model"));
     assert_eq!(header.extra["model"]["thinking_strength"], json!("high"));
 
-    let session_path = workspace_dir
-        .join("sessions")
-        .join(&chat_id)
-        .join("session.json");
+    let session_path = workspace_dir.join(&chat_id).join("session.json");
     let persisted: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&session_path).expect("read Evergreen session file"))
             .expect("parse Evergreen session file");

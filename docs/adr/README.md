@@ -1,10 +1,10 @@
 # Architecture decision records
 
-This directory is the public index of the 60 architecture records. The
+This directory is the public index of the 61 architecture records. The
 records are grouped by domain for discovery; their numbers are stable
 identifiers, not a required reading order.
 
-The set contains 51 accepted decisions, eight proposed
+The set contains 52 accepted decisions, eight proposed
 decisions (ADR 0007, 0021, 0029, 0036, 0041, 0046, 0051, and 0059),
 and one withdrawn record (ADR 0055).
 
@@ -64,6 +64,7 @@ stable identifiers, and existing identifiers are not reassigned.
 | [0030 - Chat Media ownership and authority-routed transfer](0030-chat-media-ownership-and-authority-routed-transfer.md) | Accepted | Defines Chat-owned media and authority-routed transfer using location-independent references. ADR 0060 governs independent identity and staged drafts. |
 | [0059 - Unified Chat, Project organization, and cross-device resources](0059-unified-chat-and-device-resources.md) | Proposed | Records confirmed product decisions for independent Chat identity, fixed optional Project membership, selectable Agent/execution position, cross-device resources, and creation-only collaboration position inheritance; ADR 0060 accepts the lifecycle and placement subset. |
 | [0060 - Unified Chat lifecycle and Device chip](0060-unified-chat-lifecycle-and-device-chip.md) | Accepted | Defines one Chat controller and materialization contract, optional Project presentation, and cooperative Device switching for new and existing Chats. |
+| [0061 - Rua storage layout and clean start](0061-rua-storage-layout-and-clean-start.md) | Accepted | Defines per-Device data ownership, unified Chat storage, local Project sidebar preferences, synchronized pin protection, usage attribution and a fresh-network cutover. Implementation pending. |
 
 ## Tasks, ACP, terminal, and CLI
 

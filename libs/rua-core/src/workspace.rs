@@ -48,21 +48,23 @@ impl RuaRoot {
         WorkspaceRoot::new(self.rua_root.join("chats"))
     }
 
-    /// Host storage reserved for this Chat on this Device, independently of its selected cwd.
-    pub fn managed_chat_directory(&self, chat_id: &str, device_id: &str) -> Result<PathBuf> {
+    /// Host storage reserved for this Chat on this Device, independently of its
+    /// selected cwd. Each Device has its own Rua root, so the directory carries
+    /// no Device component.
+    pub fn managed_chat_directory(&self, chat_id: &str) -> Result<PathBuf> {
         validate_owner_id("Chat", chat_id)?;
-        validate_owner_id("Device", device_id)?;
-        Ok(self
-            .rua_root
-            .join("chat-workdirs")
-            .join(device_id)
-            .join(chat_id))
+        if is_reserved_chat_storage_name(chat_id) {
+            return Err(path_error(format!(
+                "Chat ID collides with reserved storage: {chat_id}"
+            )));
+        }
+        Ok(self.rua_root.join("chats").join(chat_id).join("workdir"))
     }
 
     pub fn agent_workspace(&self, agent_id: &str) -> Result<WorkspaceRoot> {
         validate_owner_id("Agent", agent_id)?;
         Ok(WorkspaceRoot::new(
-            self.rua_root.join("workspaces").join(agent_id),
+            self.rua_root.join("agents").join(agent_id),
         ))
     }
 
@@ -117,10 +119,6 @@ impl WorkspaceRoot {
         self.path.join("media")
     }
 
-    pub fn sessions_dir(&self) -> PathBuf {
-        self.path.join("sessions")
-    }
-
     pub fn chat_index_path(&self) -> PathBuf {
         self.path.join("chat-index.sqlite")
     }
@@ -145,6 +143,22 @@ fn validate_owner_id(kind: &str, id: &str) -> Result<()> {
         )));
     }
     Ok(())
+}
+
+/// Directory names under the Chat root that are not Chat storage.
+pub fn is_reserved_chat_storage_name(name: &str) -> bool {
+    matches!(
+        name,
+        "media"
+            | "tool_call_logs"
+            | "prompt-state"
+            | "chat-index.sqlite"
+            | "chat-index.sqlite-wal"
+            | "chat-index.sqlite-shm"
+            | ".materializing"
+            | ".staging"
+            | "sessions"
+    )
 }
 
 fn path_error(message: impl Into<String>) -> RuaError {

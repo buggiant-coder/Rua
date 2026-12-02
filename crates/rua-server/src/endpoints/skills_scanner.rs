@@ -67,7 +67,7 @@ pub async fn scanner_manual_scan_handler(State(state): State<AppState>) -> Respo
 
     let mut skill_dirs: Vec<(String, std::path::PathBuf, String)> = Vec::new();
 
-    let workspaces_root = data_dir.join("workspaces");
+    let workspaces_root = data_dir.join("agents");
     if let Ok(entries) = std::fs::read_dir(&workspaces_root) {
         for entry in entries.filter_map(|e| e.ok()) {
             if !entry.file_type().map(|t| t.is_dir()).unwrap_or(false) {

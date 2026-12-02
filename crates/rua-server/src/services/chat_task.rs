@@ -336,10 +336,7 @@ impl ChatTaskService {
         let scope = ChatStore::resolve(&self.root, reference.owner.chat_address.clone());
         let changed = reference
             .register(
-                &scope
-                    .root()
-                    .join("sessions")
-                    .join(reference.owner.chat_id()),
+                &scope.root().join(reference.owner.chat_id()),
                 reference.owner.chat_id(),
             )
             .map_err(|e| e.to_string())?;
@@ -354,7 +351,7 @@ impl ChatTaskService {
     pub async fn mark_not_accepted(&self, owner: &TaskOwner, task_id: &str) -> Result<(), String> {
         let scope = ChatStore::resolve(&self.root, owner.chat_address.clone());
         let reference = ChatTaskRef::mark_not_accepted(
-            &scope.root().join("sessions").join(owner.chat_id()),
+            &scope.root().join(owner.chat_id()),
             owner.chat_id(),
             task_id,
         )
@@ -365,10 +362,7 @@ impl ChatTaskService {
     async fn capture_and_publish(&self, record: &TaskRecord) -> Result<ChatTaskRef, String> {
         let scope = ChatStore::resolve(&self.root, record.spec.owner.chat_address.clone());
         let previous = ChatTaskRef::load(
-            &scope
-                .root()
-                .join("sessions")
-                .join(record.spec.owner.chat_id()),
+            &scope.root().join(record.spec.owner.chat_id()),
             record.spec.owner.chat_id(),
             &record.task_id,
         )
@@ -400,11 +394,8 @@ impl ChatTaskService {
 
     fn references(&self, owner: &TaskOwner) -> Result<Vec<ChatTaskRef>, String> {
         let scope = ChatStore::resolve(&self.root, owner.chat_address.clone());
-        ChatTaskRef::list(
-            &scope.root().join("sessions").join(owner.chat_id()),
-            owner.chat_id(),
-        )
-        .map_err(|e| e.to_string())
+        ChatTaskRef::list(&scope.root().join(owner.chat_id()), owner.chat_id())
+            .map_err(|e| e.to_string())
     }
 
     pub async fn execution_device(
@@ -631,10 +622,7 @@ pub fn capture_task_reference(
         return Err("Task evidence can only be captured on its execution Device".into());
     }
     let scope = ChatStore::resolve(root, record.spec.owner.chat_address.clone());
-    let chat_dir = scope
-        .root()
-        .join("sessions")
-        .join(record.spec.owner.chat_id());
+    let chat_dir = scope.root().join(record.spec.owner.chat_id());
     if ChatTaskRef::load(&chat_dir, record.spec.owner.chat_id(), &record.task_id)
         .map_err(|e| e.to_string())?
         .is_none()

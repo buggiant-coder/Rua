@@ -739,8 +739,7 @@ async fn workspace_store_builds_projection_from_active_checkpoint_and_bounded_ta
         .unwrap();
 
     std::fs::write(
-        dir.path()
-            .join("sessions/chat-1/messages/000000000000.jsonl"),
+        dir.path().join("chat-1/messages/000000000000.jsonl"),
         "{older chunk should not be parsed",
     )
     .unwrap();
@@ -768,7 +767,7 @@ async fn workspace_store_builds_projection_from_active_checkpoint_and_bounded_ta
     assert_eq!(projection.tail_start_sequence, Some(9));
     assert_eq!(projection.tail_end_sequence, Some(12));
     assert!(
-        !dir.path().join("sessions/chat-1/projection_cache").exists(),
+        !dir.path().join("chat-1/projection_cache").exists(),
         "context projection must not materialize a derived projection cache"
     );
     assert_eq!(
@@ -1306,7 +1305,7 @@ async fn workspace_store_projection_uses_rollback_active_boundary_without_deleti
     assert_eq!(ids, vec!["user-1", "assistant-1", "user-2", "assistant-2"]);
     assert_eq!(projection.tail_end_sequence, Some(4));
     assert!(
-        !dir.path().join("sessions/chat-1/projection_cache").exists(),
+        !dir.path().join("chat-1/projection_cache").exists(),
         "projections should not duplicate raw Message Log into cache files"
     );
 }
@@ -1475,8 +1474,7 @@ async fn workspace_store_builds_emergency_bounded_projection_without_scanning_fu
     append_turns(&store, "chat-1", 6).await;
 
     std::fs::write(
-        dir.path()
-            .join("sessions/chat-1/messages/000000000000.jsonl"),
+        dir.path().join("chat-1/messages/000000000000.jsonl"),
         "{older chunk should not be parsed",
     )
     .unwrap();

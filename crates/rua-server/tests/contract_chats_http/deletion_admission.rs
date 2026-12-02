@@ -380,11 +380,11 @@ async fn deletion_refusal_does_not_erase_retained_chat_media_or_directory() {
     let chat_id = chat["id"].as_str().unwrap().to_string();
     let address = ChatAddress::new(&chat_id);
     let scope = rua_core::ChatStore::resolve(&app.state.rua_root, address.clone());
-    let media = scope.evergreen_chat_root().join("media");
+    let media = scope.chat_dir().join("media");
     std::fs::create_dir_all(&media).unwrap();
     std::fs::write(media.join("retained.png"), b"retained-bytes").unwrap();
     let managed = rua_core::RuaRoot::new(&app.state.rua_root)
-        .managed_chat_directory(&chat_id, "device-local")
+        .managed_chat_directory(&chat_id)
         .unwrap();
     std::fs::create_dir_all(&managed).unwrap();
     std::fs::write(managed.join("work.txt"), b"chat work").unwrap();

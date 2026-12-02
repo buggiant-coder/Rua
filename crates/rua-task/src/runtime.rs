@@ -133,9 +133,7 @@ impl TaskRuntimeConfig {
 
     pub fn task_dir(&self, owner: &TaskOwner, task_id: &str) -> PathBuf {
         ChatStore::resolve(&self.data_dir, owner.chat_address.clone())
-            .root()
-            .join("sessions")
-            .join(owner.chat_id())
+            .chat_dir()
             .join("tasks")
             .join(task_id)
     }
@@ -1980,9 +1978,7 @@ impl TaskRuntime {
             .expect("Task Runner Session registry lock poisoned")
             .retain(|_, session| session.owner != *owner);
         let task_root = ChatStore::resolve(&self.config.data_dir, owner.chat_address.clone())
-            .root()
-            .join("sessions")
-            .join(owner.chat_id())
+            .chat_dir()
             .join("tasks");
         match tokio::fs::remove_dir_all(task_root).await {
             Ok(()) => {}

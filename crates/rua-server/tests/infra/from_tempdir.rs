@@ -17,7 +17,7 @@ fn appstate_load_returns_configuration_errors_before_initializing_services() {
             ServerProfile::Test,
         );
         assert!(result.is_err());
-        assert!(!temp.path().join("workspaces").exists());
+        assert!(!temp.path().join("agents").exists());
     }
 }
 
@@ -129,8 +129,8 @@ async fn load_still_runs_against_handwritten_fixture() {
     )
     .expect("write config.json");
 
-    let workspace = data_dir.join("workspaces").join("default");
-    std::fs::create_dir_all(&workspace).expect("mkdir workspaces/default");
+    let workspace = data_dir.join("agents").join("default");
+    std::fs::create_dir_all(&workspace).expect("mkdir agents/default");
     std::fs::write(
         workspace.join("agent.json"),
         serde_json::json!({

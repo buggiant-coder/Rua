@@ -870,6 +870,9 @@ pub fn build_gap_transfer_manifest(
     target_inventory: &[SyncTransferFileFingerprint],
 ) -> Result<TransferManifest, SyncTransferPlanError> {
     let mut manifest = build_transfer_manifest(source_paths)?;
+    manifest
+        .entries
+        .retain(|entry| !is_chat_transfer_excluded(&entry.relative_path));
     let target = target_inventory
         .iter()
         .map(|entry| {
@@ -894,6 +897,19 @@ pub fn build_gap_transfer_manifest(
     });
     manifest.total_bytes = manifest.entries.iter().map(|entry| entry.size).sum();
     Ok(manifest)
+}
+
+/// Raw tool archives and per-Device work directories never travel with Chat
+/// history. The relative path is `<chat-id>/<child>/...` for Chat transfers.
+pub fn is_chat_transfer_excluded(relative: &Path) -> bool {
+    let mut components = relative
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(value) => value.to_str(),
+            _ => None,
+        });
+    let _chat = components.next();
+    matches!(components.next(), Some("tool_call_logs" | "workdir"))
 }
 
 // Chat rules have their own versioned Sync record. Copying a Session directory

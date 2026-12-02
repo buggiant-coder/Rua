@@ -32,9 +32,15 @@ impl ChatStore {
         self.workspace.chat_index_path()
     }
 
-    pub fn evergreen_chat_root(&self) -> PathBuf {
+    /// The canonical Chat directory under the single shared Chat root.
+    pub fn chat_dir(&self) -> PathBuf {
         self.workspace
-            .sessions_dir()
+            .as_path()
             .join(self.address.chat_id().as_str())
+    }
+
+    /// Host work directory for this Chat on the Device that owns this Rua root.
+    pub fn workdir(&self) -> PathBuf {
+        self.chat_dir().join("workdir")
     }
 }

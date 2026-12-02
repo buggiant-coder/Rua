@@ -14,10 +14,7 @@ pub(super) fn placement(
     root: &Path,
     address: &ChatAddress,
 ) -> SyncResult<Option<(String, HlcTimestamp)>> {
-    let path = root
-        .join("sessions")
-        .join(address.chat_id().as_str())
-        .join("session.json");
+    let path = root.join(address.chat_id().as_str()).join("session.json");
     let file = match std::fs::File::open(path) {
         Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),

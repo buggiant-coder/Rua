@@ -124,7 +124,7 @@ async fn llm_routing_roundtrips_through_agent_scoped_config_route() {
     let stored: serde_json::Value = serde_json::from_slice(
         &std::fs::read(
             app.data_dir
-                .join("workspaces")
+                .join("agents")
                 .join(agent_id)
                 .join("agent.json"),
         )

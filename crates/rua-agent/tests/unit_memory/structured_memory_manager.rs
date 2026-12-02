@@ -455,7 +455,7 @@ async fn grep_memory_search_does_not_use_vector_fallback() {
 #[tokio::test]
 async fn manager_search_and_autodream_context_include_visible_foreign_memory_readonly() {
     let tmp = TempDir::new().expect("tempdir");
-    let workspaces = tmp.path().join("workspaces");
+    let workspaces = tmp.path().join("agents");
     let agent_a_dir = workspaces.join("agent-a");
     let agent_b_dir = workspaces.join("agent-b");
     std::fs::create_dir_all(&agent_a_dir).expect("agent-a dir");

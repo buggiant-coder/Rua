@@ -35,7 +35,7 @@ impl LlmDebugCaptureRegistry {
         };
         let workspace = rua_core::RuaRoot::new(data_dir).chat_workspace();
         let store = rua_session::WorkspaceSessionStore::new(workspace.as_path());
-        registry.restore_session_states(store.sessions_dir());
+        registry.restore_session_states(store.chat_root());
         registry
     }
 

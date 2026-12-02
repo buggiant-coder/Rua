@@ -21,7 +21,7 @@ const CHAT_KEEP_ID: &str = "00000000-0000-4000-8000-000000000713";
 
 fn build_app() -> (Router, AppState, TempDir) {
     let temp = tempfile::tempdir().expect("tempdir");
-    let workspace = temp.path().join("workspaces/default");
+    let workspace = temp.path().join("agents/default");
     std::fs::create_dir_all(&workspace).expect("workspace");
     std::fs::write(
         workspace.join("agent.json"),
@@ -187,21 +187,10 @@ async fn storage_chat_list_reports_breakdown_sorting_and_before_filter() {
     std::fs::create_dir_all(&task_dir).expect("task dir");
     std::fs::write(task_dir.join("result.bin"), b"1234567").expect("task bytes");
     let tool_key = rua_tool::result_store::recall_key("tool-large");
-    std::fs::create_dir_all(workspace.join("tool_call_logs")).expect("tool log dir");
-    std::fs::write(
-        workspace
-            .join("tool_call_logs")
-            .join(format!("{tool_key}.json")),
-        b"12345",
-    )
-    .expect("tool json");
-    std::fs::write(
-        workspace
-            .join("tool_call_logs")
-            .join(format!("{tool_key}.output")),
-        b"123456",
-    )
-    .expect("tool output");
+    let tool_dir = store.chat_dir("chat-large").join("tool_call_logs");
+    std::fs::create_dir_all(&tool_dir).expect("tool log dir");
+    std::fs::write(tool_dir.join(format!("{tool_key}.json")), b"12345").expect("tool json");
+    std::fs::write(tool_dir.join(format!("{tool_key}.output")), b"123456").expect("tool output");
     let dir = workspace.join("media");
     let manifest = rua_session::chat_media::ChatMediaManifest::new(
         uuid::Uuid::parse_str(media_id).unwrap(),
@@ -336,7 +325,7 @@ async fn local_chat_delete_plan_removes_session_tasks_and_tool_archives_idempote
     std::fs::create_dir_all(&task_dir).expect("task dir");
     std::fs::write(task_dir.join("result.bin"), b"task").expect("task artifact");
     let tool_key = rua_tool::result_store::recall_key("tool-local-apply");
-    let tool_dir = workspace.join("tool_call_logs");
+    let tool_dir = chat_dir.join("tool_call_logs");
     std::fs::create_dir_all(&tool_dir).expect("tool log dir");
     let tool_json = tool_dir.join(format!("{tool_key}.json"));
     let tool_output = tool_dir.join(format!("{tool_key}.output"));
@@ -479,14 +468,9 @@ async fn storage_delete_removes_owned_artifacts_and_preserves_shared_media() {
     std::fs::write(media_dir.join(shared_media), b"shared").expect("shared media");
     std::fs::write(media_dir.join(owned_media), b"owned").expect("owned media");
     let tool_key = rua_tool::result_store::recall_key("tool-delete");
-    std::fs::create_dir_all(workspace.join("tool_call_logs")).expect("tool log dir");
-    std::fs::write(
-        workspace
-            .join("tool_call_logs")
-            .join(format!("{tool_key}.json")),
-        b"tool-log",
-    )
-    .expect("tool log");
+    let tool_dir = workspace.join(CHAT_DELETE_ID).join("tool_call_logs");
+    std::fs::create_dir_all(&tool_dir).expect("tool log dir");
+    std::fs::write(tool_dir.join(format!("{tool_key}.json")), b"tool-log").expect("tool log");
 
     let response = json_request(
         &app,
@@ -508,10 +492,7 @@ async fn storage_delete_removes_owned_artifacts_and_preserves_shared_media() {
     );
     assert!(media_dir.join(shared_media).is_file());
     assert!(!media_dir.join(owned_media).exists());
-    assert!(!workspace
-        .join("tool_call_logs")
-        .join(format!("{tool_key}.json"))
-        .exists());
+    assert!(!tool_dir.join(format!("{tool_key}.json")).exists());
     assert!(chat_index::get(&workspace, CHAT_DELETE_ID)
         .await
         .expect("index")
@@ -538,11 +519,9 @@ async fn deleting_chat_without_media_does_not_read_unrelated_history() {
     }
     let workspace = state.rua_root.join("chats");
     // An unrelated history must not be a dependency of a media-free deletion.
-    std::fs::write(
-        workspace.join("sessions/unrelated/session.json"),
-        b"invalid",
-    )
-    .unwrap();
+    let unrelated = workspace.join("unrelated");
+    std::fs::create_dir_all(&unrelated).unwrap();
+    std::fs::write(unrelated.join("session.json"), b"invalid").unwrap();
     let prepared = rua_server::services::chat_storage::prepare_chat_deletion(
         &state,
         &workspace,

@@ -1817,7 +1817,7 @@ async fn time_now_uses_timezone_from_runtime_root_config() {
         (None, "UTC"),
     ] {
         let root = tempfile::tempdir().expect("tempdir");
-        let workspace_dir = root.path().join("workspaces").join("agent");
+        let workspace_dir = root.path().join("agents").join("agent");
         std::fs::create_dir_all(&workspace_dir).expect("workspace dir");
         rua_config::save_config(
             &rua_config::RootConfig {
@@ -1877,7 +1877,7 @@ async fn browser_chat_acceptance(with_computer: bool) {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
     let root = tempfile::tempdir().unwrap();
-    let workspace = root.path().join("workspaces/agent");
+    let workspace = root.path().join("agents/agent");
     std::fs::create_dir_all(&workspace).unwrap();
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}/", listener.local_addr().unwrap());
@@ -2129,7 +2129,7 @@ async fn unavailable_bundled_browser_does_not_prevent_new_chat_configuration() {
     use mcp_manager::manager::McpManager;
     use rua_core::runtime_authority::{RuntimeCapability, RuntimeCapabilitySource};
     let root = tempfile::tempdir().unwrap();
-    let workspace = root.path().join("workspaces/agent");
+    let workspace = root.path().join("agents/agent");
     std::fs::create_dir_all(&workspace).unwrap();
     let manager = Arc::new(
         rua_mcp::McpManagerImpl::new(rua_mcp::McpMobilePolicy::new(
@@ -2206,7 +2206,7 @@ async fn bundled_computer_normal_chat_consumes_observation_and_projects_action_i
     use serde_json::{json, Value};
     let root = tempfile::tempdir().unwrap();
     rua_config::atomic_write_json(&root.path().join("config.json"), &json!({})).unwrap();
-    let workspace = root.path().join("workspaces/agent");
+    let workspace = root.path().join("agents/agent");
     std::fs::create_dir_all(&workspace).unwrap();
     let manager = Arc::new(
         rua_mcp::McpManagerImpl::new(rua_mcp::McpMobilePolicy::new(

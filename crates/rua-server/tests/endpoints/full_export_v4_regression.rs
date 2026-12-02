@@ -44,11 +44,11 @@ fn seed_sync_identity_with_network(tmp: &TempDir, network: &rua_sync::identity::
 
 async fn seed_portable_state(tmp: &TempDir) {
     let root = tmp.path();
-    let ws = root.join("workspaces/default");
+    let ws = root.join("agents/default");
     // Chat-owned state lives in the independent Chat workspace, Agent resources in
     // the Agent workspace.
     let chats = root.join("chats");
-    std::fs::create_dir_all(chats.join("sessions/default-evergreen/messages"))
+    std::fs::create_dir_all(chats.join("default-evergreen/messages"))
         .expect("seed evergreen session dir");
     std::fs::create_dir_all(chats.join("sessions")).expect("seed flat sessions dir");
     std::fs::create_dir_all(chats.join("media")).expect("seed media dir");
@@ -201,7 +201,7 @@ async fn seed_portable_state(tmp: &TempDir) {
     )
     .expect("write flat session");
     std::fs::write(
-        chats.join("sessions/default-evergreen/session.json"),
+        chats.join("default-evergreen/session.json"),
         serde_json::to_vec_pretty(&json!({
             "id": "default-evergreen",
             "name": "Evergreen Full Export"
@@ -210,7 +210,7 @@ async fn seed_portable_state(tmp: &TempDir) {
     )
     .expect("write evergreen session");
     std::fs::write(
-        chats.join("sessions/default-evergreen/messages/000000000000.jsonl"),
+        chats.join("default-evergreen/messages/000000000000.jsonl"),
         "{\"id\":\"em1\",\"content\":\"evergreen message marker\"}\n",
     )
     .expect("write evergreen message log");
@@ -272,7 +272,7 @@ async fn seed_portable_state(tmp: &TempDir) {
 
 async fn seed_encrypted_secret_state(state: &AppState) {
     let key = *state.device_key.as_bytes();
-    let agent_path = state.rua_root.join("workspaces/default/agent.json");
+    let agent_path = state.rua_root.join("agents/default/agent.json");
     let mut agent: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&agent_path).expect("read agent"))
             .expect("agent json");

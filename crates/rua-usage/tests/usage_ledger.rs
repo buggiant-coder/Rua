@@ -1,7 +1,7 @@
 use agent_types::TokenUsage;
 use chrono::{TimeZone, Utc};
 use rua_contract::{UsageRecordMetadata, UsageRecorder};
-use rua_usage::{TokenUsageFilter, UsageLedger};
+use rua_usage::{TokenUsageFilter, UsageApplyOutcome, UsageLedger};
 
 fn usage() -> TokenUsage {
     TokenUsage {
@@ -92,43 +92,49 @@ async fn filters_and_aggregates_records() {
     assert_eq!(summary.by_date["2026-08-27"].call_count, 1);
 }
 
-#[test]
-fn successful_open_removes_legacy_ledgers() {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(temp.path().join("token_usage_ledger.json"), b"discarded").unwrap();
-    std::fs::create_dir(temp.path().join("token_usage_ledger")).unwrap();
-    std::fs::write(
-        temp.path().join("token_usage_ledger/2026-08-27.json"),
-        b"discarded",
-    )
-    .unwrap();
-    std::fs::write(
-        temp.path().join(".token_usage_ledger.json.tmp.1.1"),
-        b"discarded",
-    )
-    .unwrap();
+#[tokio::test]
+async fn exported_facts_merge_idempotently_and_reject_a_reused_key() {
+    let source = tempfile::tempdir().unwrap();
+    let target = tempfile::tempdir().unwrap();
+    let ledger = UsageLedger::open(source.path()).unwrap();
+    let at = Utc.with_ymd_and_hms(2026, 8, 27, 12, 0, 0).unwrap();
+    ledger
+        .record_usage(
+            "openai",
+            "gpt",
+            &usage(),
+            at,
+            at,
+            UsageRecordMetadata {
+                usage_id: Some("device-a:call-1".into()),
+                chat_id: Some("chat-1".into()),
+                ..Default::default()
+            },
+        )
+        .await;
 
-    UsageLedger::open(temp.path()).unwrap();
-
-    assert!(!temp.path().join("token_usage_ledger.json").exists());
-    assert!(!temp.path().join("token_usage_ledger").exists());
-    assert!(!temp
-        .path()
-        .join(".token_usage_ledger.json.tmp.1.1")
-        .exists());
-    assert!(temp.path().join("token-usage.sqlite3").exists());
-}
-
-#[test]
-fn lazy_ledger_removes_legacy_ledgers_on_first_database_access() {
-    let temp = tempfile::tempdir().unwrap();
-    std::fs::write(temp.path().join("token_usage_ledger.json"), b"discarded").unwrap();
-    std::fs::create_dir(temp.path().join("token_usage_ledger")).unwrap();
-
-    let ledger = UsageLedger::new(temp.path());
-    assert!(temp.path().join("token_usage_ledger.json").exists());
-    ledger.query(&TokenUsageFilter::default()).unwrap();
-
-    assert!(!temp.path().join("token_usage_ledger.json").exists());
-    assert!(!temp.path().join("token_usage_ledger").exists());
+    let facts = ledger.export_facts().unwrap();
+    assert_eq!(facts.len(), 1);
+    let target_ledger = UsageLedger::open(target.path()).unwrap();
+    assert_eq!(
+        target_ledger.apply_fact(&facts[0]).unwrap(),
+        UsageApplyOutcome::Inserted
+    );
+    assert_eq!(
+        target_ledger.apply_fact(&facts[0]).unwrap(),
+        UsageApplyOutcome::Duplicate
+    );
+    let mut changed = facts[0].clone();
+    changed.prompt_tokens += 1;
+    assert_eq!(
+        target_ledger.apply_fact(&changed).unwrap(),
+        UsageApplyOutcome::Conflict
+    );
+    assert_eq!(
+        target_ledger
+            .query(&TokenUsageFilter::default())
+            .unwrap()
+            .total_calls,
+        1
+    );
 }

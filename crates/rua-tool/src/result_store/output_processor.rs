@@ -14,6 +14,8 @@ pub struct ToolResultOutputProcessor {
     execution_output_max_tokens: usize,
     raw_capture_max_bytes: usize,
     token_estimate_divisor: f64,
+    archive_chat_id: Option<String>,
+    archive_device_id: Option<String>,
 }
 
 impl ToolResultOutputProcessor {
@@ -25,6 +27,8 @@ impl ToolResultOutputProcessor {
             execution_output_max_tokens: ctx.execution_output_max_tokens.max(1),
             raw_capture_max_bytes: ctx.raw_capture_max_bytes.max(1),
             token_estimate_divisor: ctx.token_estimate_divisor,
+            archive_chat_id: (!ctx.session_id.is_empty()).then(|| ctx.session_id.clone()),
+            archive_device_id: ctx.local_device_id.clone(),
         }
     }
 
@@ -52,6 +56,8 @@ impl ToolResultOutputProcessor {
             execution_output_max_tokens: execution_output_max_tokens.max(1),
             raw_capture_max_bytes: raw_capture_max_bytes.max(1),
             token_estimate_divisor,
+            archive_chat_id: None,
+            archive_device_id: None,
         }
     }
 
@@ -112,6 +118,16 @@ impl ToolResultOutputProcessor {
         let visible_tokens =
             estimate_text_tokens(&result.text_content(), self.token_estimate_divisor) as u64;
         let archive_key = raw_output_available_for_recall.then(|| recall_key(tool_use_id));
+        if let Some(key) = archive_key.as_ref() {
+            result.metadata.insert(
+                "tool_archive".to_string(),
+                serde_json::json!({
+                    "recall_key": key,
+                    "chat_id": self.archive_chat_id,
+                    "device_id": self.archive_device_id,
+                }),
+            );
+        }
         result.metadata.insert(
             "tool_output".to_string(),
             serde_json::json!({

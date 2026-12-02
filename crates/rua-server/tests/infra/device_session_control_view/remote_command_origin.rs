@@ -622,7 +622,7 @@ async fn origin_recovers_lost_adopt_receipt_into_the_same_target_task() {
     let scope =
         rua_core::ChatStore::resolve(&f.fixture.target_state.rua_root, owner.chat_address.clone());
     let reference = rua_session::task_refs::ChatTaskRef::load(
-        &scope.root().join("sessions").join(&f.fixture.chat_id),
+        &scope.root().join(&f.fixture.chat_id),
         &f.fixture.chat_id,
         task_id,
     )

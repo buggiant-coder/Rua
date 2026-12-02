@@ -90,14 +90,14 @@ class NativeAgentDeviceTest {
                 if (skills) {
                     assertTrue("Inventory must report probed Node", snapshot.contains("v24.18.0"))
                     assertTrue("Inventory must report probed uv", snapshot.contains("0.13.7"))
-                    val workspace = File(context.filesDir, "home/.rua/workspaces/default")
+                    val workspace = File(context.filesDir, "home/.rua/agents/default")
                     assertTrue(File(workspace, "python-skill-output.json").isFile)
                     assertTrue(File(workspace, "node-skill-output.json").isFile)
                     assertEquals("/usr/bin/python3", android.system.Os.readlink(File(workspace, "skills/native-python-fixture/.venv/bin/python").path))
                     assertTrue(File(workspace, "skills/native-python-fixture/.venv/lib/python3.13/site-packages/rua_fixture_dependency/__init__.py").isFile)
                     assertTrue(File(workspace, "skills/native-node-fixture/node_modules/rua-fixture-package/index.js").isFile)
                 } else {
-                val output = File(context.filesDir, "home/.rua/workspaces/default/native-output.json")
+                val output = File(context.filesDir, "home/.rua/agents/default/native-output.json")
                 assertTrue("Guest writes are visible in canonical host workspace", output.isFile)
                 val result = JSONObject(output.readText())
                 assertEquals(0, result.getInt("uid"))

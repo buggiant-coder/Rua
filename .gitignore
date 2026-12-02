@@ -144,3 +144,7 @@ android-signing.properties
 # Generated per-host Android SDK path (local.properties style).
 local.properties
 **/local.properties
+
+# pde bundled skills (cross-runtime)
+.claude/skills/
+.agents/skills/

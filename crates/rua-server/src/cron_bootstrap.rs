@@ -519,7 +519,7 @@ async fn run_cron_scheduler(
     facade: Arc<dyn rua_channel::core::console::ConsoleChatFacade>,
     push_store: crate::endpoints::messages::PushMessageStore,
 ) {
-    let ws_dir = data_dir.join("workspaces");
+    let ws_dir = data_dir.join("agents");
 
     let channel_sender: Arc<dyn rua_cron::CronChannelSender> = Arc::new(
         WorkspaceCronChannelSender::new(Arc::clone(&registry)).with_push_store(push_store),

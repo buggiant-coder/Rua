@@ -19,6 +19,7 @@ pub mod runtime_layout;
 pub mod seed_manifest;
 pub mod token_estimate;
 pub mod tool;
+pub mod tool_archive;
 pub mod workspace;
 
 pub use chat::{
@@ -37,4 +38,5 @@ pub use runtime::{
     ShutdownPhase, StreamPolicy,
 };
 pub use tool::{ToolCall, ToolResult, ToolSchema};
+pub use tool_archive::{ChatToolArchiveLoader, ChatToolArchiveSlice};
 pub use workspace::{RuaRoot, WorkspaceRoot};

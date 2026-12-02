@@ -14,7 +14,7 @@ use rua_server::AppState;
 
 async fn build_app() -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("agents/default")).unwrap();
     let data_dir = tmp.path().to_path_buf();
     let state = tokio::task::spawn_blocking(move || {
         AppState::from_tempdir(data_dir, rua_server::ServerProfile::Test)

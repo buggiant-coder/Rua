@@ -16,7 +16,7 @@ fn workspace_context_has_all_fields() {
     let ctx = WorkspaceContext {
         agent_cells: Arc::new(rua_agent::AgentCells::new(
             Arc::clone(&cell_store),
-            dir.path().join("workspaces"),
+            dir.path().join("agents"),
         )),
         agent_profile_store: Arc::new(rua_agent::AgentProfileStore::new(dir.path().to_path_buf())),
         provider_manager: Arc::new(rua_provider::manager::ProviderManager::new()),
@@ -33,13 +33,14 @@ fn workspace_context_has_all_fields() {
         ),
         collaboration_runtime: Arc::new(()),
         chat_media_loader: None,
+        chat_tool_archive_loader: None,
         device_read_access: None,
         agents_instruction_loader: None,
         sync_transfer_runtime: Arc::new(()),
         remote_command_runtime: None,
         task_tool_router: None,
         tool_config_store: Arc::new(rua_tool::ToolConfigStore::new(Arc::new(
-            rua_tool::AgentToolsCells::new(cell_store, dir.path().join("workspaces")),
+            rua_tool::AgentToolsCells::new(cell_store, dir.path().join("agents")),
         ))),
         tool_before_boundary: None,
         tool_observer_boundary: None,

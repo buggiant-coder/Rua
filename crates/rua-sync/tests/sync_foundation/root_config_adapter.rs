@@ -44,7 +44,7 @@ async fn export_reads_portable_root_config_files() {
                 "profiles": {
                     "default": {
                         "id": "default",
-                        "workspace_dir": "/Users/desktop/.rua/workspaces/default"
+                        "workspace_dir": "/Users/desktop/.rua/agents/default"
                     }
                 },
                 "agent_order": ["default"],
@@ -121,14 +121,14 @@ async fn export_filters_untouched_seeded_agents_from_root_agents_projection() {
         data.path(),
         "agent:default",
         "agent_seed_catalog",
-        &["workspaces/default/agent.json"],
+        &["agents/default/agent.json"],
     )
     .unwrap();
     rua_core::seed_manifest::record_seed_entry(
         data.path(),
         "agent:rua_qa",
         "agent_seed_catalog",
-        &["workspaces/rua_qa/agent.json"],
+        &["agents/rua_qa/agent.json"],
     )
     .unwrap();
     rua_config::atomic_write_json(
@@ -177,7 +177,7 @@ async fn export_keeps_seeded_agent_projection_after_agent_file_is_modified() {
         data.path(),
         "agent:default",
         "agent_seed_catalog",
-        &["workspaces/default/agent.json"],
+        &["agents/default/agent.json"],
     )
     .unwrap();
     write_agent_json(data.path(), "default", "Customized Default");
@@ -250,7 +250,7 @@ async fn inbound_agents_record_updates_only_config_agents_section() {
             "profiles": {
                 "remote": {
                     "id": "remote",
-                    "workspace_dir": "/Users/desktop/.rua/workspaces/remote"
+                    "workspace_dir": "/Users/desktop/.rua/agents/remote"
                 }
             },
             "agent_order": ["remote"],
@@ -272,7 +272,7 @@ async fn inbound_agents_record_updates_only_config_agents_section() {
         file["agents"]["profiles"]["local"]["workspace_dir"],
         serde_json::Value::String(
             data.path()
-                .join("workspaces/local")
+                .join("agents/local")
                 .to_string_lossy()
                 .into_owned()
         )
@@ -281,7 +281,7 @@ async fn inbound_agents_record_updates_only_config_agents_section() {
         file["agents"]["profiles"]["remote"]["workspace_dir"],
         serde_json::Value::String(
             data.path()
-                .join("workspaces/remote")
+                .join("agents/remote")
                 .to_string_lossy()
                 .into_owned()
         )
@@ -302,7 +302,7 @@ async fn inbound_agents_record_preserves_local_untouched_seeded_agents() {
         data.path(),
         "agent:default",
         "agent_seed_catalog",
-        &["workspaces/default/agent.json"],
+        &["agents/default/agent.json"],
     )
     .unwrap();
     rua_config::atomic_write_json(
@@ -350,17 +350,14 @@ async fn inbound_agents_record_preserves_local_untouched_seeded_agents() {
 }
 
 fn write_agent_json(data_dir: &std::path::Path, agent_id: &str, name: &str) {
-    let path = data_dir
-        .join("workspaces")
-        .join(agent_id)
-        .join("agent.json");
+    let path = data_dir.join("agents").join(agent_id).join("agent.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     rua_config::atomic_write_json(
         &path,
         &serde_json::json!({
             "id": agent_id,
             "name": name,
-            "workspace_dir": data_dir.join("workspaces").join(agent_id).to_string_lossy()
+            "workspace_dir": data_dir.join("agents").join(agent_id).to_string_lossy()
         }),
     )
     .unwrap();

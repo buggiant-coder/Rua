@@ -4546,10 +4546,7 @@ fn checkpoint_file_contains(
     chat_id: &str,
     expected_summary: &str,
 ) -> bool {
-    let checkpoint_dir = workspace_dir
-        .join("sessions")
-        .join(chat_id)
-        .join("checkpoints");
+    let checkpoint_dir = workspace_dir.join(chat_id).join("checkpoints");
     if let Ok(entries) = std::fs::read_dir(&checkpoint_dir) {
         for entry in entries.flatten() {
             let Ok(raw) = std::fs::read_to_string(entry.path()) else {

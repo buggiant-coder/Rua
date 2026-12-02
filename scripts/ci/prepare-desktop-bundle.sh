@@ -4,6 +4,15 @@ set -euo pipefail
 
 TARGET="${1:?Usage: prepare-desktop-bundle.sh <target-triple>}"
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+GITHUB_MIRROR="${RUA_GITHUB_MIRROR:-}"
+if [[ -n "$GITHUB_MIRROR" ]]; then
+    GITHUB_MIRROR="${GITHUB_MIRROR%/}"
+    export RUA_GITHUB_MIRROR="$GITHUB_MIRROR"
+    export CARGO_NET_GIT_FETCH_WITH_CLI=true
+    export GIT_CONFIG_COUNT=1
+    export GIT_CONFIG_KEY_0="url.$GITHUB_MIRROR/https://github.com/trycua/cua.insteadOf"
+    export GIT_CONFIG_VALUE_0="https://github.com/trycua/cua"
+fi
 CONSOLE="$ROOT/console"
 TAURI_DIR="$CONSOLE/src-tauri"
 BIN_DIR="$TAURI_DIR/binaries"

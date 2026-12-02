@@ -2,7 +2,7 @@
 
 **Status:** Accepted.
 
-**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs single-Device resources, scoped identity and Project-pinned execution. Read the earlier rules below subject to that decision.
+**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs single-Device resources, scoped identity and Project-pinned execution. Read the earlier rules below subject to that decision. [ADR 0061](0061-rua-storage-layout-and-clean-start.md) governs physical storage, sidebar preferences and member pin protection.
 
 ## Context
 
@@ -199,22 +199,14 @@ Navigation mutations preserve the selected Chat, composer draft, and runtime.
 Project Sidebar Preferences own pinning, hidden state, section membership,
 section order, manual Project order, and sort mode. They are not Project
 Descriptor fields or Chat activity. Selection, expansion, and scroll position
-remain disposable browser navigation hints. Persist sidebar preferences as
-separate user-owned state and synchronize them across paired Devices. Use the
-existing Sync ordering/conflict mechanisms: independently changed entries must
-merge without replacing the entire sidebar, and concurrent moves of the same
-entry resolve deterministically. Deleting a section retains a tombstone so a
-stale move cannot resurrect it; its remaining entries appear in the default
-section. Local stale edits use revision conflicts rather than overwriting newer
-state silently.
+remain disposable browser navigation hints. The Rua instance persists its Device-local sidebar preferences. Local clients of that instance share edits and use revision conflicts for stale mutations. Removing a section returns its entries to the default section. Paired Devices arrange their own sidebars. Chat pin and pin order synchronize separately under [ADR 0061](0061-rua-storage-layout-and-clean-start.md).
 
 ### R6 - Implementation boundaries and required verification
 
 Changes span `rua-project` model/store/path validation; Project endpoints and
 resource-device commands; Chat materialization, execution admission and resource
 policy; Git and runner integrations; portable Project synchronization; and Console
-Project editing, menus, sorting and sidebar preferences. Preserve Project scope
-storage, fixed authority placement, and external-file ownership throughout.
+Project editing, menus, sorting and sidebar preferences. Preserve unified Chat storage (ADR 0061), cooperative authority placement (ADR 0060), and external-file ownership throughout.
 
 Required acceptance covers:
 
@@ -231,12 +223,12 @@ Required acceptance covers:
   independent of Project lifecycle; bulk archive reuses that metadata operation.
 - Drag, keyboard moves, automatic/manual switching, reload, section removal and
   restored hidden Projects preserve consistent ordering and active Chat state.
-- Cross-Device preference convergence, conflicting moves, and stale section
+- Independent layouts on paired Devices, shared local edits, and stale section
   references are tested.
 
 The default policies allow cross-Project directory reuse, reject removal of
 Chat-referenced directories, require idle-only resource edits, skip busy Chats
-during bulk archive, and synchronize sidebar preferences. Implementation and
+during bulk archive, and persist sidebar preferences on each Device. Implementation and
 release verification are separate from acceptance of these decisions.
 
 ## Shared Chat, storage, and lifecycle rules
@@ -278,7 +270,7 @@ source environment rather than switching to the target Agent Workspace.
 Rua-managed Project data lives below:
 
 ```text
-<rua-root>/projects/<project-id>/
+<rua-root>/projects/<project-id>/project.json
 ```
 
 The external repository or working directory remains at `resource_root` on the
@@ -288,6 +280,8 @@ metadata, and synchronization state must not be written into the external root.
 Workspace directories are created lazily and idempotently when durable Project
 data is first needed on a Device. Learning a synchronized descriptor alone does
 not require an empty local Workspace.
+
+Chats belonging to the Project live under the unified Chat root. Project deletion checks synchronized member pins before the Project tombstone. A protected member blocks the cascade before any member is removed. See ADR 0061.
 
 ### D5 - Conversation Authority is pinned to the resource Device
 
@@ -371,7 +365,7 @@ lookalike path.
 
 **Persistence.** Project descriptors are portable; resource bindings are
 device-private; Project Chat state is portable Conversation State under the
-Project Workspace. These stores have different ownership and must not be
+unified Chat store. These stores have different ownership and must not be
 collapsed into one record.
 
 **Concurrency.** Conversation Authority serializes each Project Chat. Multiple

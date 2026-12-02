@@ -25,7 +25,7 @@ fn write_config_with_agent(wd: &std::path::Path, workspace_dir: &str, enabled: b
 fn workspace_writable_pass() {
     let tmp = tempfile::tempdir().unwrap();
     let wd = tmp.path().to_path_buf();
-    let ws = wd.join("workspaces").join("test-agent");
+    let ws = wd.join("agents").join("test-agent");
     std::fs::create_dir_all(&ws).unwrap();
     write_config_with_agent(&wd, ws.to_str().unwrap(), true);
 
@@ -63,7 +63,7 @@ fn workspace_writable_fail_when_readonly() {
 
     let tmp = tempfile::tempdir().unwrap();
     let wd = tmp.path().to_path_buf();
-    let ws = wd.join("workspaces").join("test-agent");
+    let ws = wd.join("agents").join("test-agent");
     std::fs::create_dir_all(&ws).unwrap();
     write_config_with_agent(&wd, ws.to_str().unwrap(), true);
     std::fs::set_permissions(&ws, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -92,7 +92,7 @@ fn workspace_writable_fail_when_readonly() {
 fn workspace_writable_skip_disabled_agent() {
     let tmp = tempfile::tempdir().unwrap();
     let wd = tmp.path().to_path_buf();
-    let ws = wd.join("workspaces").join("test-agent");
+    let ws = wd.join("agents").join("test-agent");
     std::fs::create_dir_all(&ws).unwrap();
     write_config_with_agent(&wd, ws.to_str().unwrap(), false);
 

@@ -105,7 +105,8 @@ fn write_credential(credential: &CliCredential) -> anyhow::Result<()> {
         let _ = std::fs::set_permissions(parent, std::fs::Permissions::from_mode(0o700));
     }
 
-    let payload = serde_json::to_vec_pretty(credential).context("failed to serialize credential")?;
+    let payload =
+        serde_json::to_vec_pretty(credential).context("failed to serialize credential")?;
     let tmp = path.with_extension("json.tmp");
     {
         use std::io::Write;
@@ -127,8 +128,7 @@ fn write_credential(credential: &CliCredential) -> anyhow::Result<()> {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
     }
-    std::fs::rename(&tmp, &path)
-        .with_context(|| format!("failed to write {}", path.display()))?;
+    std::fs::rename(&tmp, &path).with_context(|| format!("failed to write {}", path.display()))?;
     Ok(())
 }
 
@@ -169,9 +169,7 @@ fn login(args: LoginArgs) -> anyhow::Result<()> {
         .send()
         .with_context(|| format!("POST {url}"))
         .map_err(|error| {
-            error.context(
-                "failed to reach the Rua Runtime; start it with `rua server start` first",
-            )
+            error.context("failed to reach the Rua Runtime; start it with `rua server start` first")
         })?;
 
     let status = response.status();
@@ -285,18 +283,39 @@ mod tests {
         // `ApiClient` trims the URL before looking the credential up, while
         // `--base-url` is passed through verbatim. A mismatch here would drop a
         // perfectly valid credential and turn every call into a bare 401.
-        assert!(base_urls_match("http://127.0.0.1:8765", "http://127.0.0.1:8765"));
-        assert!(base_urls_match("http://127.0.0.1:8765/", "http://127.0.0.1:8765"));
-        assert!(base_urls_match("http://127.0.0.1:8765", "http://127.0.0.1:8765/"));
-        assert!(base_urls_match("http://127.0.0.1:8765//", "http://127.0.0.1:8765"));
+        assert!(base_urls_match(
+            "http://127.0.0.1:8765",
+            "http://127.0.0.1:8765"
+        ));
+        assert!(base_urls_match(
+            "http://127.0.0.1:8765/",
+            "http://127.0.0.1:8765"
+        ));
+        assert!(base_urls_match(
+            "http://127.0.0.1:8765",
+            "http://127.0.0.1:8765/"
+        ));
+        assert!(base_urls_match(
+            "http://127.0.0.1:8765//",
+            "http://127.0.0.1:8765"
+        ));
     }
 
     #[test]
     fn stored_credential_is_not_reused_for_a_different_runtime() {
         // A different port or host is a different Runtime with a different JWT
         // secret, so the stored token must not be offered to it.
-        assert!(!base_urls_match("http://127.0.0.1:8765", "http://127.0.0.1:9000"));
-        assert!(!base_urls_match("http://127.0.0.1:8765", "http://localhost:8765"));
-        assert!(!base_urls_match("http://127.0.0.1:8765", "https://127.0.0.1:8765"));
+        assert!(!base_urls_match(
+            "http://127.0.0.1:8765",
+            "http://127.0.0.1:9000"
+        ));
+        assert!(!base_urls_match(
+            "http://127.0.0.1:8765",
+            "http://localhost:8765"
+        ));
+        assert!(!base_urls_match(
+            "http://127.0.0.1:8765",
+            "https://127.0.0.1:8765"
+        ));
     }
 }

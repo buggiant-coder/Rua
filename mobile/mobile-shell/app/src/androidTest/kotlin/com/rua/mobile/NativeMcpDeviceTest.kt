@@ -26,7 +26,7 @@ class NativeMcpDeviceTest {
         val instrumentation = InstrumentationRegistry.getInstrumentation()
         val context = instrumentation.targetContext
         assertTrue(RuntimeToolchains.ready(context))
-        val workspace = File(context.filesDir, "home/.rua/workspaces/default")
+        val workspace = File(context.filesDir, "home/.rua/agents/default")
         LinuxRuntimeInstaller.atomicText(File(workspace, "native-mcp-fixture.js"), instrumentation.context.assets.open("native-mcp-fixture.js").bufferedReader().use { it.readText() })
         LinuxRuntimeInstaller.atomicText(File(workspace, "native-mcp-input"), "canonical workspace")
         val serverMarker = File(workspace, "native-mcp-server-pids")
@@ -56,7 +56,7 @@ class NativeMcpDeviceTest {
                 val result = api("POST", "$base/call", JSONObject().put("tool", "probe").put("arguments", JSONObject())).toString()
                 assertTrue(result, result.contains("NATIVE_MCP_OK") && result.contains("linux arm64") && result.contains("canonical workspace"))
                 val output = JSONObject(File(workspace, "native-mcp-output.json").readText())
-                assertTrue(output.getString("cwd").endsWith("home/.rua/workspaces/default"))
+                assertTrue(output.getString("cwd").endsWith("home/.rua/agents/default"))
                 val saved = api("GET", base)
                 assertEquals("node", saved.getString("command"))
                 assertFalse(saved.toString().contains("/usr/local") || saved.toString().contains("runtime/debian"))

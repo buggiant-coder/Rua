@@ -22,7 +22,7 @@ async fn skill_file_reads_follow_path_agent_even_with_conflicting_header() {
         let references = test
             .tmp
             .path()
-            .join("workspaces")
+            .join("agents")
             .join(agent)
             .join("skills/same-skill/references");
         std::fs::create_dir_all(&references).unwrap();
@@ -328,7 +328,7 @@ async fn enabling_skill_survives_fresh_cell_store_restart_read() {
 
     let fresh_cells = WorkspaceSkillCells::new(
         Arc::new(FileSystemCellStore::new()),
-        test.tmp.path().join("workspaces"),
+        test.tmp.path().join("agents"),
     );
     let manifest = fresh_cells
         .cell("skills_alpha")

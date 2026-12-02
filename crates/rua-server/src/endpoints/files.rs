@@ -493,7 +493,7 @@ async fn update_system_prompt_files_impl(
         Ok(files) => {
             let path = state
                 .rua_root
-                .join("workspaces")
+                .join("agents")
                 .join(agent_id)
                 .join("agent.json");
             crate::sync_publication::publish_agent_config_file_committed(

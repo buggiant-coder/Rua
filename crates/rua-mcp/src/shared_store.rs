@@ -142,7 +142,7 @@ impl SharedMcpStore {
     }
 
     pub fn list_agent_ids(&self) -> Result<Vec<String>> {
-        let ws_dir = self.data_dir.join("workspaces");
+        let ws_dir = self.data_dir.join("agents");
         if !ws_dir.exists() {
             return Ok(Vec::new());
         }
@@ -166,9 +166,8 @@ impl SharedMcpStore {
     }
 
     pub fn value_to_dto(key: &str, value: &serde_json::Value) -> Result<SharedMcpClientConfig> {
-        let normalized = store_dto::normalize_legacy_json(value);
         let server: store_dto::McpServerConfig =
-            serde_json::from_value(normalized).map_err(|e| RuaError::Config {
+            serde_json::from_value(value.clone()).map_err(|e| RuaError::Config {
                 message: format!("Failed to parse MCP client '{key}': {e}"),
             })?;
         Ok(SharedMcpClientConfig {

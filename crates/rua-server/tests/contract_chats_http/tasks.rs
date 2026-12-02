@@ -632,7 +632,7 @@ async fn scoped_task_http_reads_real_tool_task_and_hides_cross_chat_access() {
     let owner = TaskOwner::new(&chat_id);
     let other_chat = seed_materialized_chat(&test, "task-agent", "another-chat").await;
     let other_chat_id = other_chat["id"].as_str().unwrap();
-    let workspace_dir = test.state.rua_root.join("workspaces").join("task-agent");
+    let workspace_dir = test.state.rua_root.join("agents").join("task-agent");
     let session_store = WorkspaceSessionStore::new(test.state.rua_root.join("chats"));
     seed_runtime_note_turn(&session_store, &chat_id, "turn-task-http").await;
 
@@ -864,7 +864,7 @@ async fn process_task_runtime_isolates_two_agents_and_multiple_chats() {
                     agent_id: agent_id.clone(),
                     session_id: chat_id.clone(),
                     metadata: std::collections::HashMap::from([]),
-                    working_dir: test.state.rua_root.join("workspaces").join(agent_id),
+                    working_dir: test.state.rua_root.join("agents").join(agent_id),
                     task_runtime: Some(Arc::new(TaskRuntimeHandle::new(Arc::clone(
                         &test.state.task_runtime,
                     )))),
@@ -1001,11 +1001,7 @@ async fn tool_task_preserves_real_name_and_arguments_for_tool_guard() {
     let chat = seed_materialized_chat(&test, "task-guard-agent", "task-guard-chat").await;
     let chat_id = chat["id"].as_str().expect("chat id").to_string();
     let owner = TaskOwner::new(&chat_id);
-    let workspace_dir = test
-        .state
-        .rua_root
-        .join("workspaces")
-        .join("task-guard-agent");
+    let workspace_dir = test.state.rua_root.join("agents").join("task-guard-agent");
     let created = TaskCreateTool
         .call(
             serde_json::json!({

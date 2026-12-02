@@ -7,22 +7,19 @@ use tempfile::TempDir;
 
 fn make_store(tmp: &TempDir) -> ToolConfigStore {
     let cell_store = Arc::new(cell_store::FileSystemCellStore::new());
-    let cells = Arc::new(AgentToolsCells::new(
-        cell_store,
-        tmp.path().join("workspaces"),
-    ));
+    let cells = Arc::new(AgentToolsCells::new(cell_store, tmp.path().join("agents")));
     ToolConfigStore::new(cells)
 }
 
 fn write_default_agent(tmp: &TempDir, body: serde_json::Value) {
-    let agent_dir = tmp.path().join("workspaces").join("default");
+    let agent_dir = tmp.path().join("agents").join("default");
     fs::create_dir_all(&agent_dir).unwrap();
     let agent_json = agent_dir.join("agent.json");
     fs::write(&agent_json, serde_json::to_string_pretty(&body).unwrap()).unwrap();
 }
 
 fn read_default_agent(tmp: &TempDir) -> serde_json::Value {
-    let path = tmp.path().join("workspaces/default/agent.json");
+    let path = tmp.path().join("agents/default/agent.json");
     let raw = fs::read_to_string(&path).unwrap();
     serde_json::from_str(&raw).unwrap()
 }
@@ -71,7 +68,7 @@ async fn missing_tools_never_inherit_defaults_or_write_configuration() {
     let tmp = TempDir::new().unwrap();
     write_default_agent(&tmp, agent_skeleton(json!({"bash":entry("bash", true)})));
     fs::write(tmp.path().join("config.json"), "not read as tool defaults").unwrap();
-    let target = tmp.path().join("workspaces/target");
+    let target = tmp.path().join("agents/target");
     fs::create_dir_all(&target).unwrap();
     for tools in [None, Some(json!({})), Some(json!({"builtin_tools":{}}))] {
         let mut agent = json!({"id":"target"});
@@ -203,7 +200,7 @@ async fn tools_section_external_edit_takes_effect() {
     let mut on_disk = read_default_agent(&tmp);
     on_disk["tools"]["builtin_tools"]["bash"]["enabled"] = json!(false);
     on_disk["tools"]["selection_policy"] = json!({"mode":"restricted","allowed_tools":[]});
-    let path = tmp.path().join("workspaces/default/agent.json");
+    let path = tmp.path().join("agents/default/agent.json");
     fs::write(&path, serde_json::to_string_pretty(&on_disk).unwrap()).unwrap();
 
     let store2 = make_store(&tmp);

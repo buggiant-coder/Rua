@@ -117,7 +117,7 @@ fn workspace_dir_expands_tilde_and_ignores_missing_or_non_string_values() {
 fn remove_workspace_accepts_agent_workspace_below_working_dir() {
     let tmp = tempfile::tempdir().unwrap();
     let working_dir = tmp.path().join("rua");
-    let workspace_dir = working_dir.join("workspaces/research");
+    let workspace_dir = working_dir.join("agents/research");
     std::fs::create_dir_all(&workspace_dir).unwrap();
 
     let selected = workspace_dir_for_local_removal(
@@ -135,20 +135,13 @@ fn remove_workspace_resolves_relative_paths_under_working_dir() {
     let working_dir = tmp.path().join("rua");
     std::fs::create_dir_all(&working_dir).unwrap();
 
-    let selected = workspace_dir_for_local_removal(
-        &json!({"workspace_dir": "workspaces/research"}),
-        &working_dir,
-    )
-    .expect("relative workspace path should be scoped to working dir");
+    let selected =
+        workspace_dir_for_local_removal(&json!({"workspace_dir": "agents/research"}), &working_dir)
+            .expect("relative workspace path should be scoped to working dir");
 
     assert_eq!(
         selected,
-        Some(
-            working_dir
-                .canonicalize()
-                .unwrap()
-                .join("workspaces/research")
-        )
+        Some(working_dir.canonicalize().unwrap().join("agents/research"))
     );
 }
 
@@ -211,7 +204,7 @@ fn workspace_inside_check_rejects_equal_root_and_traversal_escape() {
     let working_dir = tmp.path().join("rua");
 
     assert!(is_workspace_dir_inside_working_dir(
-        &working_dir.join("workspaces/research"),
+        &working_dir.join("agents/research"),
         &working_dir
     ));
     assert!(!is_workspace_dir_inside_working_dir(

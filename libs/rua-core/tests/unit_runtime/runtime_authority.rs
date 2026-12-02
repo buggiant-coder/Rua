@@ -139,7 +139,7 @@ fn android_external_toolchain_defaults_to_linux_compat_runtime() {
     ] {
         touch(&rootfs.join(path));
     }
-    let workspace = temp.path().join("files/home/.rua/workspaces/default");
+    let workspace = temp.path().join("files/home/.rua/agents/default");
     fs::create_dir_all(&workspace).unwrap();
     let authority = RuntimeAuthority::from_layout_with_probe(
         RuntimeLayout::android(
@@ -248,7 +248,7 @@ fn android_os_family_cannot_be_overridden_to_native_external_runtime() {
             )),
         },
         RuntimeAuthorityConfig {
-            workspace_dir: temp.path().join("files/home/.rua/workspaces/default"),
+            workspace_dir: temp.path().join("files/home/.rua/agents/default"),
             cache_dir: temp.path().join("files/home/.rua.cache"),
             path_entries: vec![native.clone()],
             pathext: Vec::new(),
@@ -348,7 +348,7 @@ fn android_agent_shell_uses_linux_compat_runtime() {
     let rootfs = native.parent().unwrap().join("files/runtime/debian");
     touch(&rootfs.join("usr/bin/env"));
     touch(&rootfs.join("bin/bash"));
-    let workspace = temp.path().join("files/home/.rua/workspaces/default");
+    let workspace = temp.path().join("files/home/.rua/agents/default");
     fs::create_dir_all(&workspace).unwrap();
     let authority = RuntimeAuthority::from_layout_with_probe(
         RuntimeLayout::android(
@@ -407,7 +407,7 @@ fn android_shell_probe_executes_bash_directly_without_command_mode() {
             native.parent().unwrap().join("files/home"),
         ),
         RuntimeAuthorityConfig {
-            workspace_dir: temp.path().join("files/home/.rua/workspaces/default"),
+            workspace_dir: temp.path().join("files/home/.rua/agents/default"),
             cache_dir: temp.path().join("files/home/.rua.cache"),
             path_entries: vec![native.clone()],
             pathext: Vec::new(),
@@ -444,7 +444,7 @@ fn android_bound_workspace_command_is_not_checked_inside_rootfs() {
             .unwrap()
             .join("files/runtime/debian/usr/bin/env"),
     );
-    let workspace = temp.path().join("files/home/.rua/workspaces/default");
+    let workspace = temp.path().join("files/home/.rua/agents/default");
     fs::create_dir_all(&workspace).unwrap();
     let command = workspace.join("plugin/run");
     touch(&command);
@@ -492,7 +492,7 @@ fn android_python_limits_apply_to_guest_payload_not_proot_adapter() {
     touch(&rootfs.join("usr/bin/env"));
     touch(&rootfs.join("usr/bin/prlimit"));
     touch(&rootfs.join("usr/bin/python3"));
-    let workspace = temp.path().join("files/home/.rua/workspaces/default");
+    let workspace = temp.path().join("files/home/.rua/agents/default");
     fs::create_dir_all(&workspace).unwrap();
     let authority = RuntimeAuthority::from_layout_with_probe(
         RuntimeLayout::android(

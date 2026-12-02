@@ -1305,17 +1305,17 @@ async fn seed_project_chat_state(
         .expect("seed Project Chat header");
 }
 
-/// `<rua_root>/chat-workdirs/<device>/<chat>`; `scope_root` is `<rua_root>/chats`.
+/// `<rua_root>/chats/<chat>/workdir`; `scope_root` is `<rua_root>/chats`.
 fn managed_chat_directory(
     scope_root: &std::path::Path,
     address: &ChatAddress,
-    device_id: &str,
+    _device_id: &str,
 ) -> std::path::PathBuf {
     let rua_root = scope_root
         .parent()
         .expect("Chat store lives under the Rua root");
     rua_core::RuaRoot::new(rua_root)
-        .managed_chat_directory(address.chat_id().as_str(), device_id)
+        .managed_chat_directory(address.chat_id().as_str())
         .expect("managed Chat directory")
 }
 
@@ -4595,8 +4595,7 @@ async fn removed_remote_project_background_tool_route_does_not_transfer_executio
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn remote_project_first_submit_materializes_on_selected_device() {
     let source_dir = TempDir::new().expect("source state");
-    let mut source_state =
-        test_state(source_dir.path().to_path_buf());
+    let mut source_state = test_state(source_dir.path().to_path_buf());
     let second_dir = TempDir::new().expect("second viewer state");
     let second_state = test_state(second_dir.path().to_path_buf());
     let target_dir = TempDir::new().expect("target state");
@@ -4790,7 +4789,7 @@ async fn remote_project_first_submit_materializes_on_selected_device() {
         "source Project Chat Header must still be absent"
     );
     assert!(
-        !source_scope.evergreen_chat_root().exists(),
+        !source_scope.chat_dir().exists(),
         "source Evergreen Chat storage must still be absent"
     );
     let target_scope = rua_core::ChatStore::resolve(&target_state.rua_root, address.clone());
@@ -6880,8 +6879,7 @@ async fn repeated_control_view_reads_reuse_one_device_session_generation() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_acp_lifecycle_persists_binding_on_authority_device() {
     let target_state_dir = TempDir::new().expect("target state tempdir");
-    let target_state =
-        test_state(target_state_dir.path().to_path_buf());
+    let target_state = test_state(target_state_dir.path().to_path_buf());
     let target_runtime = target_state
         .registry
         .get_or_create("default")
@@ -7008,11 +7006,9 @@ async fn remote_acp_lifecycle_persists_binding_on_authority_device() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_live_sends_initial_control_before_replay() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
-    let source_state =
-        test_state(source_state_dir.path().to_path_buf());
+    let source_state = test_state(source_state_dir.path().to_path_buf());
     let target_state_dir = TempDir::new().expect("target state tempdir");
-    let target_state =
-        test_state(target_state_dir.path().to_path_buf());
+    let target_state = test_state(target_state_dir.path().to_path_buf());
     let network_secret = [52; 32];
     let target_device_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[54; 32])).local_device_id(),
@@ -7126,11 +7122,9 @@ async fn remote_live_sends_initial_control_before_replay() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn failed_chat_live_recovers_when_another_chat_connects_the_shared_session() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
-    let source_state =
-        test_state(source_state_dir.path().to_path_buf());
+    let source_state = test_state(source_state_dir.path().to_path_buf());
     let target_state_dir = TempDir::new().expect("target state tempdir");
-    let target_state =
-        test_state(target_state_dir.path().to_path_buf());
+    let target_state = test_state(target_state_dir.path().to_path_buf());
     let network_secret = [58; 32];
     let target_device_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[60; 32])).local_device_id(),
@@ -7283,11 +7277,9 @@ async fn failed_chat_live_recovers_when_another_chat_connects_the_shared_session
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn synced_placement_wake_reconnects_remote_live_without_retry_timer() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
-    let source_state =
-        test_state(source_state_dir.path().to_path_buf());
+    let source_state = test_state(source_state_dir.path().to_path_buf());
     let target_state_dir = TempDir::new().expect("target state tempdir");
-    let target_state =
-        test_state(target_state_dir.path().to_path_buf());
+    let target_state = test_state(target_state_dir.path().to_path_buf());
     let wake_hub = ChatActivityWakeHub::new();
     let live_hub = Arc::new(ActiveStreamBroadcastHub::new());
     let network_secret = [61; 32];
@@ -7438,8 +7430,7 @@ async fn synced_placement_wake_reconnects_remote_live_without_retry_timer() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn higher_epoch_wake_interrupts_only_the_old_live_route() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
-    let source_state =
-        test_state(source_state_dir.path().to_path_buf());
+    let source_state = test_state(source_state_dir.path().to_path_buf());
     let old_state_dir = TempDir::new().expect("old authority state tempdir");
     let old_state = test_state(old_state_dir.path().to_path_buf());
     let new_state_dir = TempDir::new().expect("new authority state tempdir");
@@ -8403,11 +8394,9 @@ async fn confirmed_placement_projection_clears_stale_queue_and_redirects_attache
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn redirect_verification_rejects_a_second_redirect_without_updating_local_index() {
     let source_state_dir = TempDir::new().expect("source state tempdir");
-    let source_state =
-        test_state(source_state_dir.path().to_path_buf());
+    let source_state = test_state(source_state_dir.path().to_path_buf());
     let target_state_dir = TempDir::new().expect("target state tempdir");
-    let target_state =
-        test_state(target_state_dir.path().to_path_buf());
+    let target_state = test_state(target_state_dir.path().to_path_buf());
     let network_secret = [80; 32];
     let source_device_id = hex::encode(
         DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[81; 32])).local_device_id(),
@@ -8555,8 +8544,7 @@ async fn handoff_rejects_active_turn_and_acp_at_the_current_authority() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_model_control_is_normalized_and_persisted_on_authority() {
     let target_state_dir = TempDir::new().expect("target state tempdir");
-    let target_state =
-        test_state(target_state_dir.path().to_path_buf());
+    let target_state = test_state(target_state_dir.path().to_path_buf());
     let mut old_model = fixture_provider_model("old-model");
     old_model.thinking_param_style = Some("budget".to_string());
     old_model.thinking_budget_range = Some([1, 8_192]);
@@ -8875,8 +8863,7 @@ async fn agent_chat_model_and_authority_switch_matrix_accepts_input() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn remote_chat_options_update_authority_runtime_and_control_view() {
     let target_state_dir = TempDir::new().expect("target state tempdir");
-    let target_state =
-        test_state(target_state_dir.path().to_path_buf());
+    let target_state = test_state(target_state_dir.path().to_path_buf());
     let network_secret = [71; 32];
     install_test_device(&target_state, 73);
     let target_device_id = hex::encode(

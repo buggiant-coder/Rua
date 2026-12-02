@@ -60,7 +60,7 @@ pub(crate) async fn working_directory_on_device(
     if let Some(saved) = saved_working_directory(header.as_ref(), device_id)? {
         return Ok(saved);
     }
-    managed_working_directory(rua_root, address, device_id)
+    managed_working_directory(rua_root, address)
 }
 
 /// The managed Chat directory for this Chat and Device, resolved for the current
@@ -68,10 +68,9 @@ pub(crate) async fn working_directory_on_device(
 pub(crate) fn managed_working_directory(
     rua_root: &Path,
     address: &rua_core::ChatAddress,
-    device_id: &str,
 ) -> Result<std::path::PathBuf, String> {
     let host_path = rua_core::RuaRoot::new(rua_root)
-        .managed_chat_directory(address.chat_id().as_str(), device_id)
+        .managed_chat_directory(address.chat_id().as_str())
         .map_err(|error| error.to_string())?;
     let layout = rua_core::runtime_layout::RuntimeLayout::from_current_process(None);
     match layout.linux_compat {
@@ -92,7 +91,7 @@ pub(crate) async fn select_execution_directory(
     let managed = path.is_none();
     let path = match path {
         Some(path) => super::execution_directory::validate(path, rua_root).await?,
-        None => managed_working_directory(rua_root, address, device_id)?,
+        None => managed_working_directory(rua_root, address)?,
     };
     Ok(rua_session::ChatExecutionDirectory {
         extra: Default::default(),

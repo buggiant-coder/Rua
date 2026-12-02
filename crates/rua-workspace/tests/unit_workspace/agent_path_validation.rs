@@ -34,19 +34,15 @@ fn agent_and_project_workspaces_share_layout_without_eager_creation() {
         .project_workspace("project-a")
         .expect("Project Workspace");
 
-    assert_eq!(agent.as_path(), root.rua_root.join("workspaces/agent-a"));
+    assert_eq!(agent.as_path(), root.rua_root.join("agents/agent-a"));
     assert_eq!(project.as_path(), root.rua_root.join("projects/project-a"));
-    assert_eq!(agent.media_dir(), agent.as_path().join("media"));
-    assert_eq!(project.media_dir(), project.as_path().join("media"));
-    assert_eq!(agent.sessions_dir(), agent.as_path().join("sessions"));
-    assert_eq!(project.sessions_dir(), project.as_path().join("sessions"));
     assert_eq!(
-        agent.chat_index_path(),
-        agent.as_path().join("chat-index.sqlite")
+        agent.resolve("media/image.png").unwrap(),
+        agent.as_path().join("media/image.png")
     );
     assert_eq!(
-        project.chat_index_path(),
-        project.as_path().join("chat-index.sqlite")
+        project.resolve("media/image.png").unwrap(),
+        project.as_path().join("media/image.png")
     );
     assert!(!agent.as_path().exists());
     assert!(!project.as_path().exists());

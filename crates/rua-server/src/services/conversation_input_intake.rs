@@ -3682,7 +3682,7 @@ impl ConversationInputIntake {
         let workspace = rua_core::RuaRoot::new(data_dir).chat_workspace();
         let store = rua_session::WorkspaceSessionStore::new(workspace.as_path());
         let mut addresses = Vec::new();
-        let sessions = workspace.sessions_dir();
+        let sessions = workspace.as_path();
         if sessions.is_dir() {
             let mut entries = tokio::fs::read_dir(sessions)
                 .await
@@ -3710,6 +3710,25 @@ impl ConversationInputIntake {
             }
         }
         Ok((workspace.as_path().to_path_buf(), addresses))
+    }
+
+    /// Rejects a Project cascade when any member is pinned. Called before the
+    /// terminal Project marker so a refusal leaves every Chat in place.
+    pub async fn reject_pinned_project_chats(&self, project_id: &ProjectId) -> Result<(), String> {
+        let (_, scope_root, chats) = self.project_lifecycle_chats(project_id).await?;
+        for (address, _) in &chats {
+            if let Some(record) =
+                crate::services::chat_index::get(&scope_root, address.chat_id().as_str()).await?
+            {
+                if record.pinned {
+                    return Err(format!(
+                        "Pinned Project Chat '{}' cannot be deleted; Unpin it first",
+                        address.chat_id()
+                    ));
+                }
+            }
+        }
+        Ok(())
     }
 
     pub async fn cleanup_permanently_deleted_project(
@@ -3802,6 +3821,14 @@ impl ConversationInputIntake {
             .collect();
         let snapshot =
             crate::services::chat_storage::scan_scope_for_deletion(scope_root, &ids).await?;
+        for entry in &snapshot.entries {
+            if ids.contains(entry.address.chat_id().as_str()) && entry.pinned {
+                return Err(format!(
+                    "Pinned Project Chat '{}' cannot be deleted; Unpin it first",
+                    entry.address.chat_id()
+                ));
+            }
+        }
         let (removable_media, _) = crate::services::chat_storage::removable_media(&snapshot, &ids);
         crate::services::chat_storage::remove_local_attachments(
             scope_root,
@@ -3815,7 +3842,7 @@ impl ConversationInputIntake {
                 .await
                 .map_err(|error| error.to_string())?;
             store
-                .delete_chat_storage_by_chat_id(address.chat_id().as_str())
+                .delete_chat_storage_by_chat_id_with_workdir(address.chat_id().as_str(), true)
                 .await
                 .map_err(|error| error.to_string())?;
             crate::services::chat_index::delete(scope_root, address.chat_id().as_str()).await?;

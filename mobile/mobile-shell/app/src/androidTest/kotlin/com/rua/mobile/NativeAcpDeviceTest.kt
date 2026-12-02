@@ -27,7 +27,7 @@ class NativeAcpDeviceTest {
     @Test fun installedRunnerChecksExecutesRequestsPermissionAndCancelsInGuest() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         assertTrue(RuntimeToolchains.ready(context))
-        val workspace = File(context.filesDir, "home/.rua/workspaces/default")
+        val workspace = File(context.filesDir, "home/.rua/agents/default")
         val npmrc = File(context.filesDir, "guest-home/.npmrc")
         val savedNpmrc = npmrc.takeIf { it.exists() }?.readText()
         val guestHome = File(context.filesDir, "guest-home")

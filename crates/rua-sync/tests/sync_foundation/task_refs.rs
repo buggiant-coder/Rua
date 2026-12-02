@@ -44,7 +44,7 @@ fn reference(attempt: u32, revision: u64, state: &str) -> ChatTaskRef {
 fn chat_dir(root: &Path) -> PathBuf {
     ChatStore::resolve(root, ChatAddress::new("chat-one"))
         .root()
-        .join("sessions/chat-one")
+        .join("chat-one")
 }
 
 fn registry(root: &Path) -> SyncRegistry {

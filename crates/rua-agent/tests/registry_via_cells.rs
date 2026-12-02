@@ -14,7 +14,7 @@ fn build_registry(tmp: &TempDir) -> (Arc<AgentCells>, Arc<AgentProfileStore>, Fi
     let store = Arc::new(FileSystemCellStore::new());
     let cells = Arc::new(AgentCells::new(
         Arc::clone(&store),
-        tmp.path().join("workspaces"),
+        tmp.path().join("agents"),
     ));
     let profile_store = Arc::new(AgentProfileStore::new(tmp.path().to_path_buf()));
     let registry =
@@ -23,7 +23,7 @@ fn build_registry(tmp: &TempDir) -> (Arc<AgentCells>, Arc<AgentProfileStore>, Fi
 }
 
 fn agent_json_path(tmp: &TempDir, id: &str) -> PathBuf {
-    tmp.path().join("workspaces").join(id).join("agent.json")
+    tmp.path().join("agents").join(id).join("agent.json")
 }
 
 fn write_default_baseline(tmp: &TempDir) {

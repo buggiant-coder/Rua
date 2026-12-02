@@ -164,7 +164,7 @@ async fn recall_accepts_agent_suffixed_key_from_model() {
 }
 
 #[tokio::test]
-async fn recall_reads_only_project_scope_archive() {
+async fn recall_reads_only_the_current_chat_archive() {
     let agent_workspace = tempfile::tempdir().unwrap();
     let project_working_dir = tempfile::tempdir().unwrap();
     let project_scope = tempfile::tempdir().unwrap();
@@ -201,7 +201,7 @@ async fn recall_reads_only_project_scope_archive() {
 
     assert!(
         !result.is_error,
-        "Project Chat recall should use the Rua-owned Project scope"
+        "recall should use the Chat-scoped archive"
     );
     assert!(text.contains("project-scoped archived output"));
     assert!(!text.contains("agent-scoped stale output"));

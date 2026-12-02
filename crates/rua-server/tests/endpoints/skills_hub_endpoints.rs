@@ -246,7 +246,7 @@ async fn assert_installs_to_workspace_and_pool(
     assert_eq!(workspace_json["name"], target_name);
     assert!(tmp
         .path()
-        .join("workspaces/default/skills")
+        .join("agents/default/skills")
         .join(target_name)
         .join("SKILL.md")
         .exists());
@@ -312,7 +312,7 @@ async fn install_creates_workspace_skill_and_returns_metadata() {
     );
     let installed_name = json["name"].as_str().expect("name").to_string();
 
-    let workspace_root = tmp.path().join("workspaces").join("default");
+    let workspace_root = tmp.path().join("agents").join("default");
     let candidates = [
         workspace_root.join("skills").join(&installed_name),
         workspace_root.join("skill").join(&installed_name),

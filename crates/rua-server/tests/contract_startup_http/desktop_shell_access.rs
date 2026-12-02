@@ -167,10 +167,7 @@ async fn voice_webhooks_are_not_gated_by_the_shell_credential() {
 async fn forged_forwarding_headers_do_not_substitute_for_the_shell_credential() {
     let (app, _state, _temp) = build_shell_app();
 
-    for header in [
-        ("x-forwarded-for", "127.0.0.1"),
-        ("x-real-ip", "127.0.0.1"),
-    ] {
+    for header in [("x-forwarded-for", "127.0.0.1"), ("x-real-ip", "127.0.0.1")] {
         let response = app
             .clone()
             .oneshot(
@@ -246,9 +243,7 @@ fn configured_session_tokens_match_in_constant_time_semantics() {
     assert!(config.requires_session_token());
     assert!(config.matches_session_token(SESSION_TOKEN.as_bytes()));
     assert!(!config.matches_session_token(b"wrong"));
-    assert!(!config.matches_session_token(
-        SESSION_TOKEN.trim_end_matches('9').as_bytes()
-    ));
+    assert!(!config.matches_session_token(SESSION_TOKEN.trim_end_matches('9').as_bytes()));
 }
 
 /// The Shell's own console must keep working.

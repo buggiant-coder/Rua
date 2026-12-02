@@ -123,19 +123,6 @@ impl Tool for RecallToolResultTool {
             ));
         }
 
-        let contextual_store = ToolCallArchive::new(archive_dir_for_context(&ctx)?);
-        let blob = match read_recall_blob(&contextual_store, &key).await {
-            Ok(blob) => blob,
-            Err(_) => {
-                return Ok(ToolResult::error(
-                    "recall_tool_result",
-                    format!(
-                        "Tool call log not found for key '{key}'. It may have been cleaned up."
-                    ),
-                ));
-            }
-        };
-
         let divisor = ctx.token_estimate_divisor.max(1.0);
         let max_tokens = args
             .max_tokens
@@ -145,6 +132,46 @@ impl Tool for RecallToolResultTool {
             })
             .unwrap_or(ctx.recall_slice_max_tokens)
             .max(1);
+        let max_bytes = ((max_tokens as f64) * divisor).floor().max(1.0) as usize;
+
+        let local_store = ToolCallArchive::new(archive_dir_for_context(&ctx)?);
+        let blob = match read_recall_blob(&local_store, &key).await {
+            Ok(blob) => blob,
+            Err(local_error) => {
+                if let Some(loader) = ctx.chat_tool_archive_loader.clone() {
+                    let address = rua_core::ChatAddress::new(ctx.session_id.as_str());
+                    let start_line = args.start_line.unwrap_or(1).max(1);
+                    let end_line = args.end_line.unwrap_or(usize::MAX).max(start_line);
+                    match loader
+                        .read_slice(&address, &key, start_line, end_line, max_bytes)
+                        .await
+                    {
+                        Ok(Some(slice)) => {
+                            return Ok(render_remote_slice(
+                                &key, &slice, start_line, max_tokens, divisor,
+                            ));
+                        }
+                        Ok(None) => {}
+                        Err(error) => {
+                            return Ok(ToolResult::error(
+                                "recall_tool_result",
+                                format!(
+                                    "Tool call log for key '{key}' is stored on an unavailable Device: {error}"
+                                ),
+                            ));
+                        }
+                    }
+                }
+                let _ = local_error;
+                return Ok(ToolResult::error(
+                    "recall_tool_result",
+                    format!(
+                        "Tool call log not found for key '{key}'. It may have been cleaned up or its executing Device is offline."
+                    ),
+                ));
+            }
+        };
+
         let (text, truncation) = render_slice(RecallSliceRequest {
             recall_key: &key,
             tool_name: &blob.tool_name,
@@ -281,6 +308,41 @@ fn format_input(input: Option<&serde_json::Value>) -> String {
         Some(v) => serde_json::to_string(v).unwrap_or_else(|_| "{}".into()),
         None => "{}".into(),
     }
+}
+
+fn render_remote_slice(
+    recall_key: &str,
+    slice: &rua_core::ChatToolArchiveSlice,
+    start_line: usize,
+    max_tokens: usize,
+    token_divisor: f64,
+) -> ToolResult {
+    let shown_lines = slice.content.lines().count() as u64;
+    let shown_end = start_line as u64 + shown_lines.saturating_sub(1);
+    let mut text = format!(
+        "Tool: {}\nSource: executing Device (archive read by reference)\nLines {}-{} of {} ({}/{} bytes):\n{}",
+        slice.tool_name, start_line, shown_end.max(start_line as u64), slice.total_lines,
+        slice.content.len(), slice.total_bytes, slice.content
+    );
+    let mut truncation = None;
+    if shown_end < slice.total_lines {
+        let next_line = shown_end.saturating_add(1);
+        text.push_str(&format!(
+            "\n[truncated: {shown_lines} of {} lines shown; continue with recall_tool_result(recall_key=\"{recall_key}\", start_line={next_line}, max_tokens={max_tokens})]",
+            slice.total_lines
+        ));
+        truncation = Some(crate::result_store::recall_meta(
+            "recall_tool_result",
+            Some(slice.total_lines),
+            slice.total_bytes,
+            slice.total_bytes / 4,
+            recall_key,
+        ));
+    }
+    let _ = token_divisor;
+    let mut result = ToolResult::text("recall_tool_result", text);
+    result.truncation = truncation;
+    result
 }
 
 fn unsuffixed_recall_key(key: &str) -> Option<&str> {

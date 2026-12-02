@@ -2326,7 +2326,7 @@ async fn policy_cells(
 ) -> Arc<rua_agent::AgentCells> {
     let cells = Arc::new(rua_agent::AgentCells::new(
         Arc::new(cell_store::FileSystemCellStore::new()),
-        root.join("workspaces"),
+        root.join("agents"),
     ));
     cells
         .section::<serde_json::Value>("research", "tools")

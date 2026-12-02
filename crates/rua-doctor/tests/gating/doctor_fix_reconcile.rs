@@ -13,7 +13,7 @@ fn temp_working_dir(name: &str) -> PathBuf {
 }
 
 fn setup_workspace(wd: &std::path::Path, agent_id: &str) -> PathBuf {
-    let ws = wd.join("workspaces").join(agent_id);
+    let ws = wd.join("agents").join(agent_id);
     fs::create_dir_all(&ws).unwrap();
 
     let config = serde_json::json!({

@@ -266,7 +266,7 @@ async fn chat_tombstone_rejects_newer_index_upsert() {
     );
     assert!(!data
         .path()
-        .join("chats/sessions/terminal-chat/session.json")
+        .join("chats/terminal-chat/session.json")
         .exists());
     let newer = ChatIndexSyncAdapter::index_change(
         "resurrect-terminal-chat",
@@ -453,16 +453,12 @@ async fn stale_chat_index_delete_does_not_remove_newer_chat() {
 async fn export_contains_agent_and_project_chat_indexes_only() {
     let data = tempfile::tempdir().unwrap();
     let chats_root = data.path().join("chats");
-    seed_index(
-        &data.path().join("workspaces/default"),
-        "obsolete",
-        "Legacy",
-    );
+    seed_index(&data.path().join("agents/default"), "obsolete", "Legacy");
     seed_index(&chats_root, "agent-chat", "Agent Chat");
     seed_index(&chats_root, "project-chat", "Project Chat");
     std::fs::create_dir_all(chats_root.join("sessions")).unwrap();
     std::fs::write(
-        chats_root.join("sessions/legacy-session.json"),
+        chats_root.join("legacy-session.json"),
         serde_json::to_vec(&serde_json::json!({ "session_id": "legacy" })).unwrap(),
     )
     .unwrap();

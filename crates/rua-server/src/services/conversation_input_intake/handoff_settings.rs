@@ -38,11 +38,9 @@ pub(crate) fn paths(
     }
     Ok(vec![
         ChatStore::resolve(root, address.clone())
-            .root()
-            .join("sessions")
-            .join(address.chat_id().as_str())
+            .chat_dir()
             .join("permission_rules.json"),
-        root.join("workspaces").join(agent_id).join("security.json"),
+        root.join("agents").join(agent_id).join("security.json"),
         root.join("config.json"),
     ])
 }
@@ -72,9 +70,7 @@ pub(crate) fn chat_rules_ready(
         return Ok(true);
     }
     let path = ChatStore::resolve(root, address.clone())
-        .root()
-        .join("sessions")
-        .join(address.chat_id().as_str())
+        .chat_dir()
         .join("permission_rules.json");
     let rules: Value = match std::fs::File::open(&path) {
         Ok(file) => serde_json::from_reader(file).map_err(invalid)?,

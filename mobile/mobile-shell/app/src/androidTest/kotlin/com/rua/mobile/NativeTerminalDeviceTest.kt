@@ -15,7 +15,7 @@ import java.io.File
 class NativeTerminalDeviceTest {
     private val context = InstrumentationRegistry.getInstrumentation().targetContext
     private val fixture = NativeAgentDeviceTest()
-    private val workspace = File(MainActivity.HOME_DIR, ".rua/workspaces/default/native-terminal-acceptance")
+    private val workspace = File(MainActivity.HOME_DIR, ".rua/agents/default/native-terminal-acceptance")
     private val viewer = "terminal-owner-acceptance"
     private fun await(message: String, seconds: Int = 20, check: () -> Boolean) {
         val end = SystemClock.elapsedRealtime() + seconds * 1000L

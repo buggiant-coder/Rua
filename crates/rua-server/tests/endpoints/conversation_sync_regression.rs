@@ -124,7 +124,7 @@ impl AgentRuntime for SyncOkRuntime {
 
 fn build_app() -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed workspace");
 
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     assert!(
@@ -147,7 +147,7 @@ fn build_app() -> (Router, TempDir) {
 
 fn build_sync_enabled_app() -> (Router, AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    let ws = tmp.path().join("workspaces/default");
+    let ws = tmp.path().join("agents/default");
     std::fs::create_dir_all(&ws).expect("seed workspace");
     std::fs::write(
         ws.join("agent.json"),

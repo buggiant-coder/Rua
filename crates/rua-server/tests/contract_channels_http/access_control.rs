@@ -12,7 +12,7 @@ async fn root_access_control_pending_approve_roundtrip_uses_header_agent() {
     let seed_path = app
         .state
         .rua_root
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .join("access_control.json");
     std::fs::create_dir_all(seed_path.parent().expect("acl parent")).unwrap();

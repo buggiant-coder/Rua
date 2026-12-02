@@ -21,10 +21,7 @@ fn hlc(wall_ms: u64) -> HlcTimestamp {
 }
 
 fn agent_json(data_dir: &std::path::Path, agent_id: &str) -> std::path::PathBuf {
-    data_dir
-        .join("workspaces")
-        .join(agent_id)
-        .join("agent.json")
+    data_dir.join("agents").join(agent_id).join("agent.json")
 }
 
 fn write_agent(data_dir: &std::path::Path, agent_id: &str, name: &str) {
@@ -35,7 +32,7 @@ fn write_agent(data_dir: &std::path::Path, agent_id: &str, name: &str) {
         &serde_json::json!({
             "id": agent_id,
             "name": name,
-            "workspace_dir": data_dir.join("workspaces").join(agent_id).to_string_lossy(),
+            "workspace_dir": data_dir.join("agents").join(agent_id).to_string_lossy(),
             "enabled": true
         }),
     )
@@ -72,7 +69,7 @@ async fn inbound_agent_config_creates_file_and_registry_with_local_workspace_dir
         serde_json::json!({
             "id": "test1",
             "name": "Test Agent",
-            "workspace_dir": "/remote/device/workspaces/test1",
+            "workspace_dir": "/remote/device/agents/test1",
             "enabled": true
         }),
         "device-a",
@@ -82,7 +79,7 @@ async fn inbound_agent_config_creates_file_and_registry_with_local_workspace_dir
     let result = registry.apply_change(&change, &merge_store).await.unwrap();
 
     assert_eq!(result.status, RegistryApplyStatus::Applied);
-    let local_workspace = data.path().join("workspaces").join("test1");
+    let local_workspace = data.path().join("agents").join("test1");
     let agent: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(agent_json(data.path(), "test1")).unwrap())
             .unwrap();
@@ -146,7 +143,7 @@ async fn inbound_agent_config_encrypts_mcp_secrets_for_local_device() {
         serde_json::json!({
             "id": "test1",
             "name": "MCP Agent",
-            "workspace_dir": "/remote/device/workspaces/test1",
+            "workspace_dir": "/remote/device/agents/test1",
             "mcp": logical_mcp
         }),
         "device-a",
@@ -205,7 +202,7 @@ async fn export_filters_untouched_seeded_agent_config() {
         data.path(),
         "agent:default",
         "agent_seed_catalog",
-        &["workspaces/default/agent.json"],
+        &["agents/default/agent.json"],
     )
     .unwrap();
 
@@ -227,7 +224,7 @@ async fn export_keeps_seeded_agent_config_after_modification() {
         data.path(),
         "agent:default",
         "agent_seed_catalog",
-        &["workspaces/default/agent.json"],
+        &["agents/default/agent.json"],
     )
     .unwrap();
     write_agent(data.path(), "default", "Customized Default");
@@ -432,7 +429,7 @@ async fn inbound_agent_config_preserves_local_channels_and_ignores_remote_channe
         &serde_json::json!({
             "id": "test1",
             "name": "Local Agent",
-            "workspace_dir": data.path().join("workspaces").join("test1").to_string_lossy(),
+            "workspace_dir": data.path().join("agents").join("test1").to_string_lossy(),
             "channels": {
                 "dingtalk": {"enabled": true, "token": "local-token"}
             },
@@ -448,7 +445,7 @@ async fn inbound_agent_config_preserves_local_channels_and_ignores_remote_channe
         serde_json::json!({
             "id": "test1",
             "name": "Remote Agent",
-            "workspace_dir": "/remote/device/workspaces/test1",
+            "workspace_dir": "/remote/device/agents/test1",
             "channels": {
                 "dingtalk": {"enabled": false, "token": "remote-token"},
                 "telegram": {"enabled": true}
@@ -494,7 +491,7 @@ async fn inbound_agent_config_preserves_local_security_and_ignores_remote_securi
         &serde_json::json!({
             "id": "test1",
             "name": "Local Agent",
-            "workspace_dir": data.path().join("workspaces").join("test1").to_string_lossy(),
+            "workspace_dir": data.path().join("agents").join("test1").to_string_lossy(),
             "security": {
                 "tool_guard": {"approval_mode": "custom"}
             }
@@ -508,7 +505,7 @@ async fn inbound_agent_config_preserves_local_security_and_ignores_remote_securi
         serde_json::json!({
             "id": "test1",
             "name": "Remote Agent",
-            "workspace_dir": "/remote/device/workspaces/test1",
+            "workspace_dir": "/remote/device/agents/test1",
             "security": {
                 "tool_guard": {"approval_mode": "strict"}
             }
@@ -544,7 +541,7 @@ async fn inbound_agent_config_preserves_local_acp_runner_command_args_env() {
         &serde_json::json!({
             "id": "test1",
             "name": "Local Agent",
-            "workspace_dir": data.path().join("workspaces").join("test1").to_string_lossy(),
+            "workspace_dir": data.path().join("agents").join("test1").to_string_lossy(),
             "acp": {
                 "agents": {
                     "coder": {
@@ -566,7 +563,7 @@ async fn inbound_agent_config_preserves_local_acp_runner_command_args_env() {
         serde_json::json!({
             "id": "test1",
             "name": "Remote Agent",
-            "workspace_dir": "/remote/device/workspaces/test1",
+            "workspace_dir": "/remote/device/agents/test1",
             "acp": {
                 "agents": {
                     "coder": {
@@ -670,7 +667,7 @@ async fn delete_removes_agent_file_and_registry_entry() {
         serde_json::json!({
             "id": "test1",
             "name": "Test Agent",
-            "workspace_dir": "/remote/device/workspaces/test1",
+            "workspace_dir": "/remote/device/agents/test1",
             "enabled": true
         }),
         "device-a",
@@ -711,7 +708,7 @@ async fn stale_agent_delete_does_not_remove_newer_agent_config() {
         serde_json::json!({
             "id": "test1",
             "name": "Newer Agent",
-            "workspace_dir": "/remote/device/workspaces/test1",
+            "workspace_dir": "/remote/device/agents/test1",
             "enabled": true
         }),
         "device-b",
@@ -753,7 +750,7 @@ async fn duplicate_agent_upsert_is_idempotent() {
         serde_json::json!({
             "id": "test1",
             "name": "Test Agent",
-            "workspace_dir": "/remote/device/workspaces/test1",
+            "workspace_dir": "/remote/device/agents/test1",
             "enabled": true
         }),
         "device-a",

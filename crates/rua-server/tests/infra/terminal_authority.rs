@@ -2007,7 +2007,7 @@ async fn mobile_terminal_defaults_to_debian_and_rejects_host_profiles() {
     ] {
         std::fs::write(file, b"").unwrap();
     }
-    let workspace = data.join("home/.rua/workspaces/default");
+    let workspace = data.join("home/.rua/agents/default");
     std::fs::create_dir_all(&workspace).unwrap();
     let _profile = EnvGuard::set("RUA_HOST_PROFILE", "mobile-apk");
     let _native = EnvGuard::set("RUA_ANDROID_NATIVE_DIR", &native);

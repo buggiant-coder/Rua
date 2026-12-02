@@ -40,7 +40,7 @@ async fn chat_rule_snapshots_recover_grants_and_clears_from_the_authority() {
     let chat_dir = |root: &std::path::Path| {
         rua_core::ChatStore::resolve(root, address.clone())
             .root()
-            .join("sessions/rules-chat")
+            .join("rules-chat")
     };
     let dir = chat_dir(source.path());
     std::fs::create_dir_all(&dir).unwrap();
@@ -257,13 +257,10 @@ async fn scoped_round_trip_preserves_unified_chat_fields_and_compact_assignment(
             .unwrap();
         assert_eq!(header.agent_id, "agent-a");
         assert_eq!(header.project_id.as_deref(), *project_id);
+        // A Project supplies resource context; it does not pin execution.
         assert_eq!(
-            header.extra["chat_policy"]["authority_placement"],
-            if project_id.is_some() {
-                "fixed"
-            } else {
-                "selectable"
-            }
+            header.extra["chat_policy"]["authority_placement"], "selectable",
+            "project {project_id:?} must not revive the retired fixed placement rule"
         );
         assert_eq!(header.extra["future_field"]["preserve"], true);
         assert_eq!(
@@ -455,10 +452,7 @@ fn placement(device: &str) -> serde_json::Value {
 }
 
 fn seed_placement(workspace: &std::path::Path, chat_id: &str, device: &str) {
-    let path = workspace
-        .join("sessions")
-        .join(chat_id)
-        .join("session.json");
+    let path = workspace.join(chat_id).join("session.json");
     let mut header: serde_json::Value = std::fs::read(&path)
         .ok()
         .and_then(|bytes| serde_json::from_slice(&bytes).ok())
@@ -616,7 +610,7 @@ async fn create_history_replacement_record_for_address(
 async fn export_reads_directory_backed_evergreen_chat_files() {
     let data = tempfile::tempdir().unwrap();
     let workspace = workspace_dir(data.path());
-    let chat_dir = workspace.join("sessions").join("chat-a");
+    let chat_dir = workspace.join("chat-a");
     std::fs::create_dir_all(chat_dir.join("messages")).unwrap();
     std::fs::create_dir_all(chat_dir.join("checkpoints")).unwrap();
     std::fs::create_dir_all(chat_dir.join("projection_cache")).unwrap();
@@ -793,7 +787,6 @@ async fn export_and_inbound_apply_roundtrip_ready_and_rejected_history_replaceme
         create_history_replacement_record(&source_workspace, "chat-rejected", true).await;
     std::fs::write(
         source_workspace
-            .join("sessions")
             .join("chat-ready")
             .join("history_replacements")
             .join("in-flight.tmp"),
@@ -913,8 +906,7 @@ async fn project_history_replacement_roundtrips_with_project_scope() {
     assert!(
         !target_data
             .path()
-            .join("workspaces/default")
-            .join("sessions")
+            .join("agents/default")
             .join("chat-project")
             .join(&relative)
             .exists(),
@@ -968,7 +960,6 @@ async fn inbound_rejects_tampered_or_noncanonical_history_replacement_records() 
         "tampered replacement must be classified as a permanent invalid payload: {error}"
     );
     assert!(!workspace_dir(target_data.path())
-        .join("sessions")
         .join("chat-tampered")
         .join("history_replacements")
         .join(format!("{}.json", record.record_id))
@@ -1031,7 +1022,6 @@ async fn inbound_consumes_superseded_history_replacement_format_without_material
     let second = registry.apply_change(&change, &merge_store).await.unwrap();
     assert_eq!(second.status, RegistryApplyStatus::AlreadyApplied);
     assert!(!workspace_dir(target_data.path())
-        .join("sessions")
         .join("chat-legacy")
         .join("history_replacements")
         .join(format!("{}.json", record.record_id))
@@ -1146,7 +1136,6 @@ async fn inbound_writes_evergreen_files_without_legacy_flat_session() {
 
     assert_eq!(result.status, RegistryApplyStatus::Applied);
     let header_path = workspace_dir(data.path())
-        .join("sessions")
         .join("chat-a")
         .join("session.json");
     let header: serde_json::Value =
@@ -1154,7 +1143,6 @@ async fn inbound_writes_evergreen_files_without_legacy_flat_session() {
     assert_eq!(header["title"], "Remote");
     assert!(
         !workspace_dir(data.path())
-            .join("sessions")
             .join("default_chat-a.json")
             .exists(),
         "Evergreen v4 apply must not create legacy flat session files"
@@ -1197,10 +1185,7 @@ async fn project_tombstone_rejects_later_evergreen_snapshot() {
             .status,
         RegistryApplyStatus::Applied
     );
-    assert!(!data
-        .path()
-        .join("chats/sessions/chat-a/session.json")
-        .exists());
+    assert!(!data.path().join("chats/chat-a/session.json").exists());
     assert_eq!(
         merge_store
             .get_record_cursor("evergreen_chat:chats/chat-a/session")
@@ -1251,7 +1236,6 @@ async fn inbound_message_log_unions_local_and_remote_entries() {
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
     let message_path = workspace_dir(data.path())
-        .join("sessions")
         .join("chat-a")
         .join("messages")
         .join("000000000000.jsonl");
@@ -1294,7 +1278,6 @@ async fn inbound_file_delete_removes_evergreen_file() {
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
     let header_path = workspace_dir(data.path())
-        .join("sessions")
         .join("chat-a")
         .join("session.json");
     rua_config::atomic_write_json(
@@ -1365,7 +1348,6 @@ async fn stale_file_delete_does_not_remove_newer_evergreen_file() {
         Err(rua_sync::SyncError::PendingChatPlacement { .. })
     ));
     let header_path = workspace_dir(data.path())
-        .join("sessions")
         .join("chat-a")
         .join("session.json");
     let header: serde_json::Value =
@@ -1407,7 +1389,6 @@ async fn stale_session_snapshot_does_not_rollback_newer_header() {
 
     assert_eq!(result.status, RegistryApplyStatus::Skipped);
     let header_path = workspace_dir(data.path())
-        .join("sessions")
         .join("chat-a")
         .join("session.json");
     let header: serde_json::Value =
@@ -1505,7 +1486,6 @@ async fn older_message_log_still_unions_new_entries() {
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
     let message_path = workspace_dir(data.path())
-        .join("sessions")
         .join("chat-a")
         .join("messages")
         .join("000000000000.jsonl");
@@ -1577,7 +1557,6 @@ async fn inbound_projection_cache_record_is_ignored_and_does_not_poison_inbox() 
     assert!(merge_store.has_applied_op(&change.op_id).unwrap());
     assert!(
         !workspace_dir(data.path())
-            .join("sessions")
             .join("chat-a")
             .join("projection_cache")
             .join("cache.json")
@@ -1590,7 +1569,7 @@ async fn inbound_projection_cache_record_is_ignored_and_does_not_poison_inbox() 
 fn snapshot_changes_use_v4_domain_and_stable_record_ids() {
     let data = tempfile::tempdir().unwrap();
     let workspace = workspace_dir(data.path());
-    let chat_dir = workspace.join("sessions").join("chat-a");
+    let chat_dir = workspace.join("chat-a");
     std::fs::create_dir_all(&chat_dir).unwrap();
     rua_config::atomic_write_json(
         &chat_dir.join("session.json"),

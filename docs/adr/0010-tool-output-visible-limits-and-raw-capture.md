@@ -87,7 +87,7 @@ Model Call 中的内容，而不只检查内部 DTO：覆盖正常、失败、�
 
 当 `tool_result_store_dir` 可用且 tool call 有稳定 id 时，processor 将完整
 one-shot 文本或 stdout/stderr capture files 保存到 `ToolCallArchive`。
-archive key 从 tool-use identity 派生。
+archive key 从 tool-use identity 派生，在所属 Chat 与实际执行设备内解析。前台和有 Chat 归属的后台调用使用本机 `chats/<chat-id>/tool_call_logs/`。Sync 和 Authority handoff 只带可见结果与引用，原始输出留在执行设备。另一设备在原 Chat 授权范围内，可凭调用引用向在线的执行设备按需回读片段。执行设备离线时返回原文不可用，已保存的可见结果仍能阅读；重连后可重试。见 [ADR 0061](0061-rua-storage-layout-and-clean-start.md)。
 
 Archive 当前是文本 recall seam，不持久化 image、audio、file reference 等
 非文本 `ContentPart`。这些 part 在当前 `ToolResult` 的文本压缩过程中必须

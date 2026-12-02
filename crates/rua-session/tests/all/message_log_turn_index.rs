@@ -550,9 +550,7 @@ async fn workspace_store_reads_bounded_sequence_range_without_parsing_older_chun
             .unwrap();
     }
 
-    let first_chunk = dir
-        .path()
-        .join("sessions/chat-1/messages/000000000000.jsonl");
+    let first_chunk = dir.path().join("chat-1/messages/000000000000.jsonl");
     std::fs::write(first_chunk, "{not valid json").unwrap();
 
     let page = store.read_message_range("chat-1", 3, 2).await.unwrap();
@@ -590,9 +588,7 @@ async fn workspace_store_appends_without_reparsing_committed_turns() {
             .unwrap();
     }
 
-    let first_chunk = dir
-        .path()
-        .join("sessions/chat-1/messages/000000000000.jsonl");
+    let first_chunk = dir.path().join("chat-1/messages/000000000000.jsonl");
     std::fs::write(first_chunk, "{not valid json").unwrap();
 
     let appended = store
@@ -641,7 +637,7 @@ async fn workspace_store_does_not_reuse_sequence_when_header_watermark_lags_log(
     stale_header.message_log.latest_sequence = 1;
     stale_header.message_log.allocated_sequence = 1;
     store.save_chat_header(&stale_header).await.unwrap();
-    let turn_index_path = dir.path().join("sessions/chat-1/turn_index.json");
+    let turn_index_path = dir.path().join("chat-1/turn_index.json");
     let mut stale_index: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&turn_index_path).unwrap()).unwrap();
     stale_index["turns"][0]["last_sequence"] = serde_json::json!(1);
@@ -824,9 +820,7 @@ async fn workspace_store_sequence_range_keeps_end_message_after_duplicate_sequen
         .await
         .unwrap();
 
-    let chunk_path = dir
-        .path()
-        .join("sessions/chat-1/messages/000000000000.jsonl");
+    let chunk_path = dir.path().join("chat-1/messages/000000000000.jsonl");
     let content = std::fs::read_to_string(&chunk_path).unwrap();
     let mut lines = content.lines();
     let first = lines.next().unwrap();

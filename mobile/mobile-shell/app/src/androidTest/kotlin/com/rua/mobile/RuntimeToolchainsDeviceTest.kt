@@ -43,7 +43,7 @@ class RuntimeToolchainsDeviceTest {
         val backup = File(tools.parentFile, "fixture-backup-${java.util.UUID.randomUUID()}")
         val base = File(root, ".rua-runtime-ready")
         val installedAt = base.lastModified()
-        val sentinel = File(context.filesDir, "home/.rua/workspaces/default/skill-dependency-sentinel")
+        val sentinel = File(context.filesDir, "home/.rua/agents/default/skill-dependency-sentinel")
         LinuxRuntimeInstaller.atomicText(sentinel, "preserve")
         check(tools.renameTo(backup))
         try {

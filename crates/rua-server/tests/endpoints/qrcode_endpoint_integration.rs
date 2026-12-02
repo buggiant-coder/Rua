@@ -44,7 +44,7 @@ impl QRCodeAuthHandler for FakeHandler {
 
 fn build_state() -> (AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     (state, tmp)
 }

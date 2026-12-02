@@ -11,7 +11,7 @@
 执行路径。
 
 当前产品还允许默认 Agent 配置作为其它 Agent 文件的 overlay 基础，
-并通过 Cell Store 从 `workspaces/{agent_id}/agent.json` 读取。
+并通过 Cell Store 从 `agents/{agent_id}/agent.json` 读取。
 调用方如果分别查询 profile 与 running，会在 reload 或并发更新时组合出
 不同版本的数据。
 
@@ -88,7 +88,7 @@ registry cache 以 Agent id 保存完整 `ResolvedAgent`。reload 必须整体�
 
 ### 5. Security Profile 保持正交
 
-Agent Security Profile 是 `workspaces/{id}/security.json` 中的
+Agent Security Profile 是 `agents/{id}/security.json` 中的
 独立 per-Agent artifact。它由 `rua-security` 的 Tool Guard/Approval
 配置物化路径读取，不属于 `ResolvedAgent`。实际执行使用 Chat/Turn 中已物化的
 授权策略；Agent 文件是默认来源而非已有 Chat 的动态策略依赖。

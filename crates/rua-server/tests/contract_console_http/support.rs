@@ -30,7 +30,7 @@ pub fn build_app_with_console_facade(facade: Arc<dyn ConsoleChatFacade>) -> Test
 
 fn build_app_internal(facade: Option<Arc<dyn ConsoleChatFacade>>) -> TestApp {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("workspace dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("workspace dir");
     let mut state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Test);
     if let Some(facade) = facade {
         state.console_facade = facade;

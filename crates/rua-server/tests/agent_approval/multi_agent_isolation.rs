@@ -27,7 +27,7 @@ fn setup_two_agent_state() -> (TempDir, AppState) {
     .expect("write config.json");
 
     for agent in ["a", "b"] {
-        let ws = data_dir.join("workspaces").join(agent);
+        let ws = data_dir.join("agents").join(agent);
         std::fs::create_dir_all(&ws).expect("mkdir workspace");
         let src = std::path::Path::new(FIXTURE_DIR)
             .join(agent)

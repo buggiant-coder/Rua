@@ -486,6 +486,18 @@ impl ProjectPlacementService {
             .begin_lifecycle_transition(project_id)
             .map_err(map_project_error)?;
         let result = async {
+            let already_finalized = self
+                .catalog
+                .get(project_id)
+                .map_err(map_project_error)?
+                .is_none();
+            if !already_finalized {
+                state
+                    .conversation_input_intake
+                    .reject_pinned_project_chats(project_id)
+                    .await
+                    .map_err(ProjectPlacementError::Conflict)?;
+            }
             let preparation = self
                 .catalog
                 .begin_permanent_delete(project_id)

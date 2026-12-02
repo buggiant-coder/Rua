@@ -50,12 +50,12 @@ async fn full_export_filters_fresh_seed_and_exports_after_user_modification() {
     write_file(data.path(), "prompt_library/seed.md", "custom prompt");
     write_json(
         data.path(),
-        "workspaces/default/agent.json",
+        "agents/default/agent.json",
         &serde_json::json!({"id": "default", "name": "Customized"}),
     );
     write_file(
         data.path(),
-        "workspaces/default/prompts/AGENT.md",
+        "agents/default/prompts/AGENT.md",
         "custom agent prompt",
     );
     write_file(
@@ -65,7 +65,7 @@ async fn full_export_filters_fresh_seed_and_exports_after_user_modification() {
     );
     write_file(
         data.path(),
-        "workspaces/default/skills/guidance/SKILL.md",
+        "agents/default/skills/guidance/SKILL.md",
         "custom workspace skill",
     );
     write_json(
@@ -148,18 +148,14 @@ fn write_seeded_device_state(data_dir: &std::path::Path) {
     write_file(data_dir, "prompt_library/untracked.md", "ordinary prompt");
     write_json(
         data_dir,
-        "workspaces/default/agent.json",
+        "agents/default/agent.json",
         &serde_json::json!({"id": "default", "name": "Default"}),
     );
-    write_file(
-        data_dir,
-        "workspaces/default/prompts/AGENT.md",
-        "agent prompt",
-    );
+    write_file(data_dir, "agents/default/prompts/AGENT.md", "agent prompt");
     write_file(data_dir, "skill_pool/guidance/SKILL.md", "pool skill");
     write_file(
         data_dir,
-        "workspaces/default/skills/guidance/SKILL.md",
+        "agents/default/skills/guidance/SKILL.md",
         "workspace skill",
     );
     write_json(
@@ -198,8 +194,8 @@ fn write_seeded_device_state(data_dir: &std::path::Path) {
         "agent:default",
         "agent_seed_catalog",
         &[
-            "workspaces/default/agent.json",
-            "workspaces/default/prompts/AGENT.md",
+            "agents/default/agent.json",
+            "agents/default/prompts/AGENT.md",
         ],
     )
     .unwrap();
@@ -214,7 +210,7 @@ fn write_seeded_device_state(data_dir: &std::path::Path) {
         data_dir,
         "workspace_skill:default:guidance",
         "agent_seed_catalog",
-        &["workspaces/default/skills/guidance/SKILL.md"],
+        &["agents/default/skills/guidance/SKILL.md"],
     )
     .unwrap();
     rua_core::seed_manifest::record_seed_entry(

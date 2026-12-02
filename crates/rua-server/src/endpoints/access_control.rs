@@ -127,7 +127,7 @@ pub fn agent_scoped_router() -> Router<AppState> {
 }
 
 fn store_for(state: &AppState, agent_id: &str) -> AccessControlStore {
-    AccessControlStore::for_workspace(&state.rua_root.join("workspaces").join(agent_id))
+    AccessControlStore::for_workspace(&state.rua_root.join("agents").join(agent_id))
 }
 
 fn ok_count(count: usize) -> Response {

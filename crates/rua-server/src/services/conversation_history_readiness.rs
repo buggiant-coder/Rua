@@ -14,7 +14,9 @@ use crate::services::conversation_manifest::{
     load_conversation_manifest, ConversationManifest, ConversationManifestMismatch,
 };
 use crate::services::device_command_bus::{SyncTransferDeviceAction, SyncTransferDeviceCommand};
-use crate::services::sync_transfer::{build_transfer_inventory, command_remote_chat_gap_to};
+use crate::services::sync_transfer::{
+    build_transfer_inventory, command_remote_chat_gap_to, is_chat_transfer_excluded,
+};
 
 const HISTORY_SYNC_ATTEMPTS: usize = 3;
 const HISTORY_SYNC_TIMEOUT: Duration = Duration::from_secs(10);
@@ -171,7 +173,7 @@ pub async fn ensure_conversation_history_ready_via_device_session(
         .root()
         .to_path_buf();
     let store = WorkspaceSessionStore::new(&workspace_dir);
-    tokio::fs::create_dir_all(store.sessions_dir())
+    tokio::fs::create_dir_all(store.chat_root())
         .await
         .map_err(|error| format!("create target sessions directory: {error}"))?;
     let _chat_guard = store.lock_chat_storage(request.chat_id).await;
@@ -209,8 +211,10 @@ pub async fn ensure_conversation_history_ready_via_device_session(
     }
 
     let target_inventory = if store.chat_dir(request.chat_id).exists() {
-        build_transfer_inventory(&[store.chat_dir(request.chat_id)])
-            .map_err(|error| error.to_string())?
+        let mut inventory = build_transfer_inventory(&[store.chat_dir(request.chat_id)])
+            .map_err(|error| error.to_string())?;
+        inventory.retain(|entry| !is_chat_transfer_excluded(&entry.relative_path));
+        inventory
     } else {
         Vec::new()
     };
@@ -229,7 +233,7 @@ pub async fn ensure_conversation_history_ready_via_device_session(
             expected_authority_epoch: request.expected_authority_epoch,
             required_manifest: Box::new(request.requirement.clone()),
             transfer_target_device_id: request.target_device_id.to_string(),
-            target_dir: store.sessions_dir().to_string_lossy().into_owned(),
+            target_dir: store.chat_root().to_string_lossy().into_owned(),
             target_inventory,
         },
     };

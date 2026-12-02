@@ -144,7 +144,7 @@ before mutation and leaves the sync cursor unadvanced.
 - Retrieval remains useful without an embedding provider.
 - Device-specific resources do not masquerade as local on another Device.
 - AutoDream has explicit maintenance targets without owning raw conversations.
-- Schema and migration tests are required as the Aggregate evolves.
+- Verify fresh schema creation, current records and restart under ADR 0061. Pre-reset subject/title conversion and its fixtures are retired.
 
 ## Rejected alternatives
 

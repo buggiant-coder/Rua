@@ -19,7 +19,7 @@ pub struct TestApp {
 
 pub fn build_app() -> TestApp {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("default workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Test);
     let app = Router::new()
         .merge(chats::router())

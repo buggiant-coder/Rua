@@ -5523,14 +5523,14 @@ async fn metadata_get_reads_archived_chat_without_opening_history_or_agent_works
     create_agent(&test.app, other_id, "Metadata other").await;
     let chat_id = "00000000-0000-4000-8000-000000000913";
     let workspace = test.state.rua_root.join("chats");
-    let other_workspace = test.state.rua_root.join("workspaces").join(other_id);
+    let other_workspace = test.state.rua_root.join("agents").join(other_id);
     let uri = format!("/api/chats/{chat_id}/metadata");
 
     let missing = request(&test.app, Method::GET, &uri, None, None).await;
     assert_eq!(missing.status(), StatusCode::NOT_FOUND);
     assert!(read_json(missing).await["detail"].is_string());
     assert!(!workspace.join("chat-index.sqlite").exists());
-    assert!(!workspace.join("sessions").join(chat_id).exists());
+    assert!(!workspace.join(chat_id).exists());
 
     let now = Utc::now();
     chat_index::insert(
@@ -5552,7 +5552,7 @@ async fn metadata_get_reads_archived_chat_without_opening_history_or_agent_works
     )
     .await
     .unwrap();
-    let history_path = workspace.join("sessions").join(chat_id);
+    let history_path = workspace.join(chat_id);
     std::fs::create_dir_all(history_path.parent().unwrap()).unwrap();
     std::fs::write(&history_path, b"not a conversation directory").unwrap();
     let response = request(&test.app, Method::GET, &uri, None, Some("default")).await;
@@ -5585,7 +5585,7 @@ async fn metadata_get_reads_archived_chat_without_opening_history_or_agent_works
     assert!(!test
         .state
         .rua_root
-        .join("workspaces/metadata-unregistered")
+        .join("agents/metadata-unregistered")
         .exists());
 }
 #[tokio::test]

@@ -19,7 +19,7 @@ fn hlc(wall_ms: u64) -> HlcTimestamp {
 
 fn root_file(data_dir: &std::path::Path, agent_id: &str, filename: &str) -> std::path::PathBuf {
     data_dir
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .join("prompts")
         .join(filename)
@@ -32,7 +32,7 @@ fn subdir_file(
     filename: &str,
 ) -> std::path::PathBuf {
     data_dir
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .join("prompts")
         .join(subdir)
@@ -45,9 +45,9 @@ async fn export_reads_agent_prompt_root_markdown_files_only() {
     let prompt = root_file(data.path(), "default", "AGENT.md");
     std::fs::create_dir_all(prompt.parent().unwrap()).unwrap();
     std::fs::write(&prompt, "root prompt").unwrap();
-    let memory_md = data.path().join("workspaces/default/MEMORY.md");
+    let memory_md = data.path().join("agents/default/MEMORY.md");
     std::fs::write(&memory_md, "removed memory").unwrap();
-    let memory_dir = data.path().join("workspaces/default/MEMORY");
+    let memory_dir = data.path().join("agents/default/MEMORY");
     std::fs::create_dir_all(&memory_dir).unwrap();
     std::fs::write(memory_dir.join("2026-06-26.md"), "removed daily memory").unwrap();
 
@@ -90,7 +90,7 @@ async fn export_filters_untouched_seeded_workspace_prompt_files() {
         data.path(),
         "agent:default",
         "agent_seed_catalog",
-        &["workspaces/default/prompts/AGENT.md"],
+        &["agents/default/prompts/AGENT.md"],
     )
     .unwrap();
 
@@ -114,7 +114,7 @@ async fn export_keeps_seeded_workspace_prompt_after_modification() {
         data.path(),
         "agent:default",
         "agent_seed_catalog",
-        &["workspaces/default/prompts/AGENT.md"],
+        &["agents/default/prompts/AGENT.md"],
     )
     .unwrap();
     std::fs::write(&seeded, "custom prompt").unwrap();
@@ -128,7 +128,7 @@ async fn export_keeps_seeded_workspace_prompt_after_modification() {
 
     // Restoring the exact seed after deletion must still supersede the tombstone.
     let guard =
-        rua_prompts::agent_files::AgentPromptFileStore::new(data.path().join("workspaces/default"))
+        rua_prompts::agent_files::AgentPromptFileStore::new(data.path().join("agents/default"))
             .lock()
             .await;
     guard.delete("AGENT.md").unwrap();
@@ -198,7 +198,7 @@ async fn inbound_memory_markdown_record_ids_are_rejected() {
     assert!(err
         .to_string()
         .contains("invalid workspace markdown record id"));
-    assert!(!data.path().join("workspaces/default/MEMORY.md").exists());
+    assert!(!data.path().join("agents/default/MEMORY.md").exists());
 }
 
 #[tokio::test]
@@ -369,7 +369,7 @@ fn root_and_subdir_change_helpers_use_agent_prompt_file_domain() {
 async fn offline_rename_exports_stable_delete_and_recreation_rejects_delayed_delete() {
     use rua_prompts::agent_files::AgentPromptFileStore;
     let source = tempfile::tempdir().unwrap();
-    let workspace = source.path().join("workspaces/default");
+    let workspace = source.path().join("agents/default");
     let guard = AgentPromptFileStore::new(&workspace).lock().await;
     let original = guard.write("old.md", "original", false).unwrap();
     let initial = AgentPromptFileSyncAdapter::committed_change("default", original, "source");
@@ -450,7 +450,7 @@ async fn offline_rename_exports_stable_delete_and_recreation_rejects_delayed_del
 async fn offline_delete_blocks_stale_inbound_but_allows_newer_remote_recreation() {
     use rua_prompts::agent_files::AgentPromptFileStore;
     let data = tempfile::tempdir().unwrap();
-    let guard = AgentPromptFileStore::new(data.path().join("workspaces/default"))
+    let guard = AgentPromptFileStore::new(data.path().join("agents/default"))
         .lock()
         .await;
     let initial = guard.write("note.md", "old", false).unwrap();
@@ -506,7 +506,7 @@ async fn stale_sidecar_tombstone_does_not_block_delete_after_local_recreation() 
         hlc(100),
     );
     registry.apply_change(&old_delete, &merge).await.unwrap();
-    let guard = AgentPromptFileStore::new(data.path().join("workspaces/default"))
+    let guard = AgentPromptFileStore::new(data.path().join("agents/default"))
         .lock()
         .await;
     let rebuilt = guard.write("note.md", "rebuilt", false).unwrap();
@@ -543,7 +543,7 @@ async fn recreation_keeps_committed_deletion_fence_against_delayed_upserts() {
                 "local",
             )))
             .unwrap();
-        let store = AgentPromptFileStore::new(data.path().join("workspaces/default"));
+        let store = AgentPromptFileStore::new(data.path().join("agents/default"));
         let guard = store.lock().await;
         let initial = guard.write("note.md", "old", false).unwrap();
         if offline_delete {
@@ -579,7 +579,7 @@ async fn recreation_keeps_committed_deletion_fence_against_delayed_upserts() {
 async fn recreated_snapshot_carries_deletion_fence_across_devices_and_restart() {
     use rua_prompts::agent_files::AgentPromptFileStore;
     let source = tempfile::tempdir().unwrap();
-    let guard = AgentPromptFileStore::new(source.path().join("workspaces/default"))
+    let guard = AgentPromptFileStore::new(source.path().join("agents/default"))
         .lock()
         .await;
     let initial = guard.write("note.md", "old content", false).unwrap();

@@ -501,25 +501,6 @@ async fn tool_task_watch_note_remains_in_model_projection() {
 }
 
 #[tokio::test]
-async fn legacy_header_runtime_notes_are_discarded_on_read() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let store = WorkspaceSessionStore::new(dir.path());
-    let mut header = header("chat-legacy");
-    header.extra.insert(
-        "runtime_notes".to_string(),
-        json!([{"runtime_note_id": "legacy-note"}]),
-    );
-    store.save_chat_header(&header).await.unwrap();
-
-    let loaded = store
-        .load_chat_header("chat-legacy")
-        .await
-        .unwrap()
-        .unwrap();
-    assert!(!loaded.extra.contains_key("runtime_notes"));
-}
-
-#[tokio::test]
 async fn in_progress_turn_queues_runtime_note_until_before_next_model_call() {
     let dir = tempfile::tempdir().expect("tempdir");
     let store = WorkspaceSessionStore::new(dir.path());

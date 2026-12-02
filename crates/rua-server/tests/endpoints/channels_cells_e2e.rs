@@ -18,7 +18,7 @@ use rua_server::AppState;
 
 fn build_state() -> (AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     (state, tmp)
 }
@@ -77,7 +77,7 @@ async fn channels_create_endpoint_persists_then_external_read_sees() {
         .expect("put dingtalk");
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let agent_json_path = tmp.path().join("workspaces/default/agent.json");
+    let agent_json_path = tmp.path().join("agents/default/agent.json");
     let raw = std::fs::read_to_string(&agent_json_path).expect("read agent.json");
     let doc: Value = serde_json::from_str(&raw).expect("parse agent.json");
     assert_eq!(doc["channels"]["dingtalk"]["client_id"], "test_id_123");
@@ -157,7 +157,7 @@ async fn channels_simulated_restart_keeps_config() {
 
     let fresh_cells = AgentCells::new(
         Arc::new(FileSystemCellStore::new()),
-        tmp.path().join("workspaces"),
+        tmp.path().join("agents"),
     );
     let cell = fresh_cells.section::<Value>("default", "channels");
     let read = cell.read().await.unwrap().unwrap();

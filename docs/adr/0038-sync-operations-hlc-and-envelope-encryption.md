@@ -70,6 +70,8 @@ The active NetworkSecret derives one 32-byte SyncKey with HKDF-SHA256. SyncKey
 is held in memory and is not persisted as a separate file. DeviceKey remains a
 different local key for device-local secret envelopes.
 
+For the pre-release cutover in [ADR 0061](0061-rua-storage-layout-and-clean-start.md), form a fresh network and pair Devices into it. Drop the historical product-name derivation constraint and its compatibility vectors. Use one current derivation on all participants. Normal restart reuses the active network.
+
 ### D5 - Envelope Cipher protects stored replication content
 
 Before a SyncChange or sync-owned blob enters iroh-docs or iroh-blobs, it is

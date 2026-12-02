@@ -38,7 +38,7 @@ fn workspace_skill_dir(
     name: &str,
 ) -> std::path::PathBuf {
     data_dir
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .join("skills")
         .join(name)
@@ -161,7 +161,7 @@ async fn export_filters_untouched_seeded_workspace_skill_records() {
         data.path(),
         "workspace_skill:default:guidance",
         "agent_seed_catalog",
-        &["workspaces/default/skills/guidance/SKILL.md"],
+        &["agents/default/skills/guidance/SKILL.md"],
     )
     .unwrap();
 
@@ -196,7 +196,7 @@ async fn workspace_snapshot_and_apply_preserve_manifest_entry() {
     std::fs::write(remote_dir.join("SKILL.md"), "workspace secret").unwrap();
     let manifest_path = remote
         .path()
-        .join("workspaces")
+        .join("agents")
         .join("agent1")
         .join("skill.json");
     std::fs::write(
@@ -236,7 +236,7 @@ async fn workspace_snapshot_and_apply_preserve_manifest_entry() {
         "workspace secret"
     );
     let local_manifest: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(data.path().join("workspaces/agent1/skill.json")).unwrap(),
+        &std::fs::read_to_string(data.path().join("agents/agent1/skill.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(
@@ -255,11 +255,7 @@ async fn workspace_delete_removes_skill_dir_and_manifest_entry() {
     registry.register(adapter).unwrap();
     let dir = workspace_skill_dir(data.path(), "agent1", "writer");
     std::fs::create_dir_all(&dir).unwrap();
-    let manifest_path = data
-        .path()
-        .join("workspaces")
-        .join("agent1")
-        .join("skill.json");
+    let manifest_path = data.path().join("agents").join("agent1").join("skill.json");
     std::fs::write(
         &manifest_path,
         serde_json::to_vec_pretty(&serde_json::json!({
@@ -458,7 +454,7 @@ async fn stale_workspace_skill_delete_does_not_remove_newer_skill_or_manifest_en
     std::fs::create_dir_all(&remote_dir).unwrap();
     std::fs::write(remote_dir.join("SKILL.md"), "newer workspace skill").unwrap();
     std::fs::write(
-        remote.path().join("workspaces/agent1/skill.json"),
+        remote.path().join("agents/agent1/skill.json"),
         serde_json::to_vec_pretty(&serde_json::json!({
             "skills": {"writer": {"enabled": true, "config": {"tone": "newer"}}}
         }))
@@ -501,7 +497,7 @@ async fn stale_workspace_skill_delete_does_not_remove_newer_skill_or_manifest_en
         "newer workspace skill"
     );
     let local_manifest: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(data.path().join("workspaces/agent1/skill.json")).unwrap(),
+        &std::fs::read_to_string(data.path().join("agents/agent1/skill.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(

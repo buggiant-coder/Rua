@@ -120,7 +120,7 @@ async fn standalone_switch_replaces_agent_contribution_and_preserves_chat_settin
     assert_eq!(
         original_cwd["path"],
         json!(rua_core::RuaRoot::new(&test.state.rua_root)
-            .managed_chat_directory(chat_id, original_cwd["device_id"].as_str().unwrap())
+            .managed_chat_directory(chat_id)
             .unwrap())
     );
 

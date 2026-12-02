@@ -4,9 +4,9 @@ use rua_skills::{lock_path_for, ManifestLock};
 
 #[test]
 fn lock_path_for_uses_dot_prefix_and_lock_suffix() {
-    let json = PathBuf::from("/tmp/workspaces/a1/skill.json");
+    let json = PathBuf::from("/tmp/agents/a1/skill.json");
     let lock = lock_path_for(&json);
-    assert_eq!(lock, PathBuf::from("/tmp/workspaces/a1/.skill.json.lock"));
+    assert_eq!(lock, PathBuf::from("/tmp/agents/a1/.skill.json.lock"));
 }
 
 #[test]

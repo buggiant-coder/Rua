@@ -147,7 +147,7 @@ impl WorkspaceWorkAuthority {
         for chat in chats {
             let address = ChatAddress::new(chat.id);
             let references = match rua_session::task_refs::ChatTaskRef::list(
-                &workspace.sessions_dir().join(address.chat_id().as_str()),
+                &workspace.as_path().join(address.chat_id().as_str()),
                 address.chat_id().as_str(),
             ) {
                 Ok(references) => references,

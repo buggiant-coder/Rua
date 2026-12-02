@@ -171,7 +171,7 @@ async fn installed_market_meta_surfaces_in_workspace_and_pool_lists() {
     let workspace_skill_dir = test
         .tmp
         .path()
-        .join("workspaces")
+        .join("agents")
         .join("skills_alpha")
         .join("skills")
         .join("meta-skill");
@@ -195,7 +195,7 @@ async fn installed_market_meta_surfaces_in_workspace_and_pool_lists() {
     let workspace_manifest_path = test
         .tmp
         .path()
-        .join("workspaces")
+        .join("agents")
         .join("skills_alpha")
         .join("skill.json");
     let mut workspace_manifest: Value = serde_json::from_slice(
@@ -288,7 +288,7 @@ async fn upload_workspace_market_skill_to_pool_preserves_install_meta() {
     let workspace_skill_dir = test
         .tmp
         .path()
-        .join("workspaces")
+        .join("agents")
         .join("skills_alpha")
         .join("skills")
         .join("upload-meta-skill");

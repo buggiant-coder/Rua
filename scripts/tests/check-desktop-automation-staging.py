@@ -7,6 +7,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import tarfile
 import tempfile
@@ -62,6 +63,26 @@ def archive_server(body, truncated_requests=0):
 
 
 class ArchiveDownloadTests(unittest.TestCase):
+    def test_github_mirror_rewrites_only_github_downloads(self):
+        with patch.dict(os.environ, {staging.GITHUB_MIRROR_ENV: "https://gh-proxy.com/"}, clear=False):
+            self.assertEqual(
+                staging.github_mirror_url("https://github.com/trycua/cua/releases/download/v1/file.tar.gz"),
+                "https://gh-proxy.com/https://github.com/trycua/cua/releases/download/v1/file.tar.gz",
+            )
+            self.assertEqual(
+                staging.github_mirror_url("https://codeload.github.com/vercel-labs/agent-browser/tar.gz/abc"),
+                "https://gh-proxy.com/https://codeload.github.com/vercel-labs/agent-browser/tar.gz/abc",
+            )
+            self.assertEqual(
+                staging.github_mirror_url("https://example.com/driver.tar.gz"),
+                "https://example.com/driver.tar.gz",
+            )
+        with patch.dict(os.environ, {staging.GITHUB_MIRROR_ENV: ""}, clear=False):
+            self.assertEqual(
+                staging.github_mirror_url("https://github.com/trycua/cua"),
+                "https://github.com/trycua/cua",
+            )
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)

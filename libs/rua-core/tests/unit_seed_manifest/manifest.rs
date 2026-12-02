@@ -10,7 +10,7 @@ use tempfile::TempDir;
 fn record_seed_entry_persists_entry_and_file_hashes() {
     let tmp = TempDir::new().unwrap();
     let data_dir = tmp.path();
-    let agent_json = data_dir.join("workspaces/rua_qa/agent.json");
+    let agent_json = data_dir.join("agents/rua_qa/agent.json");
     fs::create_dir_all(agent_json.parent().unwrap()).unwrap();
     fs::write(&agent_json, br#"{"id":"rua_qa"}"#).unwrap();
 
@@ -18,17 +18,17 @@ fn record_seed_entry_persists_entry_and_file_hashes() {
         data_dir,
         "agent:rua_qa",
         "agent_seed_catalog",
-        &["workspaces/rua_qa/agent.json"],
+        &["agents/rua_qa/agent.json"],
     )
     .expect("record seed");
 
     let manifest = read_manifest(data_dir).unwrap().expect("manifest exists");
     assert_eq!(manifest.version, 1);
     assert!(manifest.entries.contains_key("agent:rua_qa"));
-    assert!(manifest.files.contains_key("workspaces/rua_qa/agent.json"));
+    assert!(manifest.files.contains_key("agents/rua_qa/agent.json"));
     assert_eq!(
         manifest.entries["agent:rua_qa"].paths,
-        vec!["workspaces/rua_qa/agent.json"]
+        vec!["agents/rua_qa/agent.json"]
     );
     assert!(manifest_path(data_dir).is_file());
 }

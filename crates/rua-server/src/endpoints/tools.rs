@@ -153,7 +153,7 @@ fn parse_async_execution_body(body: Bytes) -> Result<dto::ToolAsyncExecutionRequ
 async fn publish_agent_config_after_tools_write(state: &AppState, agent_id: &str) {
     let path = state
         .rua_root
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .join("agent.json");
     publish_agent_config_file_committed(state, agent_id, &path, "tools agent config").await;

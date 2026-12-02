@@ -40,7 +40,7 @@ impl SecurityConfigStore {
 
     fn agent_security_path(&self, agent_id: &str) -> PathBuf {
         self.data_dir
-            .join("workspaces")
+            .join("agents")
             .join(agent_id)
             .join("security.json")
     }

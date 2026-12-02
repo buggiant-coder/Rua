@@ -49,7 +49,7 @@ async fn update_heartbeat(
         Ok(config) => {
             let path = state
                 .rua_root
-                .join("workspaces")
+                .join("agents")
                 .join(&ctx.agent_id)
                 .join("agent.json");
             publish_agent_config_file_committed(

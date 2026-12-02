@@ -30,7 +30,7 @@ async fn cron_state_returns_durable_channel_dispatch_history() {
         Arc::clone(&app.state.cron_scheduler),
         app.state
             .rua_root
-            .join("workspaces")
+            .join("agents")
             .join(agent_id)
             .join("jobs.json"),
     );

@@ -24,7 +24,7 @@ pub fn router() -> Router<AppState> {
 }
 
 fn workspace_dir_for(state: &AppState, agent_id: &str) -> PathBuf {
-    state.rua_root.join("workspaces").join(agent_id)
+    state.rua_root.join("agents").join(agent_id)
 }
 
 fn driver_for(state: &AppState, agent_id: Option<&str>) -> WorkspaceImportExport {

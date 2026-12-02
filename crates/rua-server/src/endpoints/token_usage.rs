@@ -44,7 +44,7 @@ fn run_query_with_filter(query: &StoreQuery, filter: TokenUsageFilter) -> Respon
             }
             (StatusCode::OK, Json(json)).into_response()
         }
-        Err(e) => ApiError::Internal(format!("failed to read token_usage_ledger.json: {e}"))
+        Err(e) => ApiError::Internal(format!("failed to query the token usage ledger: {e}"))
             .into_response(),
     }
 }
@@ -75,7 +75,7 @@ async fn get_usage_details(
                 records.into_iter().map(Into::into).collect();
             (StatusCode::OK, Json(response)).into_response()
         }
-        Err(e) => ApiError::Internal(format!("failed to read token_usage_ledger.json: {e}"))
+        Err(e) => ApiError::Internal(format!("failed to query the token usage ledger: {e}"))
             .into_response(),
     }
 }
@@ -161,7 +161,7 @@ async fn get_usage_by_date(
             items.sort_by(|a, b| a.date.cmp(&b.date));
             (StatusCode::OK, Json(items)).into_response()
         }
-        Err(e) => ApiError::Internal(format!("failed to read token_usage_ledger.json: {e}"))
+        Err(e) => ApiError::Internal(format!("failed to query the token usage ledger: {e}"))
             .into_response(),
     }
 }

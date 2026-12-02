@@ -52,7 +52,7 @@ impl TaskRunner for ImmediateTaskRunner {
 
 fn build_state(sync_enabled: bool, with_network: bool) -> (AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed workspace");
     std::fs::create_dir_all(tmp.path().join("secret/providers/providers"))
         .expect("seed providers dir");
 
@@ -360,7 +360,7 @@ async fn permanent_project_delete_publishes_chat_and_project_tombstones_in_one_b
     let scope_root = ChatStore::resolve(&state.rua_root, address.clone())
         .root()
         .to_path_buf();
-    let chat_dir = scope_root.join("sessions").join(address.chat_id().as_str());
+    let chat_dir = scope_root.join(address.chat_id().as_str());
     std::fs::create_dir_all(chat_dir.join("messages")).unwrap();
     rua_config::atomic_write_json(
         &chat_dir.join("session.json"),
@@ -1419,10 +1419,7 @@ async fn publication_seam_preserves_large_daily_change_sets() {
         .save_chat_header(&header)
         .await
         .unwrap();
-    let messages_dir = workspace_dir
-        .join("sessions")
-        .join(chat_id)
-        .join("messages");
+    let messages_dir = workspace_dir.join(chat_id).join("messages");
     std::fs::create_dir_all(&messages_dir).expect("messages dir");
     for idx in 0..100 {
         let message = json!({

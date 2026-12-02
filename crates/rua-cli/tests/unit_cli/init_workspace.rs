@@ -7,16 +7,16 @@ fn init_creates_workspace_structure() {
 
     run(InitArgs {}, &target).unwrap();
 
-    assert!(target.join("workspaces").is_dir());
+    assert!(target.join("agents").is_dir());
     assert!(target.join("local_models").is_dir());
     assert!(target.join("envs.json").is_file());
-    assert!(target.join("workspaces/default/agent.json").is_file());
+    assert!(target.join("agents/default/agent.json").is_file());
 
     let secret = dir.path().join("test-workspace.secret");
     assert!(secret.is_dir());
 
     let agent: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(target.join("workspaces/default/agent.json")).unwrap(),
+        &std::fs::read_to_string(target.join("agents/default/agent.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(agent["id"], "default");
@@ -84,7 +84,7 @@ fn init_is_idempotent() {
         run(InitArgs {}, &target).unwrap();
     }
 
-    assert!(target.join("workspaces/default/agent.json").is_file());
+    assert!(target.join("agents/default/agent.json").is_file());
 }
 
 #[test]

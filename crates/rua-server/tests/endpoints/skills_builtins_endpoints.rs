@@ -13,7 +13,7 @@ use rua_server::AppState;
 
 fn build_app() -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default/skills"))
+    std::fs::create_dir_all(tmp.path().join("agents/default/skills"))
         .expect("seed default workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     let app = Router::new()

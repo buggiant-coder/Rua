@@ -121,7 +121,7 @@ async fn canonical_authority_persists_before_execution_applies_the_same_allow_ch
         .await
         .is_empty());
     assert!(!ChatStore::resolve(b_root.path(), address.clone())
-        .evergreen_chat_root()
+        .chat_dir()
         .join("permission_rules.json")
         .exists());
 }
@@ -180,7 +180,7 @@ async fn failed_authority_store_leaves_no_mirror_pending_or_successful_decision(
     let address = original.owner.as_chat_address().unwrap();
     let chat = ChatStore::resolve(root.path(), address.clone());
     std::fs::create_dir_all(chat.root()).unwrap();
-    let blocker = chat.root().join("sessions");
+    let blocker = chat.chat_dir();
     std::fs::write(&blocker, "prevent writing the canonical Chat rule").unwrap();
     let mut events = authority.subscribe();
     assert!(matches!(

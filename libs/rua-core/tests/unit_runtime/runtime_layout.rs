@@ -28,7 +28,7 @@ fn linux_compat_layout_maps_mobile_storage_to_sdcard_contract() {
 #[test]
 fn linux_compat_layout_keeps_app_workspace_visible_in_guest() {
     let layout = layout();
-    let workspace = PathBuf::from("/data/data/com.rua.mobile/files/home/.rua/workspaces/default");
+    let workspace = PathBuf::from("/data/data/com.rua.mobile/files/home/.rua/agents/default");
     assert_eq!(layout.map_host_path(&workspace), Some(workspace));
 }
 
@@ -107,7 +107,7 @@ fn agent_path_contract_explains_mobile_paths() {
         "/data/data/com.rua.mobile/files/home",
     );
     let contract = layout.agent_path_contract(&PathBuf::from(
-        "/data/data/com.rua.mobile/files/home/.rua/workspaces/default",
+        "/data/data/com.rua.mobile/files/home/.rua/agents/default",
     ));
     assert_eq!(contract.aliases["mobile_shared_storage"], "/sdcard");
     assert_eq!(contract.aliases["linux_guest_home"], "/root");
@@ -125,7 +125,7 @@ fn runtime_layout_owns_mobile_process_temp_dir() {
         "/data/data/com.rua.mobile/files",
         "/data/data/com.rua.mobile/files/home",
     );
-    let workspace = PathBuf::from("/data/data/com.rua.mobile/files/home/.rua/workspaces/default");
+    let workspace = PathBuf::from("/data/data/com.rua.mobile/files/home/.rua/agents/default");
 
     assert_eq!(
         layout.process_temp_dir_for_rua_root(&workspace),

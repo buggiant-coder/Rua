@@ -13,6 +13,44 @@ fn create_request(path: &std::path::Path) -> ProjectCreateRequest {
     }
 }
 
+fn single_project_record(data_dir: &std::path::Path) -> std::path::PathBuf {
+    for entry in std::fs::read_dir(data_dir).unwrap() {
+        let entry = entry.unwrap();
+        if !entry.file_type().unwrap().is_dir() {
+            continue;
+        }
+        let path = entry.path().join("project.json");
+        if path.is_file() {
+            return path;
+        }
+    }
+    panic!("no Project record under {}", data_dir.display());
+}
+
+fn project_record_schema(data_dir: &std::path::Path) -> u64 {
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(single_project_record(data_dir)).unwrap()).unwrap();
+    raw["schema_version"].as_u64().unwrap()
+}
+
+#[test]
+fn project_records_always_use_the_current_schema() {
+    let temp = tempfile::tempdir().unwrap();
+    let data_dir = temp.path().join("data");
+    let project_dir = temp.path().join("repo");
+    std::fs::create_dir(&project_dir).unwrap();
+    let catalog = ProjectCatalog::open(&data_dir).unwrap();
+
+    let project = catalog
+        .create_bound(create_request(&project_dir))
+        .unwrap()
+        .project;
+    assert_eq!(project_record_schema(&data_dir), 4);
+
+    catalog.rename(&project.project_id, "Renamed").unwrap();
+    assert_eq!(project_record_schema(&data_dir), 4);
+}
+
 #[test]
 fn creation_commits_named_project_and_device_location_together() {
     let temp = tempfile::tempdir().unwrap();
@@ -327,9 +365,8 @@ fn failed_atomic_write_does_not_publish_a_project() {
     let project_dir = temp.path().join("repo");
     std::fs::create_dir(&project_dir).unwrap();
     let catalog = ProjectCatalog::open(&data_dir).unwrap();
-    let records_dir = data_dir.join("records");
-    std::fs::remove_dir(&records_dir).unwrap();
-    std::fs::write(&records_dir, b"not a directory").unwrap();
+    // The catalog root itself is a file, so no Project directory can be created.
+    std::fs::write(&data_dir, b"not a directory").unwrap();
 
     assert!(catalog.create_bound(create_request(&project_dir)).is_err());
     assert!(catalog.list().unwrap().is_empty());
@@ -345,12 +382,7 @@ fn rename_preserves_unknown_descriptor_and_directory_fields() {
     let created = catalog.create_bound(create_request(&project_dir)).unwrap();
     drop(catalog);
 
-    let record_path = std::fs::read_dir(data_dir.join("records"))
-        .unwrap()
-        .next()
-        .unwrap()
-        .unwrap()
-        .path();
+    let record_path = single_project_record(&data_dir);
     let mut raw: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&record_path).unwrap()).unwrap();
     raw["descriptor"]["future_descriptor"] = serde_json::json!({"enabled": true});
@@ -370,26 +402,6 @@ fn rename_preserves_unknown_descriptor_and_directory_fields() {
         "kept"
     );
     assert_eq!(after["future_record"], 7);
-}
-
-#[test]
-fn apply_descriptor_drops_legacy_project_running_config() {
-    let temp = tempfile::tempdir().unwrap();
-    let project_dir = temp.path().join("repo");
-    std::fs::create_dir(&project_dir).unwrap();
-    let catalog = ProjectCatalog::open(temp.path().join("data")).unwrap();
-    let mut descriptor = catalog
-        .create_bound(create_request(&project_dir))
-        .unwrap()
-        .project;
-    descriptor.extra.insert(
-        "running_config".to_string(),
-        serde_json::json!({"max_iters": 9}),
-    );
-
-    let applied = catalog.apply_descriptor(descriptor).unwrap();
-
-    assert!(!applied.extra.contains_key("running_config"));
 }
 
 #[test]

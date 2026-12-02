@@ -24,7 +24,7 @@ struct AcpRuntimeBridgeRequest {
 }
 
 fn write_agent_with_model(workspace: &std::path::Path, agent_id: &str) {
-    let agent_workspace = workspace.join("workspaces").join(agent_id);
+    let agent_workspace = workspace.join("agents").join(agent_id);
     std::fs::create_dir_all(&agent_workspace).expect("agent workspace");
     std::fs::write(
         agent_workspace.join("agent.json"),

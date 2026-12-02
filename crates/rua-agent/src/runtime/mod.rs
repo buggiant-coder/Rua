@@ -261,6 +261,7 @@ pub struct ReactAgentRuntime {
     task_tool_router: Option<Arc<dyn rua_tool::extended::task_tools::TaskToolRouter>>,
     collaboration_runtime: Option<Arc<dyn std::any::Any + Send + Sync>>,
     chat_media_loader: Option<Arc<dyn rua_core::ChatMediaLoader>>,
+    chat_tool_archive_loader: Option<Arc<dyn rua_core::ChatToolArchiveLoader>>,
     device_read_access: Option<Arc<dyn rua_core::tool::DeviceReadAccess>>,
     agents_instruction_loader:
         Option<Arc<dyn rua_core::agents_instruction_discovery::AgentsInstructionLoader>>,
@@ -697,6 +698,7 @@ impl ReactAgentRuntime {
             task_tool_router: None,
             collaboration_runtime: None,
             chat_media_loader: None,
+            chat_tool_archive_loader: None,
             device_read_access: None,
             agents_instruction_loader: None,
             sync_transfer_runtime: None,
@@ -1898,6 +1900,14 @@ impl ReactAgentRuntime {
         self
     }
 
+    pub fn with_chat_tool_archive_loader(
+        mut self,
+        loader: Option<Arc<dyn rua_core::ChatToolArchiveLoader>>,
+    ) -> Self {
+        self.chat_tool_archive_loader = loader;
+        self
+    }
+
     pub fn with_sync_transfer_runtime(
         mut self,
         runtime: Arc<dyn std::any::Any + Send + Sync>,
@@ -2791,7 +2801,7 @@ impl AgentRuntime for ReactAgentRuntime {
         if let Some(working_dir) = req.working_dir() {
             let tool_result_store_dir = req
                 .conversation_store_dir()
-                .map(|root| root.join("tool_call_logs"));
+                .map(|root| root.join(req.session_id.as_str()).join("tool_call_logs"));
             let task_runtime_handle: Option<Arc<dyn std::any::Any + Send + Sync>> =
                 self.task_runtime.as_ref().map(|task_runtime| {
                     let mut handle = rua_tool::extended::task_tools::TaskRuntimeHandle::new(
@@ -2852,6 +2862,7 @@ impl AgentRuntime for ReactAgentRuntime {
                 task_session: None,
                 collaboration_runtime: self.collaboration_runtime.clone(),
                 chat_media_loader: self.chat_media_loader.clone(),
+                chat_tool_archive_loader: self.chat_tool_archive_loader.clone(),
                 device_read_access: self.device_read_access.clone(),
                 agents_instructions: None,
                 device_read_confirmation_wait: None,

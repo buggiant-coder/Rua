@@ -87,7 +87,7 @@ impl FileSkillService {
 
     fn workspace_dir(&self, agent_id: Option<&str>) -> PathBuf {
         self.data_dir
-            .join("workspaces")
+            .join("agents")
             .join(Self::resolve_agent(agent_id))
     }
 
@@ -297,7 +297,7 @@ impl FileSkillService {
     }
 
     fn enumerate_workspaces(&self) -> Vec<String> {
-        let root = self.data_dir.join("workspaces");
+        let root = self.data_dir.join("agents");
         let Ok(entries) = std::fs::read_dir(&root) else {
             return Vec::new();
         };

@@ -22,10 +22,7 @@ use tokio::sync::{Mutex, Notify};
 /// publication rather than the auth surface, so they mirror `--no-auth`
 /// explicitly — the same opt-out `tests/contract_auth_http/support.rs` uses.
 fn test_state(data_dir: std::path::PathBuf) -> rua_server::AppState {
-    let mut state = rua_server::AppState::from_tempdir(
-        data_dir,
-        rua_server::ServerProfile::Test,
-    );
+    let mut state = rua_server::AppState::from_tempdir(data_dir, rua_server::ServerProfile::Test);
     state.auth = Arc::new(rua_server::auth::AuthService::new_disabled());
     state
 }

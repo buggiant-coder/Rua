@@ -12,7 +12,7 @@ use rua_server::middleware::agent_context_middleware;
 use rua_server::AppState;
 
 fn seed_default_agent(tmp: &TempDir) {
-    let dir = tmp.path().join("workspaces").join("default");
+    let dir = tmp.path().join("agents").join("default");
     std::fs::create_dir_all(&dir).expect("seed default workspace");
     std::fs::write(
         dir.join("agent.json"),
@@ -179,7 +179,7 @@ async fn list_ids(app: &Router) -> Vec<String> {
 }
 
 async fn read_paused_from_disk(tmp: &TempDir, job_id: &str) -> Option<bool> {
-    let path = tmp.path().join("workspaces/default/jobs.json");
+    let path = tmp.path().join("agents/default/jobs.json");
     let raw = tokio::fs::read_to_string(&path).await.ok()?;
     let json: Value = serde_json::from_str(&raw).ok()?;
     json["jobs"][job_id]["paused"].as_bool()
@@ -321,7 +321,7 @@ async fn update_job_persists_to_disk() {
         .expect("send PUT");
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let path = tmp.path().join("workspaces/default/jobs.json");
+    let path = tmp.path().join("agents/default/jobs.json");
     let raw = tokio::fs::read_to_string(&path).await.expect("read disk");
     let json: Value = serde_json::from_str(&raw).expect("parse json");
     assert_eq!(

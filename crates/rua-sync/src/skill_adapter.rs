@@ -166,7 +166,7 @@ impl SkillBlobManifestSyncAdapter {
     }
 
     fn workspaces_dir(&self) -> PathBuf {
-        self.data_dir.join("workspaces")
+        self.data_dir.join("agents")
     }
 
     fn pool_skill_dir(&self, skill_name: &str) -> SyncResult<PathBuf> {
@@ -347,7 +347,7 @@ impl DomainSyncAdapter for SkillBlobManifestSyncAdapter {
                         continue;
                     };
                     validate_skill_name(&skill_name)?;
-                    let seed_dir = format!("workspaces/{agent_id}/skills/{skill_name}");
+                    let seed_dir = format!("agents/{agent_id}/skills/{skill_name}");
                     if crate::seed_filter::is_untouched_seed_entity(&self.data_dir, &seed_dir)? {
                         continue;
                     }

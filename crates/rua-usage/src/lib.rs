@@ -1,13 +1,13 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
 
 use agent_types::TokenUsage;
 use async_trait::async_trait;
 use chrono::{DateTime, NaiveDate, TimeZone, Utc};
 use rua_contract::{UsageRecordMetadata, UsageRecorder};
 use rua_core::{Result, RuaError};
-use rusqlite::{params, Connection};
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 const DATABASE_FILE: &str = "token-usage.sqlite3";
@@ -15,7 +15,6 @@ const DATABASE_FILE: &str = "token-usage.sqlite3";
 #[derive(Debug, Clone)]
 pub struct UsageLedger {
     database_path: PathBuf,
-    legacy_cleanup: Arc<OnceLock<()>>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -55,6 +54,46 @@ pub struct TokenUsageRecord {
     pub call_count: u64,
 }
 
+/// The minimum facts one Device publishes for a model call. Prompt text,
+/// responses, credentials and raw tool output never enter this record.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageFact {
+    pub usage_id: String,
+    pub provider_id: String,
+    pub model_id: String,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    #[serde(default)]
+    pub reasoning_tokens: u64,
+    #[serde(default)]
+    pub cache_read_tokens: u64,
+    #[serde(default)]
+    pub cache_write_tokens: u64,
+    pub started_at_ms: i64,
+    pub finished_at_ms: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turn_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub run_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UsageApplyOutcome {
+    Inserted,
+    Duplicate,
+    Conflict,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct TokenUsageSummary {
     pub total_prompt_tokens: u64,
@@ -88,7 +127,6 @@ impl UsageLedger {
     pub fn new(rua_root: impl AsRef<Path>) -> Self {
         Self {
             database_path: rua_root.as_ref().join(DATABASE_FILE),
-            legacy_cleanup: Arc::new(OnceLock::new()),
         }
     }
 
@@ -109,6 +147,122 @@ impl UsageLedger {
 
     pub fn query_details(&self, filter: &TokenUsageFilter) -> Result<Vec<TokenUsageRecord>> {
         self.with_connection(|connection| query_details(connection, filter))
+    }
+
+    /// Every locally recorded fact, in a stable order for export.
+    pub fn export_facts(&self) -> Result<Vec<UsageFact>> {
+        self.with_connection(|connection| {
+            let mut statement = connection
+                .prepare(
+                    "SELECT usage_id, provider_id, model_id, prompt_tokens, completion_tokens,
+                            reasoning_tokens, cache_read_tokens, cache_write_tokens,
+                            started_at_ms, finished_at_ms, agent_id, chat_id, session_id,
+                            turn_id, run_id, device_id, source
+                     FROM token_usage ORDER BY usage_id",
+                )
+                .map_err(sqlite_error)?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok(UsageFact {
+                        usage_id: row.get(0)?,
+                        provider_id: row.get(1)?,
+                        model_id: row.get(2)?,
+                        prompt_tokens: row.get::<_, i64>(3)?.max(0) as u64,
+                        completion_tokens: row.get::<_, i64>(4)?.max(0) as u64,
+                        reasoning_tokens: row.get::<_, i64>(5)?.max(0) as u64,
+                        cache_read_tokens: row.get::<_, i64>(6)?.max(0) as u64,
+                        cache_write_tokens: row.get::<_, i64>(7)?.max(0) as u64,
+                        started_at_ms: row.get(8)?,
+                        finished_at_ms: row.get(9)?,
+                        agent_id: row.get(10)?,
+                        chat_id: row.get(11)?,
+                        session_id: row.get(12)?,
+                        turn_id: row.get(13)?,
+                        run_id: row.get(14)?,
+                        device_id: row.get(15)?,
+                        source: row.get(16)?,
+                    })
+                })
+                .map_err(sqlite_error)?;
+            rows.collect::<std::result::Result<Vec<_>, _>>()
+                .map_err(sqlite_error)
+        })
+    }
+
+    /// Merges one fact idempotently. A reused key with different facts is a
+    /// diagnostic, never an overwrite of another call.
+    pub fn apply_fact(&self, fact: &UsageFact) -> Result<UsageApplyOutcome> {
+        self.with_connection(|connection| {
+            let existing = connection
+                .query_row(
+                    "SELECT provider_id, model_id, prompt_tokens, completion_tokens,
+                            reasoning_tokens, cache_read_tokens, cache_write_tokens,
+                            started_at_ms, finished_at_ms, agent_id, chat_id, session_id,
+                            turn_id, run_id, device_id, source
+                     FROM token_usage WHERE usage_id = ?1",
+                    params![fact.usage_id],
+                    |row| {
+                        Ok(UsageFact {
+                            usage_id: fact.usage_id.clone(),
+                            provider_id: row.get(0)?,
+                            model_id: row.get(1)?,
+                            prompt_tokens: row.get::<_, i64>(2)?.max(0) as u64,
+                            completion_tokens: row.get::<_, i64>(3)?.max(0) as u64,
+                            reasoning_tokens: row.get::<_, i64>(4)?.max(0) as u64,
+                            cache_read_tokens: row.get::<_, i64>(5)?.max(0) as u64,
+                            cache_write_tokens: row.get::<_, i64>(6)?.max(0) as u64,
+                            started_at_ms: row.get(7)?,
+                            finished_at_ms: row.get(8)?,
+                            agent_id: row.get(9)?,
+                            chat_id: row.get(10)?,
+                            session_id: row.get(11)?,
+                            turn_id: row.get(12)?,
+                            run_id: row.get(13)?,
+                            device_id: row.get(14)?,
+                            source: row.get(15)?,
+                        })
+                    },
+                )
+                .optional()
+                .map_err(sqlite_error)?;
+            if let Some(existing) = existing {
+                return Ok(if existing == *fact {
+                    UsageApplyOutcome::Duplicate
+                } else {
+                    UsageApplyOutcome::Conflict
+                });
+            }
+            connection
+                .execute(
+                    "INSERT INTO token_usage (
+                        usage_id, provider_id, model_id, prompt_tokens,
+                        completion_tokens, reasoning_tokens, cache_read_tokens,
+                        cache_write_tokens, started_at_ms, finished_at_ms,
+                        agent_id, chat_id, session_id, turn_id, run_id, device_id, source
+                    ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)",
+                    params![
+                        fact.usage_id,
+                        fact.provider_id,
+                        fact.model_id,
+                        to_i64(fact.prompt_tokens),
+                        to_i64(fact.completion_tokens),
+                        to_i64(fact.reasoning_tokens),
+                        to_i64(fact.cache_read_tokens),
+                        to_i64(fact.cache_write_tokens),
+                        fact.started_at_ms,
+                        fact.finished_at_ms,
+                        fact.agent_id,
+                        fact.chat_id,
+                        fact.session_id,
+                        fact.turn_id,
+                        fact.run_id,
+                        fact.device_id,
+                        fact.source,
+                    ],
+                )
+                .map_err(sqlite_error)?;
+            Ok(UsageApplyOutcome::Inserted)
+        })
     }
 
     pub fn clear(&self) -> Result<()> {
@@ -214,11 +368,6 @@ impl UsageLedger {
                     ON token_usage(agent_id, finished_at_ms);",
             )
             .map_err(sqlite_error)?;
-        self.legacy_cleanup.get_or_init(|| {
-            if let Some(rua_root) = self.database_path.parent() {
-                cleanup_legacy_ledgers(rua_root);
-            }
-        });
         operation(&connection)
     }
 }
@@ -453,37 +602,5 @@ fn to_i64(value: u64) -> i64 {
 fn sqlite_error(error: rusqlite::Error) -> RuaError {
     RuaError::Memory {
         message: format!("token usage database error: {error}"),
-    }
-}
-
-fn cleanup_legacy_ledgers(rua_root: &Path) {
-    let legacy_file = rua_root.join("token_usage_ledger.json");
-    if let Err(error) = std::fs::remove_file(&legacy_file) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(path = %legacy_file.display(), %error, "failed to remove legacy token usage ledger");
-        }
-    }
-
-    let legacy_shards = rua_root.join("token_usage_ledger");
-    if let Err(error) = std::fs::remove_dir_all(&legacy_shards) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::warn!(path = %legacy_shards.display(), %error, "failed to remove legacy token usage shards");
-        }
-    }
-
-    let Ok(entries) = std::fs::read_dir(rua_root) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else {
-            continue;
-        };
-        if !name.starts_with(".token_usage_ledger.json.tmp.") {
-            continue;
-        }
-        if let Err(error) = std::fs::remove_file(entry.path()) {
-            tracing::warn!(path = %entry.path().display(), %error, "failed to remove legacy token usage temp file");
-        }
     }
 }

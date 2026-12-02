@@ -50,7 +50,7 @@ fn config(workspace: &Path) -> PluginClientConfig {
 }
 pub async fn run() -> Result<()> {
     let home = PathBuf::from(std::env::var("HOME")?);
-    let workspace = home.join(".rua/workspaces/default/native-plugin-acceptance");
+    let workspace = home.join(".rua/agents/default/native-plugin-acceptance");
     std::fs::create_dir_all(&workspace)?;
     let mut fixture = tempfile::NamedTempFile::new_in(&workspace)?;
     use std::io::Write;

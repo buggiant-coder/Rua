@@ -10,7 +10,7 @@ use crate::sync_publication::{
 
 pub fn agent_prompt_files(state: &AppState, agent_id: &str) -> FileManager {
     FileManager::new(
-        state.rua_root.join("workspaces").join(agent_id),
+        state.rua_root.join("agents").join(agent_id),
         state.rua_root.clone(),
         Some(agent_id.into()),
         Arc::clone(&state.agent_cells),

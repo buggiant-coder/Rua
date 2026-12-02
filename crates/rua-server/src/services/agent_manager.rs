@@ -41,7 +41,7 @@ impl AgentManager {
     }
 
     fn workspaces_dir(&self) -> PathBuf {
-        self.data_dir.join("workspaces")
+        self.data_dir.join("agents")
     }
 
     fn config_path(&self) -> PathBuf {

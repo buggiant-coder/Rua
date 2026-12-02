@@ -15,7 +15,7 @@ fn write_config_json(tmp: &TempDir, profiles: serde_json::Value) {
 }
 
 fn seed_agent_json(tmp: &TempDir, id: &str, agent_json: serde_json::Value) {
-    let dir = tmp.path().join("workspaces").join(id);
+    let dir = tmp.path().join("agents").join(id);
     std::fs::create_dir_all(&dir).unwrap();
     rua_config::atomic_write_json(&dir.join("agent.json"), &agent_json).unwrap();
 }
@@ -27,7 +27,7 @@ fn build_manager(tmp: &TempDir) -> AgentManager {
 #[tokio::test]
 async fn registered_agent_missing_name_is_not_synthesized_from_id() {
     let tmp = TempDir::new().unwrap();
-    let ws_dir = format!("{}/workspaces/qa", tmp.path().to_string_lossy());
+    let ws_dir = format!("{}/agents/qa", tmp.path().to_string_lossy());
     write_config_json(
         &tmp,
         json!({
@@ -60,7 +60,7 @@ async fn registered_agent_missing_name_is_not_synthesized_from_id() {
 #[tokio::test]
 async fn registered_agent_empty_name_is_preserved() {
     let tmp = TempDir::new().unwrap();
-    let ws_dir = format!("{}/workspaces/zz_test_agent", tmp.path().to_string_lossy());
+    let ws_dir = format!("{}/agents/zz_test_agent", tmp.path().to_string_lossy());
     write_config_json(
         &tmp,
         json!({
@@ -90,7 +90,7 @@ async fn registered_agent_empty_name_is_preserved() {
 #[tokio::test]
 async fn registered_agent_corrupted_configuration_is_reported() {
     let tmp = TempDir::new().unwrap();
-    let ws_dir = format!("{}/workspaces/bad_agent", tmp.path().to_string_lossy());
+    let ws_dir = format!("{}/agents/bad_agent", tmp.path().to_string_lossy());
     write_config_json(
         &tmp,
         json!({
@@ -220,7 +220,7 @@ async fn unregistered_corrupted_workspace_is_not_read() {
 #[tokio::test]
 async fn registered_agent_missing_configuration_is_reported() {
     let tmp = TempDir::new().unwrap();
-    let workspace = tmp.path().join("workspaces/missing");
+    let workspace = tmp.path().join("agents/missing");
     write_config_json(
         &tmp,
         json!({"missing": {"id": "missing", "workspace_dir": workspace}}),
@@ -238,7 +238,7 @@ async fn registered_agent_missing_configuration_is_reported() {
 #[tokio::test]
 async fn registered_agent_identity_mismatch_is_reported() {
     let tmp = TempDir::new().unwrap();
-    let workspace = tmp.path().join("workspaces/registered");
+    let workspace = tmp.path().join("agents/registered");
     write_config_json(
         &tmp,
         json!({"registered": {"id": "registered", "workspace_dir": workspace}}),

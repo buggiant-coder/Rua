@@ -14,7 +14,7 @@ fn make_module(dir: &std::path::Path) -> Arc<SecurityModule> {
 }
 
 fn write_agent_security_config(dir: &std::path::Path, agent_id: &str) {
-    let ws_dir = dir.join("workspaces").join(agent_id);
+    let ws_dir = dir.join("agents").join(agent_id);
     std::fs::create_dir_all(&ws_dir).unwrap();
     let config_path = ws_dir.join("security.json");
     let config = serde_json::json!({
@@ -34,7 +34,7 @@ fn write_agent_security_config(dir: &std::path::Path, agent_id: &str) {
 }
 
 fn write_agent_security(dir: &std::path::Path, agent_id: &str, config: SecurityConfig) {
-    let ws_dir = dir.join("workspaces").join(agent_id);
+    let ws_dir = dir.join("agents").join(agent_id);
     std::fs::create_dir_all(&ws_dir).unwrap();
     let config_path = ws_dir.join("security.json");
     std::fs::write(&config_path, serde_json::to_string_pretty(&config).unwrap()).unwrap();
@@ -481,7 +481,7 @@ async fn corrupted_chat_rules_fail_closed_before_approval_reuse() {
     let ctx = ToolCallContext::new("agent", "chat", "read", serde_json::json!({}))
         .with_chat_address(rua_core::ChatAddress::new("chat"))
         .with_security_snapshot(Arc::new(SecurityConfig::default()));
-    let path = tmp.path().join("chats/sessions/chat/permission_rules.json");
+    let path = tmp.path().join("chats/chat/permission_rules.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, "invalid-json").unwrap();
     assert!(matches!(
@@ -533,7 +533,7 @@ async fn chat_rule_replacement_and_clear_take_effect_for_an_already_running_modu
         assert!(module.enforce(call, &[]).await.is_allow());
     }
 
-    let path = tmp.path().join("chats/sessions/chat/permission_rules.json");
+    let path = tmp.path().join("chats/chat/permission_rules.json");
     let mut stored: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     stored[0]["effect"] = serde_json::json!("deny");
@@ -733,7 +733,7 @@ async fn handoff_snapshot_initializes_only_missing_chat_rules() {
     let address = rua_core::ChatAddress::new("handoff-empty");
     let path = rua_core::ChatStore::resolve(temp.path(), address.clone())
         .root()
-        .join("sessions/handoff-empty/permission_rules.json");
+        .join("handoff-empty/permission_rules.json");
     module
         .approval_authority()
         .ensure_chat_rules_snapshot(&address)

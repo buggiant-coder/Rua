@@ -53,7 +53,7 @@ class NativeHostDeviceTest {
             val terminal = fixture.api(token, "POST", "/terminal/sessions", JSONObject()
                 .put("execution_device", JSONObject().put("kind", "local"))
                 .put("browser_viewer_id", "native-power-viewer").put("scrollback_lines", 2000)
-                .put("cwd", "${MainActivity.HOME_DIR}/.rua/workspaces/default").toString())
+                .put("cwd", "${MainActivity.HOME_DIR}/.rua/agents/default").toString())
                 .getJSONObject("session").getString("session_id")
             fixture.api(token, "POST", "/terminal/sessions/$terminal/detach", """{"browser_viewer_id":"native-power-viewer"}""")
             try {
@@ -101,7 +101,7 @@ class NativeHostDeviceTest {
                     val init = NativePayload.process(context, listOf("init", "--rua-root", initRoot.path)).start()
                     assertTrue(init.waitFor(30, java.util.concurrent.TimeUnit.SECONDS))
                     assertEquals(0, init.exitValue())
-                    val tools = JSONObject(File(initRoot, "workspaces/default/agent.json").readText()).getJSONObject("tools")
+                    val tools = JSONObject(File(initRoot, "agents/default/agent.json").readText()).getJSONObject("tools")
                     val policy = tools.getJSONObject("selection_policy")
                     assertEquals("default_enabled", policy.getString("mode"))
                     assertEquals(0, policy.getJSONArray("disabled_tools").length())
@@ -131,7 +131,7 @@ class NativeHostDeviceTest {
                 val provider = "native-phone-fixture-${System.currentTimeMillis()}"
                 val previous = fixture.api(token, "GET", "/models/active")
                 val agentId = "phone-fixture-${System.currentTimeMillis()}"
-                fixture.api(token, "POST", "/agents", JSONObject().put("id", agentId).put("name", "Native Phone acceptance").put("workspace_dir", "${MainActivity.HOME_DIR}/.rua/workspaces/$agentId").toString())
+                fixture.api(token, "POST", "/agents", JSONObject().put("id", agentId).put("name", "Native Phone acceptance").put("workspace_dir", "${MainActivity.HOME_DIR}/.rua/agents/$agentId").toString())
                 fun api(method: String, path: String, body: String? = null) = fixture.api(token, method, path.replace("/agents/default", "/agents/$agentId"), body)
                 assertTrue(api("GET", "/agents/default/tools").toString().contains("phone_observe"))
                 fixture.api(token, "POST", "/models/custom-providers", """{"id":"$provider","name":"Phone Fixture","base_url":"http://127.0.0.1:18099/v1","api_key":"fixture-key","chat_model":"OpenAIChatModel","models":[{"id":"native-runtime-model","name":"Phone Fixture"}]}""")

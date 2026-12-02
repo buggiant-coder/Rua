@@ -24,6 +24,8 @@ stable domain id, exports current canonical records for Full Export, validates
 incoming record kinds, applies domain merge rules, and writes canonical local
 state.
 
+ADR 0061 adds a usage fact per source Device and model call to this contract. Full Export and incremental publication use the same stable fact identity. Project sidebar preferences and local workdirs/tool archives stay outside the registry.
+
 The registry routes by domain. It does not interpret domain payloads or choose
 domain-specific file paths.
 

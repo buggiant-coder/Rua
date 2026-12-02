@@ -19,7 +19,7 @@ fn make_store() -> (TempDir, McpClientStore) {
 
 fn make_store_with_cells() -> (TempDir, Arc<AgentMcpCells>, McpClientStore) {
     let tmp = TempDir::new().expect("tempdir");
-    let workspaces = tmp.path().join("workspaces");
+    let workspaces = tmp.path().join("agents");
     std::fs::create_dir_all(&workspaces).expect("create workspaces dir");
     let cells = Arc::new(AgentMcpCells::new(
         Arc::new(FileSystemCellStore::new()),
@@ -37,7 +37,7 @@ fn make_encrypted_store() -> (TempDir, McpClientStore) {
 
 fn make_encrypted_store_with_cells() -> (TempDir, Arc<AgentMcpCells>, McpClientStore) {
     let tmp = TempDir::new().expect("tempdir");
-    let workspaces = tmp.path().join("workspaces");
+    let workspaces = tmp.path().join("agents");
     std::fs::create_dir_all(&workspaces).expect("create workspaces dir");
     let cells = Arc::new(AgentMcpCells::new(
         Arc::new(FileSystemCellStore::new()),
@@ -49,10 +49,7 @@ fn make_encrypted_store_with_cells() -> (TempDir, Arc<AgentMcpCells>, McpClientS
 }
 
 fn read_agent_json(data_dir: &std::path::Path, agent_id: &str) -> serde_json::Value {
-    let path = data_dir
-        .join("workspaces")
-        .join(agent_id)
-        .join("agent.json");
+    let path = data_dir.join("agents").join(agent_id).join("agent.json");
     let text = std::fs::read_to_string(&path).expect("agent.json should exist");
     serde_json::from_str(&text).expect("agent.json should be valid JSON")
 }
@@ -410,7 +407,7 @@ async fn encrypted_store_set_oauth_encrypts_tokens_and_decrypts_execution() {
 #[tokio::test]
 async fn plaintext_legacy_config_loads_and_rewrites_encrypted() {
     let (_tmp, store) = make_encrypted_store();
-    let dir = store.data_dir().join("workspaces").join("legacy-encrypt");
+    let dir = store.data_dir().join("agents").join("legacy-encrypt");
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("agent.json"),
@@ -458,7 +455,7 @@ async fn plaintext_legacy_config_loads_and_rewrites_encrypted() {
     let encrypted_once = std::fs::read(
         store
             .data_dir()
-            .join("workspaces")
+            .join("agents")
             .join("legacy-encrypt")
             .join("agent.json"),
     )
@@ -472,7 +469,7 @@ async fn plaintext_legacy_config_loads_and_rewrites_encrypted() {
     let encrypted_twice = std::fs::read(
         store
             .data_dir()
-            .join("workspaces")
+            .join("agents")
             .join("legacy-encrypt")
             .join("agent.json"),
     )
@@ -493,7 +490,7 @@ async fn encrypted_store_noop_masked_update_does_not_churn_file() {
 
     let agent_path = store
         .data_dir()
-        .join("workspaces")
+        .join("agents")
         .join("default")
         .join("agent.json");
     let before = std::fs::read(&agent_path).expect("read before");
@@ -609,52 +606,5 @@ async fn round_trip_store_to_manager_type() {
             assert_eq!(env.get("API_KEY").map(|s| s.as_str()), Some("sk-abc123"));
         }
         other => panic!("expected Stdio transport, got {other:?}"),
-    }
-}
-
-#[tokio::test]
-async fn legacy_format_loads_without_error() {
-    let (_tmp, store) = make_store();
-
-    let dir = store.data_dir().join("workspaces").join("legacy-agent");
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(
-        dir.join("agent.json"),
-        serde_json::to_vec(&json!({
-            "id": "legacy-agent",
-            "name": "legacy",
-            "mcp": {
-                "clients": {
-                    "old-tool": {
-                        "name": "old-tool",
-                        "type": "stdio",
-                        "isActive": false,
-                        "command": "/bin/cat",
-                        "args": null,
-                        "env": null,
-                        "description": null,
-                        "baseUrl": null
-                    }
-                }
-            }
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-
-    let listed = store
-        .list_clients(Some("legacy-agent"))
-        .await
-        .expect("legacy format must parse");
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].key, "old-tool");
-    assert_eq!(listed[0].server.name, "old-tool");
-    assert!(!listed[0].server.enabled);
-    match &listed[0].server.transport {
-        McpTransportConfig::Stdio { command, args, .. } => {
-            assert_eq!(command, "/bin/cat");
-            assert!(args.is_empty(), "null args must become empty vec");
-        }
-        other => panic!("expected Stdio, got {other:?}"),
     }
 }

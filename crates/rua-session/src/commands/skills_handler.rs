@@ -76,15 +76,7 @@ fn resolve_description(skill_dir: &Path, manifest_description: &str) -> String {
 }
 
 fn workspace_skills_root(workspace_dir: &Path) -> std::path::PathBuf {
-    let preferred = workspace_dir.join("skills");
-    if preferred.exists() {
-        return preferred;
-    }
-    let legacy = workspace_dir.join("skill");
-    if legacy.exists() {
-        return legacy;
-    }
-    preferred
+    workspace_dir.join("skills")
 }
 
 fn truncate_description(text: &str, limit: usize) -> String {

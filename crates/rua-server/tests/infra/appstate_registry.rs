@@ -13,8 +13,8 @@ fn write_min_real_fixture(data_dir: &std::path::Path) {
     )
     .expect("write config.json");
 
-    let workspace = data_dir.join("workspaces").join("default");
-    std::fs::create_dir_all(&workspace).expect("mkdir workspaces/default");
+    let workspace = data_dir.join("agents").join("default");
+    std::fs::create_dir_all(&workspace).expect("mkdir agents/default");
     std::fs::write(
         workspace.join("agent.json"),
         serde_json::json!({
@@ -67,7 +67,7 @@ async fn load_keeps_startup_mcp_tasks_alive_after_service_extraction() {
     let secret_dir = tmp.path().join("secret");
     std::fs::create_dir_all(&secret_dir).unwrap();
     write_min_real_fixture(&data_dir);
-    let agent_file = data_dir.join("workspaces/default/agent.json");
+    let agent_file = data_dir.join("agents/default/agent.json");
     let mut config: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&agent_file).unwrap()).unwrap();
     let driver = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

@@ -284,7 +284,7 @@ impl ChatCommandService {
                 .unwrap_or_default()
                 .to_owned(),
             working_dir: host_cwd,
-            tool_result_store_dir: store.root().join("tool_call_logs"),
+            tool_result_store_dir: store.chat_dir().join("tool_call_logs"),
             timeout: Duration::ZERO,
             env: Vec::new(),
             env_remove: vec![

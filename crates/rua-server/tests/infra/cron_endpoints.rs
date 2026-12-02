@@ -14,7 +14,7 @@ use rua_server::AppState;
 fn build_app() -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
 
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     let app = Router::new()
         .nest("/api", cron::root_router())
@@ -198,7 +198,7 @@ async fn cron_create_writes_jobs_json_in_workspace() {
         .expect("create");
     assert_eq!(resp.status(), StatusCode::CREATED);
 
-    let jobs_path = tmp.path().join("workspaces/default/jobs.json");
+    let jobs_path = tmp.path().join("agents/default/jobs.json");
     assert!(
         jobs_path.exists(),
         "expected jobs.json at {} after create",

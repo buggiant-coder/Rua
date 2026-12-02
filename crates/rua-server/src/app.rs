@@ -415,57 +415,57 @@ pub async fn serve(options: ServerOptions) -> anyhow::Result<()> {
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-        .with_graceful_shutdown(async move {
-            crate::shutdown::shutdown_signal(shutdown_rx).await;
-            crate::shutdown::arm_force_exit_watchdog(std::time::Duration::from_secs(8));
-            crate::shutdown::arm_second_signal_force_exit();
+    .with_graceful_shutdown(async move {
+        crate::shutdown::shutdown_signal(shutdown_rx).await;
+        crate::shutdown::arm_force_exit_watchdog(std::time::Duration::from_secs(8));
+        crate::shutdown::arm_second_signal_force_exit();
 
-            // Record process shutdown before Agent cleanup requests ordinary
-            // cancellation, so accepted Tasks retain their interruption cause.
-            shutdown_voice_state.task_runtime.begin_shutdown().await;
-            let _ = shutdown_tx.send(true);
-            let _ = voice_start.await;
-            shutdown_voice_state
-                .voice_runtime
-                .stop(&shutdown_voice_state)
-                .await;
-
-            // Each process owner must begin cleanup even if another owner stalls.
-            let policy = rua_workspace::ShutdownPolicy::CancelActive {
-                timeout: Duration::from_secs(5),
-            };
-            match tokio::time::timeout(Duration::from_secs(5), async {
-                let (report, (), (), ()) = tokio::join!(
-                    shutdown_voice_state.registry.shutdown_all(policy),
-                    shutdown_voice_state.acp_chat_registry.close_all(),
-                    shutdown_voice_state.active_plugin_registry.shutdown_all(),
-                    shutdown_voice_state.terminal_authority.shutdown_all(),
-                );
-                report
-            })
-            .await
-            {
-                Ok(Ok(report)) if report.is_clean() => tracing::info!("Agent workspaces shut down"),
-                Ok(Ok(report)) => tracing::warn!(?report, "Agent workspace cleanup incomplete"),
-                Ok(Err(error)) => tracing::warn!(%error, "Agent workspace shutdown failed"),
-                Err(_) => tracing::warn!("Agent workspace shutdown exceeded its deadline"),
-            }
-
-            shutdown_usage_stats.flush_if_dirty().await;
-            crate::shutdown::graceful_shutdown(
-                shutdown_lifecycle,
-                shutdown_streams,
-                shutdown_plugins,
-                shutdown_task_runtime,
-                shutdown_pid_file,
-            )
+        // Record process shutdown before Agent cleanup requests ordinary
+        // cancellation, so accepted Tasks retain their interruption cause.
+        shutdown_voice_state.task_runtime.begin_shutdown().await;
+        let _ = shutdown_tx.send(true);
+        let _ = voice_start.await;
+        shutdown_voice_state
+            .voice_runtime
+            .stop(&shutdown_voice_state)
             .await;
-            automation_cancel.cancel();
-            let _ = automation_task.await;
-            tracing::info!("cleanup complete, exiting");
-            std::process::exit(0);
+
+        // Each process owner must begin cleanup even if another owner stalls.
+        let policy = rua_workspace::ShutdownPolicy::CancelActive {
+            timeout: Duration::from_secs(5),
+        };
+        match tokio::time::timeout(Duration::from_secs(5), async {
+            let (report, (), (), ()) = tokio::join!(
+                shutdown_voice_state.registry.shutdown_all(policy),
+                shutdown_voice_state.acp_chat_registry.close_all(),
+                shutdown_voice_state.active_plugin_registry.shutdown_all(),
+                shutdown_voice_state.terminal_authority.shutdown_all(),
+            );
+            report
         })
-        .await?;
+        .await
+        {
+            Ok(Ok(report)) if report.is_clean() => tracing::info!("Agent workspaces shut down"),
+            Ok(Ok(report)) => tracing::warn!(?report, "Agent workspace cleanup incomplete"),
+            Ok(Err(error)) => tracing::warn!(%error, "Agent workspace shutdown failed"),
+            Err(_) => tracing::warn!("Agent workspace shutdown exceeded its deadline"),
+        }
+
+        shutdown_usage_stats.flush_if_dirty().await;
+        crate::shutdown::graceful_shutdown(
+            shutdown_lifecycle,
+            shutdown_streams,
+            shutdown_plugins,
+            shutdown_task_runtime,
+            shutdown_pid_file,
+        )
+        .await;
+        automation_cancel.cancel();
+        let _ = automation_task.await;
+        tracing::info!("cleanup complete, exiting");
+        std::process::exit(0);
+    })
+    .await?;
 
     tracing::info!("server stopped");
     Ok(())

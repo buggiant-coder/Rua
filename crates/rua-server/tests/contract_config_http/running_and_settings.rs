@@ -400,7 +400,7 @@ async fn running_config_get_defaults_missing_context_compact_fields_from_old_age
     create_agent(&app.app, agent_id, "Running context compact defaults").await;
     let agent_json_path = app
         .data_dir
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .join("agent.json");
     let mut agent_json: serde_json::Value =

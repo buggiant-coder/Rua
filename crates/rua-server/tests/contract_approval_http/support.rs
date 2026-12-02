@@ -20,14 +20,14 @@ pub struct TestApp {
 
 pub fn build_app() -> TestApp {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Test);
     build_app_from_parts(tmp, state)
 }
 
 pub fn build_sync_enabled_app() -> TestApp {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
     std::fs::write(sync_dir.join("enabled"), "true").expect("sync enabled flag");

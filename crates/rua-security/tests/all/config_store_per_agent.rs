@@ -112,7 +112,7 @@ fn atomic_write_no_partial_file() {
     let cfg = SecurityConfig::default();
     store.save("agent-atomic", &cfg).expect("save");
 
-    let path = dir.join("workspaces/agent-atomic/security.json");
+    let path = dir.join("agents/agent-atomic/security.json");
     assert!(path.exists());
 
     let content = std::fs::read_to_string(&path).expect("read");

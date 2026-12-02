@@ -169,97 +169,6 @@ fn conversation_views_and_collaboration_filters_apply_before_pagination() {
     assert_eq!(acp.entries[0].id, "acp-child");
 }
 
-#[test]
-fn opening_legacy_index_drops_the_duplicate_session_identity() {
-    let workspace = tempfile::tempdir().unwrap();
-    let path = workspace.path().join("chat-index.sqlite");
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE chat_index (
-                id TEXT PRIMARY KEY,
-                session_id TEXT NOT NULL,
-                name TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                channel TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                meta_json TEXT NOT NULL,
-                status TEXT NOT NULL,
-                pinned INTEGER NOT NULL DEFAULT 0,
-                pin_order INTEGER NOT NULL DEFAULT 0
-            );
-            INSERT INTO chat_index (
-                id, session_id, name, user_id, channel, created_at, updated_at,
-                meta_json, status, pinned, pin_order
-            ) VALUES (
-                'chat-1', 'legacy-other-id', 'Chat', 'default', 'console',
-                '2026-08-01T00:00:00Z', '2026-08-01T00:00:00Z',
-                '{}', 'idle', 0, 0
-            );
-            "#,
-        )
-        .unwrap();
-    drop(connection);
-
-    let record = chat_index::get_sync(workspace.path(), "chat-1")
-        .unwrap()
-        .unwrap();
-
-    assert_eq!(record.id, "chat-1");
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    let columns = connection
-        .prepare("PRAGMA table_info(chat_index)")
-        .unwrap()
-        .query_map([], |row| row.get::<_, String>(1))
-        .unwrap()
-        .collect::<Result<Vec<_>, _>>()
-        .unwrap();
-    assert!(!columns.iter().any(|column| column == "session_id"));
-    assert!(columns.iter().any(|column| column == "tag"));
-    assert_eq!(record.tag, ChatTag::None);
-}
-
-#[test]
-fn opening_index_without_tag_adds_defaulted_tag_column() {
-    let workspace = tempfile::tempdir().unwrap();
-    let path = workspace.path().join("chat-index.sqlite");
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE chat_index (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                channel TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                meta_json TEXT NOT NULL,
-                status TEXT NOT NULL,
-                pinned INTEGER NOT NULL DEFAULT 0,
-                pin_order INTEGER NOT NULL DEFAULT 0
-            );
-            INSERT INTO chat_index (
-                id, name, user_id, channel, created_at, updated_at,
-                meta_json, status, pinned, pin_order
-            ) VALUES (
-                'chat-1', 'Chat', 'default', 'console',
-                '2026-08-01T00:00:00Z', '2026-08-01T00:00:00Z',
-                '{}', 'idle', 0, 0
-            );
-            "#,
-        )
-        .unwrap();
-    drop(connection);
-
-    let record = chat_index::get_sync(workspace.path(), "chat-1")
-        .unwrap()
-        .unwrap();
-    assert_eq!(record.tag, ChatTag::None);
-}
-
 #[tokio::test]
 async fn chat_index_round_trip_uses_chat_id_as_its_only_identity() {
     let workspace = tempfile::tempdir().unwrap();
@@ -490,46 +399,6 @@ fn list_supports_all_sort_fields_and_directions_without_breaking_pin_order() {
 }
 
 #[test]
-fn opening_index_without_archived_adds_defaulted_archived_column() {
-    let workspace = tempfile::tempdir().unwrap();
-    let path = workspace.path().join("chat-index.sqlite");
-    let connection = rusqlite::Connection::open(&path).unwrap();
-    connection
-        .execute_batch(
-            r#"
-            CREATE TABLE chat_index (
-                id TEXT PRIMARY KEY,
-                name TEXT NOT NULL,
-                user_id TEXT NOT NULL,
-                channel TEXT NOT NULL,
-                created_at TEXT NOT NULL,
-                updated_at TEXT NOT NULL,
-                meta_json TEXT NOT NULL,
-                status TEXT NOT NULL,
-                pinned INTEGER NOT NULL DEFAULT 0,
-                pin_order INTEGER NOT NULL DEFAULT 0,
-                tag TEXT NOT NULL DEFAULT 'none'
-            );
-            INSERT INTO chat_index (
-                id, name, user_id, channel, created_at, updated_at,
-                meta_json, status, pinned, pin_order, tag
-            ) VALUES (
-                'chat-1', 'Chat', 'default', 'console',
-                '2026-08-01T00:00:00Z', '2026-08-01T00:00:00Z',
-                '{}', 'idle', 0, 0, 'none'
-            );
-            "#,
-        )
-        .unwrap();
-    drop(connection);
-
-    let record = chat_index::get_sync(workspace.path(), "chat-1")
-        .unwrap()
-        .unwrap();
-    assert!(!record.archived);
-}
-
-#[test]
 fn archived_filter_separates_archived_from_active_chats() {
     let workspace = tempfile::tempdir().unwrap();
     let now = chrono::Utc::now();
@@ -678,4 +547,27 @@ fn latest_activity_uses_all_index_rows_without_materializing_empty_workspaces() 
         chat_index::latest_activity_sync(workspace.path()).unwrap(),
         None
     );
+}
+
+#[test]
+fn read_of_a_fresh_root_creates_no_chat_root_or_index() {
+    let workspace = tempfile::tempdir().unwrap();
+    let chat_root = workspace.path().join("chats");
+
+    assert!(chat_index::list_all_sync(&chat_root).unwrap().is_empty());
+    assert!(chat_index::latest_activity_sync(&chat_root)
+        .unwrap()
+        .is_none());
+    assert!(chat_index::get_sync(&chat_root, "chat-1")
+        .unwrap()
+        .is_none());
+    let page = chat_index::list_sync(&chat_root, ChatIndexFilter::default(), 0, 20).unwrap();
+    assert!(page.entries.is_empty());
+    assert_eq!(page.total, 0);
+
+    assert!(
+        !chat_root.exists(),
+        "a read must not materialize the Chat root"
+    );
+    assert!(!chat_root.join("chat-index.sqlite").exists());
 }

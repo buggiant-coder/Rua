@@ -116,21 +116,15 @@ async fn workspace_store_appends_assistant_output_after_eager_user_turn() {
 }
 
 #[test]
-fn workspace_store_dot_like_ids_stay_inside_sessions_dir() {
+fn workspace_store_dot_like_ids_stay_inside_the_chat_root() {
     let store = WorkspaceSessionStore::new("/tmp/ws");
 
     assert_eq!(
-        store
-            .chat_dir(".")
-            .strip_prefix("/tmp/ws/sessions")
-            .unwrap(),
+        store.chat_dir(".").strip_prefix("/tmp/ws").unwrap(),
         std::path::Path::new("--dot--")
     );
     assert_eq!(
-        store
-            .chat_dir("..")
-            .strip_prefix("/tmp/ws/sessions")
-            .unwrap(),
+        store.chat_dir("..").strip_prefix("/tmp/ws").unwrap(),
         std::path::Path::new("--dotdot--")
     );
 }
@@ -160,7 +154,7 @@ async fn workspace_store_creates_directory_backed_chat_header_without_memory_sha
 
     store.save_chat_header(&header).await.unwrap();
 
-    let path = dir.path().join("sessions/chat-1/session.json");
+    let path = dir.path().join("chat-1/session.json");
     assert!(path.exists(), "session header should be directory-backed");
     let raw: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
@@ -204,7 +198,7 @@ async fn workspace_store_lists_chat_headers_from_metadata_without_reading_messag
     pinned.metadata.pinned = true;
     store.save_chat_header(&pinned).await.unwrap();
 
-    let messages = dir.path().join("sessions/new/messages");
+    let messages = dir.path().join("new/messages");
     std::fs::create_dir_all(&messages).unwrap();
     std::fs::write(messages.join("000000.jsonl"), "{this is not parsed by list").unwrap();
 
@@ -234,7 +228,7 @@ async fn workspace_store_chat_header_update_preserves_previous_header_on_atomic_
         .await
         .unwrap();
 
-    let chat_dir = dir.path().join("sessions/stable");
+    let chat_dir = dir.path().join("stable");
     let original_permissions = std::fs::metadata(&chat_dir).unwrap().permissions();
     std::fs::set_permissions(&chat_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
 
@@ -249,4 +243,46 @@ async fn workspace_store_chat_header_update_preserves_previous_header_on_atomic_
     let loaded = store.load_chat_header("stable").await.unwrap().unwrap();
     assert_eq!(loaded.metadata.title, "Stable");
     assert_eq!(loaded.metadata.last_activity_at, "2026-06-19T01:00:00Z");
+}
+
+#[tokio::test]
+async fn deleting_chat_state_preserves_a_non_empty_managed_workdir() {
+    let root = tempfile::tempdir().unwrap();
+    let store = WorkspaceSessionStore::new(root.path());
+    let chat_dir = store.chat_dir("chat-with-work");
+    tokio::fs::create_dir_all(chat_dir.join("messages"))
+        .await
+        .unwrap();
+    tokio::fs::create_dir_all(chat_dir.join("workdir"))
+        .await
+        .unwrap();
+    tokio::fs::write(chat_dir.join("session.json"), b"{}")
+        .await
+        .unwrap();
+    tokio::fs::write(chat_dir.join("workdir/retained.txt"), b"work")
+        .await
+        .unwrap();
+
+    store
+        .delete_chat_storage_by_chat_id_with_workdir("chat-with-work", true)
+        .await
+        .unwrap();
+
+    assert!(!chat_dir.join("session.json").exists());
+    assert!(!chat_dir.join("messages").exists());
+    assert_eq!(
+        tokio::fs::read(chat_dir.join("workdir/retained.txt"))
+            .await
+            .unwrap(),
+        b"work"
+    );
+
+    tokio::fs::remove_file(chat_dir.join("workdir/retained.txt"))
+        .await
+        .unwrap();
+    store
+        .delete_chat_storage_by_chat_id_with_workdir("chat-with-work", true)
+        .await
+        .unwrap();
+    assert!(!chat_dir.exists(), "an empty workdir is reclaimed");
 }

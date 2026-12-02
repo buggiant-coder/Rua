@@ -315,9 +315,7 @@ async fn chat_scope_reuse_survives_security_module_recreate_without_settings_vis
         .await
         .expect("allow chat");
 
-    let path = tmp
-        .path()
-        .join("chats/sessions/session-1/permission_rules.json");
+    let path = tmp.path().join("chats/session-1/permission_rules.json");
     let stored: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("chat rules file"))
             .expect("valid chat rules json");
@@ -592,9 +590,7 @@ async fn deleting_project_chat_rules_removes_durable_file_and_preserves_agent_ru
         )
         .await
         .expect("create Agent rule");
-    let path = tmp
-        .path()
-        .join("chats/sessions/chat-1/permission_rules.json");
+    let path = tmp.path().join("chats/chat-1/permission_rules.json");
     assert!(path.is_file());
 
     module

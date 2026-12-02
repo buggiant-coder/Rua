@@ -10,7 +10,7 @@ fn ast_findings(cmd: &str) -> Vec<rua_security::ToolGuardFinding> {
 
 #[test]
 fn ls_absolute_path_outside_cwd_no_finding() {
-    let findings = ast_findings("ls -la /Users/example/.rua/workspaces/for-test/sessions/x.json");
+    let findings = ast_findings("ls -la /Users/example/.rua/agents/for-test/sessions/x.json");
     assert!(
         findings.is_empty(),
         "ls with absolute path must produce zero AST findings, got: {:?}",

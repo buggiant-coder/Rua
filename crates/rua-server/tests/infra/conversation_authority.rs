@@ -304,20 +304,14 @@ async fn project_chat_uses_selectable_authority_policy_and_switchable_control() 
         Some("project"),
         &serde_json::Value::Object(header.extra.clone()),
     );
-    assert_eq!(
-        policy.resource,
-        rua_chat::ResourcePolicy::ProjectBinding
-    );
+    assert_eq!(policy.resource, rua_chat::ResourcePolicy::ProjectBinding);
     assert_eq!(
         policy.authority_placement,
         rua_chat::AuthorityPlacementPolicy::Selectable
     );
 
     let control = authority
-        .control_view(
-            &address,
-            &serde_json::json!({"project_id": "project"}),
-        )
+        .control_view(&address, &serde_json::json!({"project_id": "project"}))
         .await;
     assert!(control.placement.switchable);
     assert_eq!(control.placement.lock_reason, None);

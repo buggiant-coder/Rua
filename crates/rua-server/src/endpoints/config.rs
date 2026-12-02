@@ -310,7 +310,7 @@ async fn update_heartbeat(
         Ok(config) => {
             let path = state
                 .rua_root
-                .join("workspaces")
+                .join("agents")
                 .join(&agent_id)
                 .join("agent.json");
             crate::sync_publication::publish_agent_config_file_committed(
@@ -399,7 +399,7 @@ async fn update_llm_routing(
         Ok(config) => {
             let path = state
                 .rua_root
-                .join("workspaces")
+                .join("agents")
                 .join(&agent_id)
                 .join("agent.json");
             crate::sync_publication::publish_agent_config_file_committed(

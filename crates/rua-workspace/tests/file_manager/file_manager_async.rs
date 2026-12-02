@@ -8,7 +8,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 fn seed_agent_json(data_dir: &std::path::Path, agent_id: &str, value: serde_json::Value) {
-    let dir = data_dir.join("workspaces").join(agent_id);
+    let dir = data_dir.join("agents").join(agent_id);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("agent.json"),
@@ -19,11 +19,9 @@ fn seed_agent_json(data_dir: &std::path::Path, agent_id: &str, value: serde_json
 
 fn make_file_manager(tmp: &TempDir, agent_id: Option<&str>) -> FileManager {
     let data_dir = tmp.path().to_path_buf();
-    let workspace_dir = data_dir
-        .join("workspaces")
-        .join(agent_id.unwrap_or("default"));
+    let workspace_dir = data_dir.join("agents").join(agent_id.unwrap_or("default"));
     let store = Arc::new(FileSystemCellStore::new());
-    let cells = Arc::new(AgentCells::new(store, data_dir.join("workspaces")));
+    let cells = Arc::new(AgentCells::new(store, data_dir.join("agents")));
     FileManager::new(
         workspace_dir,
         data_dir,
@@ -100,7 +98,7 @@ async fn update_system_prompt_files_persists_through_cells() {
     assert_eq!(files, vec!["X.md".to_string(), "Y.md".to_string()]);
 
     let raw: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(tmp.path().join("workspaces/default/agent.json")).unwrap(),
+        &std::fs::read_to_string(tmp.path().join("agents/default/agent.json")).unwrap(),
     )
     .unwrap();
     let on_disk = raw
@@ -132,7 +130,7 @@ async fn update_system_prompt_files_external_edit_takes_effect_on_next_read() {
     let files = mgr.list_system_prompt_files().await.unwrap();
     assert_eq!(files, vec!["old.md".to_string()]);
 
-    let agent_json_path = tmp.path().join("workspaces/default/agent.json");
+    let agent_json_path = tmp.path().join("agents/default/agent.json");
     let new_value = json!({
         "id": "default",
         "name": "default",
@@ -192,7 +190,7 @@ async fn file_manager_concurrent_updates_serialize_via_cells() {
 #[tokio::test]
 async fn list_files_returns_only_md_files() {
     let tmp = TempDir::new().unwrap();
-    let ws_dir = tmp.path().join("workspaces").join("default");
+    let ws_dir = tmp.path().join("agents").join("default");
     let prompts_dir = ws_dir.join("prompts");
     std::fs::create_dir_all(&prompts_dir).unwrap();
     std::fs::write(prompts_dir.join("hello.md"), "# Hello").unwrap();
@@ -271,7 +269,7 @@ async fn independent_managers_serialize_file_commits_and_publication() {
     assert_eq!(changes.len(), 2);
     assert!(changes[1].version.modified_ms > changes[0].version.modified_ms);
     assert_eq!(
-        std::fs::read_to_string(tmp.path().join("workspaces/default/prompts/note.md")).unwrap(),
+        std::fs::read_to_string(tmp.path().join("agents/default/prompts/note.md")).unwrap(),
         changes[1].content.as_deref().unwrap()
     );
 }

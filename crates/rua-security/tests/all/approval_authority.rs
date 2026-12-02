@@ -122,7 +122,7 @@ async fn remember_file_permission_confirms_only_after_the_shared_setting_is_save
         decided_by: "webui".into(),
         matcher: option.matcher.clone(),
     };
-    let workspaces = root.path().join("workspaces");
+    let workspaces = root.path().join("agents");
     std::fs::write(&workspaces, "fixture preventing a settings write").unwrap();
     assert!(matches!(
         authority

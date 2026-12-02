@@ -20,7 +20,7 @@ Authority or Project Resource Device.
 
 ### D1 - Storage operations are Chat-addressed
 
-Storage APIs accept complete Agent-scoped or Project-scoped Chat Addresses.
+Storage APIs address a Chat by its independent Chat ID (ADR 0060, ADR 0061).
 They never accept arbitrary filesystem paths or individual Message chunks as
 deletion units. Chat Index metadata supports listing and candidate selection
 without opening every transcript.
@@ -41,14 +41,17 @@ bytes.
 
 Task bytes explain the session composition and are not added twice. Shared
 Media may be attributed to several Chats but is reclaimable only when no
-retained Chat in the same owner Scope references it. Batch preview de-duplicates
+retained Chat in the shared Chat media store references it. Batch preview de-duplicates
 physical bytes across the selected set.
 
 ### D3 - Pinned Chats cannot be permanently deleted
 
-Every deletion entry point re-reads the current local synchronized Chat Index
-immediately before committing deletion. A pinned Chat is rejected. The user
+Each deletion entry point validates the latest locally known synchronized pin immediately before committing intent, using the authoritative Chat metadata or the received Chat metadata fact for a list-only Chat. An unverified/stale projection cannot authorize deletion. A pinned Chat is rejected. The user
 must explicitly unpin it; no force flag bypasses this invariant.
+
+ADR 0059 D39/D49 protects a managed workdir retained by another Chat or Task at its original path. Include only exclusive bytes in reclaimable space and exclude retained directory remnants from live Chat enumeration.
+
+A Project cascade checks every known member before the Project tombstone or member cleanup. A protected member blocks the cascade. A valid terminal deletion wins over an unseen concurrent pin under D5.
 
 Frontend disabled state is advisory. The backend revalidation is the authority.
 
@@ -82,11 +85,17 @@ Tool Call Logs, and conditionally removes unreferenced Media.
 The operation is idempotent. Missing derivatives are success, and duplicate
 Delete Intents do not recreate work or fail the tombstone.
 
+Every deletion entry point preserves individual model usage records, including
+the Chat ID originally recorded. Token totals and model call counts in a given
+reporting period therefore survive Chat deletion. A usage record arriving
+after the tombstone is counted once and grants no access to Chat content. See
+[ADR 0061](0061-rua-storage-layout-and-clean-start.md).
+
 ### D7 - Media removal is reference-safe
 
 Before publishing or applying Media deletion, the Device evaluates references
-from retained Chats in the same owner Scope. Uncertain or malformed reference
-state preserves the Media. Batch deletion shares one Scope-level reference
+from retained Chats in the shared Chat media store. Uncertain or malformed reference
+state preserves the Media. Batch deletion shares one shared-store reference
 plan instead of rescanning the Scope for every Chat.
 
 ### D8 - Sync Blob reclamation remains garbage collection

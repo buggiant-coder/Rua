@@ -7,12 +7,12 @@ use tempfile::TempDir;
 
 fn build_cells(tmp: &TempDir) -> AgentCells {
     let store = Arc::new(FileSystemCellStore::new());
-    let workspaces = tmp.path().join("workspaces");
+    let workspaces = tmp.path().join("agents");
     AgentCells::new(store, workspaces)
 }
 
 fn seed_agent_json(tmp: &TempDir, agent_id: &str, value: Value) {
-    let dir = tmp.path().join("workspaces").join(agent_id);
+    let dir = tmp.path().join("agents").join(agent_id);
     std::fs::create_dir_all(&dir).expect("create workspace dir");
     let path = dir.join("agent.json");
     std::fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).expect("write agent.json");
@@ -70,7 +70,7 @@ async fn channels_external_edit_takes_effect() {
     let v1 = cell.read().await.unwrap().unwrap();
     assert_eq!(v1["console"]["enabled"], true);
 
-    let path = tmp.path().join("workspaces/ext-agent/agent.json");
+    let path = tmp.path().join("agents/ext-agent/agent.json");
     let raw = std::fs::read_to_string(&path).unwrap();
     let mut doc: Value = serde_json::from_str(&raw).unwrap();
     doc["channels"] = json!({"discord": {"webhook_url": "https://disc.gg/wh"}});
@@ -100,7 +100,7 @@ async fn channels_does_not_affect_other_sections() {
         .await
         .unwrap();
 
-    let path = tmp.path().join("workspaces/multi/agent.json");
+    let path = tmp.path().join("agents/multi/agent.json");
     let raw = std::fs::read_to_string(&path).unwrap();
     let doc: Value = serde_json::from_str(&raw).unwrap();
 

@@ -166,7 +166,7 @@ impl AgentPromptFileSyncAdapter {
     }
 
     fn workspaces_dir(&self) -> PathBuf {
-        self.data_dir.join("workspaces")
+        self.data_dir.join("agents")
     }
 
     fn record_path(&self, record_id: &str) -> SyncResult<(String, PathBuf)> {
@@ -233,7 +233,7 @@ impl DomainSyncAdapter for AgentPromptFileSyncAdapter {
                         if parse_path_part(&name).is_err() {
                             continue;
                         }
-                        let seed_path = format!("workspaces/{agent_id}/prompts/{name}");
+                        let seed_path = format!("agents/{agent_id}/prompts/{name}");
                         if guard.deletion_fence(&name)?.is_none()
                             && crate::seed_filter::is_untouched_seed_file(
                                 &self.data_dir,
@@ -281,7 +281,7 @@ impl DomainSyncAdapter for AgentPromptFileSyncAdapter {
                     if parse_path_part(&filename).is_err() {
                         continue;
                     }
-                    let seed_path = format!("workspaces/{agent_id}/prompts/{subdir}/{filename}");
+                    let seed_path = format!("agents/{agent_id}/prompts/{subdir}/{filename}");
                     if guard
                         .deletion_fence(&format!("{subdir}/{filename}"))?
                         .is_none()

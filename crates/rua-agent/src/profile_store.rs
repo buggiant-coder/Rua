@@ -21,7 +21,7 @@ impl AgentProfileStore {
 
     pub fn agent_json_path(&self, agent_id: Option<&str>) -> PathBuf {
         let id = Self::resolve_agent_id(agent_id);
-        self.data_dir.join("workspaces").join(id).join("agent.json")
+        self.data_dir.join("agents").join(id).join("agent.json")
     }
 
     pub async fn load_agent_config_via_cells(

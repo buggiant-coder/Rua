@@ -81,7 +81,7 @@ record whose complete source range remains visible.
 Each source block maps to one deterministic record under:
 
 ```text
-sessions/<chat-id>/history_replacements/<record-id>.json
+chats/<chat-id>/history_replacements/<record-id>.json
 ```
 
 The ID includes Chat identity, ordered source message identities, content-part

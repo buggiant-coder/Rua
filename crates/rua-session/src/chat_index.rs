@@ -110,7 +110,7 @@ fn db_path(workspace_dir: &Path) -> PathBuf {
     workspace_dir.join("chat-index.sqlite")
 }
 
-fn open_connection(workspace_dir: &Path) -> Result<Connection, String> {
+fn open_writable_connection(workspace_dir: &Path) -> Result<Connection, String> {
     std::fs::create_dir_all(workspace_dir).map_err(|error| {
         format!(
             "create Chat Index directory {}: {error}",
@@ -144,6 +144,30 @@ fn open_connection(workspace_dir: &Path) -> Result<Connection, String> {
     Ok(connection)
 }
 
+/// Opens the existing projection without creating either the Chat root or the
+/// database. A missing index is an empty projection, not a reason to write.
+fn open_read_connection(workspace_dir: &Path) -> Result<Option<Connection>, String> {
+    let path = db_path(workspace_dir);
+    match std::fs::metadata(&path) {
+        Ok(metadata) if metadata.is_file() => {}
+        Ok(_) => return Ok(None),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("inspect Chat Index {}: {error}", path.display())),
+    }
+    let connection =
+        match Connection::open_with_flags(&path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY) {
+            Ok(connection) => connection,
+            // WAL sidecar recovery may need write access; opening an existing file
+            // read-write still creates no Chat storage.
+            Err(_) => Connection::open(&path)
+                .map_err(|error| format!("open Chat Index {}: {error}", path.display()))?,
+        };
+    connection
+        .busy_timeout(std::time::Duration::from_secs(5))
+        .map_err(|error| format!("set Chat Index busy timeout: {error}"))?;
+    Ok(Some(connection))
+}
+
 fn initialization_lock(path: &Path) -> Result<Arc<Mutex<()>>, String> {
     static LOCKS: OnceLock<Mutex<HashMap<PathBuf, Weak<Mutex<()>>>>> = OnceLock::new();
     let mut locks = LOCKS
@@ -174,66 +198,12 @@ fn initialize_schema(connection: &Connection) -> Result<(), String> {
                 status TEXT NOT NULL,
                 pinned INTEGER NOT NULL DEFAULT 0,
                 pin_order INTEGER NOT NULL DEFAULT 0,
-                tag TEXT NOT NULL DEFAULT 'none'
+                tag TEXT NOT NULL DEFAULT 'none',
+                archived INTEGER NOT NULL DEFAULT 0
             );
             "#,
         )
         .map_err(|error| format!("initialize Chat Index table: {error}"))?;
-
-    if table_has_column(connection, "session_id")? {
-        connection
-            .execute_batch(
-                r#"
-                BEGIN IMMEDIATE;
-                ALTER TABLE chat_index RENAME TO chat_index_with_session_id;
-                DROP INDEX IF EXISTS idx_chat_index_listing;
-                DROP INDEX IF EXISTS idx_chat_index_user_channel;
-                DROP INDEX IF EXISTS idx_chat_index_session_id;
-                CREATE TABLE chat_index (
-                    id TEXT PRIMARY KEY,
-                    name TEXT NOT NULL,
-                    user_id TEXT NOT NULL,
-                    channel TEXT NOT NULL,
-                    created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL,
-                    meta_json TEXT NOT NULL,
-                    status TEXT NOT NULL,
-                    pinned INTEGER NOT NULL DEFAULT 0,
-                    pin_order INTEGER NOT NULL DEFAULT 0,
-                    tag TEXT NOT NULL DEFAULT 'none'
-                );
-                INSERT INTO chat_index (
-                    id, name, user_id, channel, created_at, updated_at,
-                    meta_json, status, pinned, pin_order
-                )
-                SELECT
-                    id, name, user_id, channel, created_at, updated_at,
-                    meta_json, status, pinned, pin_order
-                FROM chat_index_with_session_id;
-                DROP TABLE chat_index_with_session_id;
-                COMMIT;
-                "#,
-            )
-            .map_err(|error| format!("migrate Chat Index to chat_id-only schema: {error}"))?;
-    }
-
-    if !table_has_column(connection, "tag")? {
-        connection
-            .execute(
-                "ALTER TABLE chat_index ADD COLUMN tag TEXT NOT NULL DEFAULT 'none'",
-                [],
-            )
-            .map_err(|error| format!("add Chat Index tag column: {error}"))?;
-    }
-
-    if !table_has_column(connection, "archived")? {
-        connection
-            .execute(
-                "ALTER TABLE chat_index ADD COLUMN archived INTEGER NOT NULL DEFAULT 0",
-                [],
-            )
-            .map_err(|error| format!("add Chat Index archived column: {error}"))?;
-    }
 
     connection
         .execute_batch(
@@ -245,21 +215,6 @@ fn initialize_schema(connection: &Connection) -> Result<(), String> {
             "#,
         )
         .map_err(|error| format!("initialize Chat Index indexes: {error}"))
-}
-
-fn table_has_column(connection: &Connection, column: &str) -> Result<bool, String> {
-    let mut statement = connection
-        .prepare("PRAGMA table_info(chat_index)")
-        .map_err(|error| format!("inspect Chat Index schema: {error}"))?;
-    let columns = statement
-        .query_map([], |row| row.get::<_, String>(1))
-        .map_err(|error| format!("read Chat Index schema: {error}"))?;
-    for result in columns {
-        if result.map_err(|error| format!("decode Chat Index schema: {error}"))? == column {
-            return Ok(true);
-        }
-    }
-    Ok(false)
 }
 
 fn encode_json(value: &serde_json::Value) -> Result<String, String> {
@@ -313,7 +268,12 @@ pub fn list_sync(
     offset: u64,
     limit: u64,
 ) -> Result<ChatIndexPage, String> {
-    let mut connection = open_connection(workspace_dir)?;
+    let Some(mut connection) = open_read_connection(workspace_dir)? else {
+        return Ok(ChatIndexPage {
+            entries: Vec::new(),
+            total: 0,
+        });
+    };
     let selected_order = format!(
         "{} {}",
         filter.sort_by.sql_column(),
@@ -416,7 +376,9 @@ fn chat_index_search_pattern(value: &str) -> String {
 }
 
 pub fn list_all_sync(workspace_dir: &Path) -> Result<Vec<ChatIndexRecord>, String> {
-    let connection = open_connection(workspace_dir)?;
+    let Some(connection) = open_read_connection(workspace_dir)? else {
+        return Ok(Vec::new());
+    };
     let mut statement = connection
         .prepare(&format!(
             "SELECT {COLUMNS} FROM chat_index ORDER BY pinned DESC, pin_order ASC, updated_at DESC"
@@ -430,26 +392,10 @@ pub fn list_all_sync(workspace_dir: &Path) -> Result<Vec<ChatIndexRecord>, Strin
     Ok(records)
 }
 
-fn open_existing_activity_index(workspace_dir: &Path) -> Result<Option<Connection>, String> {
-    let path = db_path(workspace_dir);
-    if !path
-        .try_exists()
-        .map_err(|error| format!("inspect Chat Index: {error}"))?
-    {
-        return Ok(None);
-    }
-    let connection = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| format!("open Chat Index activity: {error}"))?;
-    connection
-        .busy_timeout(std::time::Duration::from_secs(5))
-        .map_err(|error| format!("set Chat Index activity busy timeout: {error}"))?;
-    Ok(Some(connection))
-}
-
 /// Latest activity across all Chats in a Scope, including archived and collaboration Chats.
 /// Reads only the existing projection and never materializes an empty Workspace.
 pub fn latest_activity_sync(workspace_dir: &Path) -> Result<Option<DateTime<Utc>>, String> {
-    let Some(connection) = open_existing_activity_index(workspace_dir)? else {
+    let Some(connection) = open_read_connection(workspace_dir)? else {
         return Ok(None);
     };
     connection
@@ -460,7 +406,10 @@ pub fn latest_activity_sync(workspace_dir: &Path) -> Result<Option<DateTime<Utc>
 }
 
 pub fn get_sync(workspace_dir: &Path, chat_id: &str) -> Result<Option<ChatIndexRecord>, String> {
-    open_connection(workspace_dir)?
+    let Some(connection) = open_read_connection(workspace_dir)? else {
+        return Ok(None);
+    };
+    connection
         .query_row(
             &format!("SELECT {COLUMNS} FROM chat_index WHERE id = ?1"),
             params![chat_id],
@@ -481,8 +430,8 @@ pub(crate) fn publish_agent_switch(
     previous_head: &[u8],
     next_head: &[u8],
 ) -> rua_core::Result<()> {
-    let mut connection =
-        open_connection(workspace).map_err(|message| rua_core::RuaError::Io { message })?;
+    let mut connection = open_writable_connection(workspace)
+        .map_err(|message| rua_core::RuaError::Io { message })?;
     let transaction = connection
         .transaction()
         .map_err(|error| rua_core::RuaError::Io {
@@ -513,7 +462,7 @@ pub(crate) fn publish_agent_switch(
 }
 
 pub fn upsert_sync(workspace_dir: &Path, record: &ChatIndexRecord) -> Result<(), String> {
-    open_connection(workspace_dir)?
+    open_writable_connection(workspace_dir)?
         .execute(
             r#"
             INSERT INTO chat_index (
@@ -553,7 +502,7 @@ pub fn upsert_sync(workspace_dir: &Path, record: &ChatIndexRecord) -> Result<(),
 }
 
 pub fn insert_sync(workspace_dir: &Path, record: &ChatIndexRecord) -> Result<(), String> {
-    open_connection(workspace_dir)?
+    open_writable_connection(workspace_dir)?
         .execute(
             r#"
             INSERT INTO chat_index (
@@ -581,14 +530,14 @@ pub fn insert_sync(workspace_dir: &Path, record: &ChatIndexRecord) -> Result<(),
 }
 
 pub fn delete_sync(workspace_dir: &Path, chat_id: &str) -> Result<(), String> {
-    open_connection(workspace_dir)?
+    open_writable_connection(workspace_dir)?
         .execute("DELETE FROM chat_index WHERE id = ?1", params![chat_id])
         .map_err(|error| format!("delete Chat Index record: {error}"))?;
     Ok(())
 }
 
 pub fn delete_many_sync(workspace_dir: &Path, chat_ids: &[String]) -> Result<(), String> {
-    let mut connection = open_connection(workspace_dir)?;
+    let mut connection = open_writable_connection(workspace_dir)?;
     let transaction = connection
         .transaction()
         .map_err(|error| format!("begin Chat Index delete: {error}"))?;
@@ -603,7 +552,7 @@ pub fn delete_many_sync(workspace_dir: &Path, chat_ids: &[String]) -> Result<(),
 }
 
 pub fn update_pin_order_sync(workspace_dir: &Path, items: &[(String, i64)]) -> Result<(), String> {
-    let mut connection = open_connection(workspace_dir)?;
+    let mut connection = open_writable_connection(workspace_dir)?;
     let transaction = connection
         .transaction()
         .map_err(|error| format!("begin Chat Index pin update: {error}"))?;
@@ -637,7 +586,7 @@ pub async fn project_last_activity(
 ) -> Result<HashMap<String, DateTime<Utc>>, String> {
     let workspace_dir = workspace_dir.to_owned();
     tokio::task::spawn_blocking(move || {
-        let Some(connection) = open_existing_activity_index(&workspace_dir)? else {
+        let Some(connection) = open_read_connection(&workspace_dir)? else {
             return Ok(HashMap::new());
         };
         let mut statement = connection

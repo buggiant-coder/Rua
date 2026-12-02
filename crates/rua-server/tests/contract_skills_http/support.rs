@@ -39,7 +39,7 @@ pub fn build_app() -> TestApp {
 }
 
 fn seed_agent(tmp: &TempDir, agent_id: &str) {
-    let agent_dir = tmp.path().join("workspaces").join(agent_id);
+    let agent_dir = tmp.path().join("agents").join(agent_id);
     std::fs::create_dir_all(agent_dir.join("skills")).expect("agent skills dir");
     std::fs::write(
         agent_dir.join("agent.json"),

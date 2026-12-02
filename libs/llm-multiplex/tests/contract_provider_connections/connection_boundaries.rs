@@ -469,7 +469,10 @@ async fn openai_responses_stream_preserves_utf8_split_across_http_chunks() {
         }
     }
 
-    assert!(!text.contains('\u{FFFD}'), "streamed text was corrupted: {text:?}");
+    assert!(
+        !text.contains('\u{FFFD}'),
+        "streamed text was corrupted: {text:?}"
+    );
     assert_eq!(
         text, final_text,
         "the completed event must not re-emit already streamed text"

@@ -445,7 +445,7 @@ async fn oauth_callback_persists_encrypted_tokens_and_appends_sync_change() {
 
     let agent_json_path = app
         .data_dir()
-        .join("workspaces")
+        .join("agents")
         .join(AGENT_ID)
         .join("agent.json");
     let disk_text = std::fs::read_to_string(agent_json_path).expect("agent.json");

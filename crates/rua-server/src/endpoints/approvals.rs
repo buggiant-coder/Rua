@@ -281,11 +281,9 @@ async fn task_approval_snapshots(
 ) -> Result<Vec<(String, u32, ApprovalSnapshot)>, String> {
     let owner = rua_task::TaskOwner::new(chat_id);
     let scope = rua_core::ChatStore::resolve(&state.rua_root, owner.chat_address.clone());
-    let references = rua_session::task_refs::ChatTaskRef::list(
-        &scope.root().join("sessions").join(chat_id),
-        chat_id,
-    )
-    .map_err(|error| error.to_string())?;
+    let references =
+        rua_session::task_refs::ChatTaskRef::list(&scope.root().join(chat_id), chat_id)
+            .map_err(|error| error.to_string())?;
     let requests = references.into_iter().filter_map(|reference| {
         let record = reference.last_target_evidence?.record;
         // Terminal Tasks cannot open new cards. Their already decided requests need

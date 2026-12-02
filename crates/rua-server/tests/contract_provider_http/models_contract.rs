@@ -900,7 +900,7 @@ async fn store_default_model_with_chat_id_requires_confirmation_when_projection_
     assert_eq!(active["default_llm"]["provider_id"], "");
     assert_eq!(active["default_llm"]["model"], "");
 
-    let workspace = test.tmp.path().join("workspaces/default");
+    let workspace = test.tmp.path().join("agents/default");
     let mut profile: rua_config::AgentProfileConfig =
         serde_json::from_slice(&std::fs::read(workspace.join("agent.json")).unwrap()).unwrap();
     profile.running.max_input_length = 1_000;

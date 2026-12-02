@@ -158,7 +158,11 @@ async fn receive(socket: &mut WebSocketStream<MaybeTlsStream<tokio::net::TcpStre
 async fn blocked_remote_channel_does_not_block_other_channels_or_local_reads() {
     let fixture = Fixture::new(false).await;
     let mut socket = fixture.socket().await;
-    send(&mut socket, json!({"type":"auth", "version":1, "token": TRANSPORT_TOKEN})).await;
+    send(
+        &mut socket,
+        json!({"type":"auth", "version":1, "token": TRANSPORT_TOKEN}),
+    )
+    .await;
     assert_eq!(receive(&mut socket).await["type"], "ready");
     send(
         &mut socket,
@@ -245,7 +249,11 @@ async fn transport_rejects_foreign_origin_unauthenticated_and_mutation_replay() 
 
     // Mutation replay stays out of the closed allowlist even when authenticated.
     let mut socket = fixture.socket().await;
-    send(&mut socket, json!({"type":"auth", "version":1, "token": TRANSPORT_TOKEN})).await;
+    send(
+        &mut socket,
+        json!({"type":"auth", "version":1, "token": TRANSPORT_TOKEN}),
+    )
+    .await;
     assert_eq!(receive(&mut socket).await["type"], "ready");
     send(
         &mut socket,
@@ -291,7 +299,11 @@ async fn unsupported_version_fails_explicitly_before_channel_admission() {
 async fn server_backlog_is_reported_as_server_side_loss_not_client_buffer_pressure() {
     let fixture = Fixture::new(false).await;
     let mut socket = fixture.socket().await;
-    send(&mut socket, json!({"type":"auth", "version":1, "token": TRANSPORT_TOKEN})).await;
+    send(
+        &mut socket,
+        json!({"type":"auth", "version":1, "token": TRANSPORT_TOKEN}),
+    )
+    .await;
     assert_eq!(receive(&mut socket).await["type"], "ready");
     send(
         &mut socket,
@@ -368,7 +380,11 @@ async fn a_single_maximum_payload_is_delivered_completely_to_a_draining_client()
     // reads continuously.
     let fixture = Fixture::new(false).await;
     let mut socket = fixture.socket().await;
-    send(&mut socket, json!({"type":"auth", "version":1, "token": TRANSPORT_TOKEN})).await;
+    send(
+        &mut socket,
+        json!({"type":"auth", "version":1, "token": TRANSPORT_TOKEN}),
+    )
+    .await;
     assert_eq!(receive(&mut socket).await["type"], "ready");
     send(
         &mut socket,
@@ -424,10 +440,7 @@ fn allowlisted_sse_endpoints_are_classified_as_persistent_streams() {
     }
 
     // Bounded reads still expire, otherwise a stuck snapshot pins a channel.
-    for path in [
-        "/agents/a/approvals/snapshot",
-        "/chats/c/acp/permissions",
-    ] {
+    for path in ["/agents/a/approvals/snapshot", "/chats/c/acp/permissions"] {
         assert!(
             !rua_server::console_transport::is_persistent_stream(path),
             "{path} is a bounded read and must keep its deadline"

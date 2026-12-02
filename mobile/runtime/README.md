@@ -147,7 +147,7 @@ sessions therefore reject the update with an explicit retry instruction. Closing
 last terminal also closes its otherwise idle Node state bridge. The lock coordinates
 process lifecycle inside the app UID; it is not an isolation boundary.
 
-`RuntimeUpdate` clones Debian and guest HOME, keeps canonical Rua HOME/workspaces
+`RuntimeUpdate` clones Debian and guest HOME, keeps canonical Rua HOME/agents
 separate, then applies the verified recipe to the private candidate. Existing newer
 system packages remain installed. Required cached packages are unpacked/configured
 with dpkg and checked with APT; additional base upgrades use exact requested versions

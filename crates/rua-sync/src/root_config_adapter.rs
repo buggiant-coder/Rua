@@ -494,7 +494,7 @@ fn filter_untouched_seeded_agents(
 
     let mut filtered_agent_ids = Vec::new();
     for agent_id in profiles.keys() {
-        let agent_json = format!("workspaces/{agent_id}/agent.json");
+        let agent_json = format!("agents/{agent_id}/agent.json");
         if crate::seed_filter::is_untouched_seed_file(data_dir, &agent_json)? {
             filtered_agent_ids.push(agent_id.clone());
         }
@@ -553,7 +553,7 @@ fn localize_agent_profile_workspace_dirs(value: &mut serde_json::Value, data_dir
         let Some(profile_obj) = profile.as_object_mut() else {
             continue;
         };
-        let workspace_dir = data_dir.join("workspaces").join(agent_id);
+        let workspace_dir = data_dir.join("agents").join(agent_id);
         profile_obj.insert(
             "workspace_dir".to_string(),
             serde_json::Value::String(workspace_dir.to_string_lossy().into_owned()),

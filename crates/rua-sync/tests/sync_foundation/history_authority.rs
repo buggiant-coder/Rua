@@ -21,7 +21,7 @@ fn hlc(wall_ms: u64) -> HlcTimestamp {
 fn directory(root: &Path) -> std::path::PathBuf {
     ChatStore::resolve(root, ChatAddress::new("history"))
         .root()
-        .join("sessions/history")
+        .join("history")
 }
 fn header(root: &Path, device: &str, epoch: u64, title: &str) {
     std::fs::create_dir_all(directory(root)).unwrap();

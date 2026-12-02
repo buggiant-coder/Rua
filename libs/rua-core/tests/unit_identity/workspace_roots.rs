@@ -14,7 +14,7 @@ fn chat_workspace_is_independent_of_agent_and_project_workspaces() {
     assert_ne!(chats, rua_root.project_workspace("chats").unwrap());
     assert_eq!(
         rua_root.agent_workspace("agent-a").unwrap().as_path(),
-        temp.path().join("workspaces/agent-a")
+        temp.path().join("agents/agent-a")
     );
 }
 

@@ -13,7 +13,7 @@ fn temp_working_dir(name: &str) -> PathBuf {
 }
 
 fn write_config_with_agent(wd: &std::path::Path, agent_id: &str) -> PathBuf {
-    let ws_dir = wd.join("workspaces").join(agent_id);
+    let ws_dir = wd.join("agents").join(agent_id);
     fs::create_dir_all(&ws_dir).unwrap();
 
     let config = serde_json::json!({
@@ -64,7 +64,7 @@ fn validate_no_jobs_files_succeeds() {
 #[test]
 fn validate_valid_jobs_json_ok() {
     let wd = temp_working_dir("valid-jobs");
-    let ws = wd.join("workspaces").join("a1");
+    let ws = wd.join("agents").join("a1");
     fs::create_dir_all(&ws).unwrap();
 
     let config = serde_json::json!({
@@ -114,7 +114,7 @@ fn validate_valid_jobs_json_ok() {
 #[test]
 fn validate_corrupted_jobs_json_fails() {
     let wd = temp_working_dir("bad-jobs");
-    let ws = wd.join("workspaces").join("a1");
+    let ws = wd.join("agents").join("a1");
     fs::create_dir_all(&ws).unwrap();
 
     let config = serde_json::json!({

@@ -40,7 +40,7 @@ pub fn build_app() -> TestApp {
 }
 
 fn seed_default_agent(tmp: &TempDir) {
-    let dir = tmp.path().join("workspaces").join("default");
+    let dir = tmp.path().join("agents").join("default");
     std::fs::create_dir_all(&dir).expect("default workspace");
     std::fs::write(
         dir.join("agent.json"),

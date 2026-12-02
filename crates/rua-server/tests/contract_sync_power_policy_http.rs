@@ -13,7 +13,7 @@ use rua_sync::identity::NetworkSecret;
 
 fn build_app(profile: ServerProfile) -> (Router, TempDir, AppState) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), profile);
     let app = Router::new()
         .nest("/api", sync_router())
@@ -23,7 +23,7 @@ fn build_app(profile: ServerProfile) -> (Router, TempDir, AppState) {
 
 fn build_sync_enabled_app(profile: ServerProfile) -> (Router, TempDir, AppState) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
     std::fs::write(sync_dir.join("enabled"), "true").expect("sync enabled flag");
@@ -204,7 +204,7 @@ async fn policy_put_does_not_emit_v4_when_sync_enabled() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn repair_full_export_endpoint_emits_current_v4_state_when_sync_enabled() {
     let (app, _tmp, state) = build_sync_enabled_app(ServerProfile::Desktop);
-    let workspace = state.rua_root.join("workspaces").join("default");
+    let workspace = state.rua_root.join("agents").join("default");
     std::fs::create_dir_all(workspace.join("prompts")).expect("prompt dir");
     std::fs::write(
         workspace.join("prompts/AGENT.md"),

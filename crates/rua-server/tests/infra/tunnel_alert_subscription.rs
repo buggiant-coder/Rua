@@ -74,7 +74,7 @@ fn write_fixture_script(dir: &std::path::Path, name: &str, content: &str) {
 }
 
 async fn build_app(tmp: &TempDir) -> (Router, AppState) {
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("agents/default")).unwrap();
     let data_dir = tmp.path().to_path_buf();
     let state = tokio::task::spawn_blocking(move || {
         AppState::from_tempdir(data_dir, rua_server::ServerProfile::Test)

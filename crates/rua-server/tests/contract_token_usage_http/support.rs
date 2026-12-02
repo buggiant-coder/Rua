@@ -22,7 +22,7 @@ pub struct TestApp {
 
 pub fn build_app() -> TestApp {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("default workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("default workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Test);
     let app = Router::new()
         .nest("/api", token_usage_router())
@@ -119,8 +119,8 @@ pub fn seed_usage_file(tmp: &TempDir, data: &Value) {
 }
 
 pub fn seed_raw_usage_file(tmp: &TempDir, data: &str) {
-    std::fs::write(tmp.path().join("token_usage_ledger.json"), data)
-        .expect("write token_usage_ledger.json");
+    std::fs::write(tmp.path().join("token-usage.sqlite3"), data)
+        .expect("write corrupt token usage database");
 }
 
 pub async fn request(app: &Router, method: Method, uri: &str) -> Response {

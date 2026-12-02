@@ -29,7 +29,7 @@ fn profile(agent_id: &str, workspace_dir: &Path) -> AgentProfileConfig {
 }
 
 fn seed_agent(tmp: &TempDir, agent_id: &str) -> PathBuf {
-    let workspace_dir = tmp.path().join("workspaces").join(agent_id);
+    let workspace_dir = tmp.path().join("agents").join(agent_id);
     std::fs::create_dir_all(&workspace_dir).expect("create agent workspace");
     let config = profile(agent_id, &workspace_dir);
     save_agent_config(&config, &workspace_dir).expect("seed agent profile");

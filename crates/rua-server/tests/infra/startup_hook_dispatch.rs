@@ -12,7 +12,7 @@ use rua_server::AppState;
 
 async fn build_app() -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).unwrap();
+    std::fs::create_dir_all(tmp.path().join("agents/default")).unwrap();
     let data_dir = tmp.path().to_path_buf();
     let state = tokio::task::spawn_blocking(move || {
         AppState::from_tempdir(data_dir, rua_server::ServerProfile::Test)
@@ -135,7 +135,7 @@ async fn plugin_detail_shows_startup_hooks() {
 async fn cold_start_dispatches_startup_for_persisted_plugins() {
     let tmp = TempDir::new().expect("tempdir");
     let data_dir = tmp.path().to_path_buf();
-    std::fs::create_dir_all(data_dir.join("workspaces/default")).unwrap();
+    std::fs::create_dir_all(data_dir.join("agents/default")).unwrap();
 
     let source_path = create_plugin_with_startup_hook(&tmp);
 
@@ -191,7 +191,7 @@ async fn cold_start_dispatches_startup_for_persisted_plugins() {
 async fn dispatch_failure_does_not_block_startup() {
     let tmp = TempDir::new().expect("tempdir");
     let data_dir = tmp.path().to_path_buf();
-    std::fs::create_dir_all(data_dir.join("workspaces/default")).unwrap();
+    std::fs::create_dir_all(data_dir.join("agents/default")).unwrap();
 
     let plugins_json = serde_json::json!({
         "broken-plugin": {

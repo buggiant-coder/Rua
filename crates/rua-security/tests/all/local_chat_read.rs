@@ -88,7 +88,7 @@ fn install_settings(
 ) {
     match scope {
         ApprovalReuseScope::Chat => {
-            let relative = "chats/sessions/chat/permission_rules.json";
+            let relative = "chats/chat/permission_rules.json";
             let destination = target_root.join(relative);
             std::fs::create_dir_all(destination.parent().unwrap()).unwrap();
             rua_config::atomic_write(
@@ -223,7 +223,7 @@ async fn synchronized_revocation_wins_over_warm_rules_and_a_captured_allow() {
         match scope {
             ApprovalReuseScope::Chat => {
                 rua_config::atomic_write(
-                    &desktop_dir.path().join("chats/sessions/chat/session.json"),
+                    &desktop_dir.path().join("chats/chat/session.json"),
                     br#"{"chat_id":"chat"}"#,
                 )
                 .unwrap();

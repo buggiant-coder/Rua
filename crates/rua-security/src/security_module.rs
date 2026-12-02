@@ -897,9 +897,7 @@ struct FileBackedChatScopeRuleStore {
 impl FileBackedChatScopeRuleStore {
     fn permission_rules_path(&self, address: &ChatAddress) -> PathBuf {
         ChatStore::resolve(&self.data_dir, address.clone())
-            .root()
-            .join("sessions")
-            .join(safe_path_component(address.chat_id().as_str()))
+            .chat_dir()
             .join("permission_rules.json")
     }
 }
@@ -1002,16 +1000,6 @@ fn remove_permission_rules_file(path: &std::path::Path) -> Result<(), String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(error) => Err(error.to_string()),
     }
-}
-
-fn safe_path_component(value: &str) -> String {
-    value
-        .chars()
-        .map(|ch| match ch {
-            '/' | '\\' | ':' | '\0' => '_',
-            ch => ch,
-        })
-        .collect::<String>()
 }
 
 fn canonical_approval_mode_preset(raw: &str) -> ApprovalModePreset {

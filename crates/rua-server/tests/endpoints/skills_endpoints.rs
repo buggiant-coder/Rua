@@ -15,7 +15,7 @@ use rua_server::AppState;
 fn build_app() -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
 
-    std::fs::create_dir_all(tmp.path().join("workspaces/default/skills"))
+    std::fs::create_dir_all(tmp.path().join("agents/default/skills"))
         .expect("seed default workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     let app = Router::new()
@@ -86,7 +86,7 @@ async fn identical_skill_save_reports_no_effective_change() {
 
 fn build_sync_enabled_app() -> (Router, AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default/skills"))
+    std::fs::create_dir_all(tmp.path().join("agents/default/skills"))
         .expect("seed default workspace");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
@@ -384,7 +384,7 @@ async fn delete_enabled_skill_returns_409() {
         .unwrap();
     assert_eq!(resp.status(), StatusCode::CREATED);
 
-    let manifest_path = tmp.path().join("workspaces/default/skill.json");
+    let manifest_path = tmp.path().join("agents/default/skill.json");
     let raw = std::fs::read_to_string(&manifest_path).unwrap();
     let payload: Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(
@@ -393,7 +393,7 @@ async fn delete_enabled_skill_returns_409() {
         "create_skill with enable=true should mark manifest enabled"
     );
 
-    let svc = rua_skills::SkillService::new(tmp.path().join("workspaces/default")).unwrap();
+    let svc = rua_skills::SkillService::new(tmp.path().join("agents/default")).unwrap();
     let err = svc
         .delete_skill("guard_skill")
         .expect_err("delete enabled skill must error");

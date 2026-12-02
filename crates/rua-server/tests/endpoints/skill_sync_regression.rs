@@ -11,7 +11,7 @@ use rua_server::AppState;
 
 fn build_app() -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default/skills")).expect("seed workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default/skills")).expect("seed workspace");
     std::fs::create_dir_all(tmp.path().join("skill_pool")).expect("seed skill_pool");
 
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
@@ -35,7 +35,7 @@ fn build_app() -> (Router, TempDir) {
 
 fn build_sync_enabled_app() -> (Router, AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default/skills")).expect("seed workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default/skills")).expect("seed workspace");
     std::fs::create_dir_all(tmp.path().join("skill_pool")).expect("seed skill_pool");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");

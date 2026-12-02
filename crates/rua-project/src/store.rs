@@ -16,7 +16,6 @@ use crate::{
 
 const PROJECT_RECORD_SCHEMA_VERSION: u32 = 4;
 const PROJECT_TOMBSTONE_SCHEMA_VERSION: u32 = 1;
-const LEGACY_PROJECT_RUNNING_CONFIG_FIELD: &str = "running_config";
 
 pub type ProjectResult<T> = Result<T, ProjectError>;
 
@@ -103,8 +102,7 @@ fn default_tombstone_schema_version() -> u32 {
 }
 
 struct ProjectStoreCore {
-    records_dir: PathBuf,
-    tombstones_dir: PathBuf,
+    root: PathBuf,
     records: Mutex<HashMap<ProjectId, StoredProjectRecord>>,
     tombstones: Mutex<HashMap<ProjectId, ProjectTombstone>>,
 }
@@ -112,60 +110,69 @@ struct ProjectStoreCore {
 impl ProjectStoreCore {
     fn open(root: impl Into<PathBuf>) -> ProjectResult<Self> {
         let root = root.into();
-        let records_dir = root.join("records");
-        let tombstones_dir = root.join("tombstones");
-        std::fs::create_dir_all(&records_dir)?;
-        std::fs::create_dir_all(&tombstones_dir)?;
         let mut records = HashMap::new();
-        for entry in std::fs::read_dir(&records_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !entry.file_type()?.is_file()
-                || path.extension().and_then(|value| value.to_str()) != Some("json")
-            {
-                continue;
-            }
-            let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
-            let schema = raw
-                .get("schema_version")
-                .and_then(serde_json::Value::as_u64)
-                .unwrap_or(1);
-            if schema != u64::from(PROJECT_RECORD_SCHEMA_VERSION) {
-                return Err(ProjectError::InvalidResources(format!(
-                    "Unsupported Project record schema {schema} at {}; migrate the data before opening it", path.display()
-                )));
-            }
-            let record: StoredProjectRecord = serde_json::from_value(raw)?;
-            validate_descriptor(&record.descriptor)?;
-            let project_id = record.descriptor.project_id.clone();
-            if project_id.as_str().trim().is_empty() {
-                return Err(ProjectError::InvalidProjectId);
-            }
-            if records.insert(project_id.clone(), record).is_some() {
-                return Err(ProjectError::DuplicateProjectId(project_id));
+        if root.is_dir() {
+            for entry in std::fs::read_dir(&root)? {
+                let entry = entry?;
+                if !entry.file_type()?.is_dir() {
+                    continue;
+                }
+                // `tombstones` holds deletion facts; `records` was the pre-4
+                // flat record directory. Neither is a Project directory.
+                if matches!(entry.file_name().to_str(), Some("tombstones" | "records")) {
+                    continue;
+                }
+                let path = entry.path().join("project.json");
+                if !path.is_file() {
+                    continue;
+                }
+                let raw: serde_json::Value = serde_json::from_slice(&std::fs::read(&path)?)?;
+                let schema = raw
+                    .get("schema_version")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(1);
+                if schema != u64::from(PROJECT_RECORD_SCHEMA_VERSION) {
+                    return Err(ProjectError::InvalidResources(format!(
+                        "Unsupported Project record schema {schema} at {}; this Rua version supports schema {}",
+                        path.display(),
+                        PROJECT_RECORD_SCHEMA_VERSION
+                    )));
+                }
+                let record: StoredProjectRecord = serde_json::from_value(raw)?;
+                validate_descriptor(&record.descriptor)?;
+                let project_id = record.descriptor.project_id.clone();
+                if project_id.as_str().trim().is_empty() {
+                    return Err(ProjectError::InvalidProjectId);
+                }
+                if records.insert(project_id.clone(), record).is_some() {
+                    return Err(ProjectError::DuplicateProjectId(project_id));
+                }
             }
         }
+
         let mut tombstones = HashMap::new();
-        for entry in std::fs::read_dir(&tombstones_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if !entry.file_type()?.is_file()
-                || path.extension().and_then(|value| value.to_str()) != Some("json")
-            {
-                continue;
-            }
-            let tombstone: ProjectTombstone = serde_json::from_slice(&std::fs::read(&path)?)?;
-            let project_id = tombstone.project_id.clone();
-            if project_id.as_str().trim().is_empty() {
-                return Err(ProjectError::InvalidProjectId);
-            }
-            if tombstones.insert(project_id.clone(), tombstone).is_some() {
-                return Err(ProjectError::DuplicateProjectId(project_id));
+        let tombstones_dir = root.join("tombstones");
+        if tombstones_dir.is_dir() {
+            for entry in std::fs::read_dir(&tombstones_dir)? {
+                let entry = entry?;
+                let path = entry.path();
+                if !entry.file_type()?.is_file()
+                    || path.extension().and_then(|value| value.to_str()) != Some("json")
+                {
+                    continue;
+                }
+                let tombstone: ProjectTombstone = serde_json::from_slice(&std::fs::read(&path)?)?;
+                let project_id = tombstone.project_id.clone();
+                if project_id.as_str().trim().is_empty() {
+                    return Err(ProjectError::InvalidProjectId);
+                }
+                if tombstones.insert(project_id.clone(), tombstone).is_some() {
+                    return Err(ProjectError::DuplicateProjectId(project_id));
+                }
             }
         }
         Ok(Self {
-            records_dir,
-            tombstones_dir,
+            root,
             records: Mutex::new(records),
             tombstones: Mutex::new(tombstones),
         })
@@ -177,6 +184,9 @@ impl ProjectStoreCore {
 
     fn write_record(&self, record: &StoredProjectRecord) -> ProjectResult<()> {
         let path = self.record_path(&record.descriptor.project_id);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let bytes = serde_json::to_vec_pretty(record)?;
         rua_config::atomic_write(&path, &bytes)?;
         Ok(())
@@ -192,6 +202,9 @@ impl ProjectStoreCore {
 
     fn write_tombstone(&self, tombstone: &ProjectTombstone) -> ProjectResult<()> {
         let path = self.tombstone_path(&tombstone.project_id);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
         let bytes = serde_json::to_vec_pretty(tombstone)?;
         rua_config::atomic_write(&path, &bytes)?;
         Ok(())
@@ -206,17 +219,35 @@ impl ProjectStoreCore {
     }
 
     fn record_path(&self, project_id: &ProjectId) -> PathBuf {
-        self.records_dir.join(format!(
+        self.root
+            .join(project_dir_name(project_id.as_str()))
+            .join("project.json")
+    }
+
+    fn tombstone_path(&self, project_id: &ProjectId) -> PathBuf {
+        self.root.join("tombstones").join(format!(
             "{}.json",
             encode_file_component(project_id.as_str())
         ))
     }
+}
 
-    fn tombstone_path(&self, project_id: &ProjectId) -> PathBuf {
-        self.tombstones_dir.join(format!(
-            "{}.json",
-            encode_file_component(project_id.as_str())
-        ))
+/// Maps a Project ID to one directory component. Lowercase portable IDs keep
+/// their readable form; anything that could alias on a case-insensitive host or
+/// escape the Project root is hex-encoded.
+fn project_dir_name(id: &str) -> String {
+    let portable = !id.is_empty()
+        && id != "."
+        && id != ".."
+        && id != "tombstones"
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, '-' | '_' | '.'))
+        && !id.starts_with('.');
+    if portable {
+        id.to_string()
+    } else {
+        encode_file_component(id)
     }
 }
 
@@ -559,7 +590,6 @@ impl ProjectCatalog {
         mut descriptor: ProjectDescriptor,
         apply_metadata: bool,
     ) -> ProjectResult<ProjectDescriptor> {
-        remove_legacy_project_running_config(&mut descriptor);
         validate_descriptor(&descriptor)?;
         let project_id = descriptor.project_id.clone();
         let mut records = self.core.lock()?;
@@ -752,13 +782,6 @@ fn validate_descriptor(descriptor: &ProjectDescriptor) -> ProjectResult<()> {
         return Err(ProjectError::InvalidDisplayName);
     }
     Ok(())
-}
-
-fn remove_legacy_project_running_config(descriptor: &mut ProjectDescriptor) -> bool {
-    descriptor
-        .extra
-        .remove(LEGACY_PROJECT_RUNNING_CONFIG_FIELD)
-        .is_some()
 }
 
 fn sorted_descriptors<'a>(

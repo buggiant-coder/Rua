@@ -12,7 +12,7 @@ use rua_server::AppState;
 
 async fn build_app_with_config(tunnel_config: Option<Value>) -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed workspace");
 
     if let Some(tunnel_val) = tunnel_config {
         let root = serde_json::json!({ "tunnel": tunnel_val });

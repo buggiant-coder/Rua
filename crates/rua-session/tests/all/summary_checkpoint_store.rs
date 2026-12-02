@@ -152,9 +152,7 @@ async fn workspace_store_publishes_valid_summary_checkpoint_before_advancing_poi
     assert!(published.checksum.starts_with("sha256:"));
     assert_eq!(published.checksum.len(), "sha256:".len() + 64);
 
-    let raw_path = dir
-        .path()
-        .join("sessions/chat-1/checkpoints/checkpoint-1.json");
+    let raw_path = dir.path().join("chat-1/checkpoints/checkpoint-1.json");
     assert!(raw_path.exists(), "checkpoint file should be durable");
     let raw = std::fs::read_to_string(raw_path).unwrap();
     let raw_json: serde_json::Value = serde_json::from_str(&raw).unwrap();
@@ -188,7 +186,7 @@ async fn workspace_store_rejects_checkpoint_covering_non_durable_sequence() {
     assert!(result.is_err());
     assert!(
         !dir.path()
-            .join("sessions/chat-1/checkpoints/checkpoint-missing-source.json")
+            .join("chat-1/checkpoints/checkpoint-missing-source.json")
             .exists(),
         "source validation must happen before checkpoint publication"
     );
@@ -342,9 +340,7 @@ async fn workspace_store_falls_back_to_previous_valid_checkpoint_when_active_is_
         .await
         .unwrap();
 
-    let checkpoint_2 = dir
-        .path()
-        .join("sessions/chat-1/checkpoints/checkpoint-2.json");
+    let checkpoint_2 = dir.path().join("chat-1/checkpoints/checkpoint-2.json");
     let mut raw: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&checkpoint_2).unwrap()).unwrap();
     raw["summary"] = serde_json::json!("corrupted after checksum");
@@ -377,7 +373,7 @@ async fn workspace_store_rejects_incomplete_orphan_checkpoint_without_affecting_
         .await
         .unwrap();
 
-    let checkpoint_dir = dir.path().join("sessions/chat-1/checkpoints");
+    let checkpoint_dir = dir.path().join("chat-1/checkpoints");
     std::fs::create_dir_all(&checkpoint_dir).unwrap();
     std::fs::write(
         checkpoint_dir.join("incomplete.json"),

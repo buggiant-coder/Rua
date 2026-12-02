@@ -12,8 +12,7 @@ use rua_server::AppState;
 
 fn build_app() -> (Router, TempDir, AppState) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default"))
-        .expect("seed default workspace dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace dir");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     let app = Router::new()
         .nest("/api", health_router())

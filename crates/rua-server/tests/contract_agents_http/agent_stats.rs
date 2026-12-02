@@ -114,7 +114,7 @@ async fn agent_stats_returns_qwenpaw_summary_shape_for_selected_agent() {
 }
 
 async fn seed_chat_stats(data_dir: &std::path::Path, agent_id: &str) {
-    let workspace_dir = data_dir.join("workspaces").join(agent_id);
+    let workspace_dir = data_dir.join("chats");
     std::fs::create_dir_all(&workspace_dir).unwrap();
     let chat_id = "stats-chat-1";
     let created_at = "2026-06-01T08:00:00Z";
@@ -192,7 +192,7 @@ async fn seed_chat_stats(data_dir: &std::path::Path, agent_id: &str) {
             updated_at: DateTime::parse_from_rfc3339(updated_at)
                 .unwrap()
                 .with_timezone(&Utc),
-            meta: json!({}),
+            meta: json!({"agent_id": agent_id}),
             status: "active".to_string(),
             pinned: false,
             pin_order: 0,
@@ -243,5 +243,11 @@ fn day_with_usage_and_chat_stats(
         "completion_tokens": completion_tokens,
         "llm_calls": llm_calls,
         "tool_calls": tool_calls,
+        "turn_stats": {
+            "turns": if user_messages > 0 { 1 } else { 0 },
+            "user_messages": user_messages,
+            "assistant_messages": assistant_messages,
+            "tool_calls": tool_calls,
+        },
     })
 }

@@ -93,7 +93,7 @@ fn process_settings_discard_retired_guard_policy_and_preserve_extensions() {
     assert_eq!(root["future_root"], 9);
     assert!(store.load("default").unwrap().tool_guard.enabled);
     assert!(
-        !dir.path().join("workspaces").exists(),
+        !dir.path().join("agents").exists(),
         "no implicit Agent migration"
     );
 }

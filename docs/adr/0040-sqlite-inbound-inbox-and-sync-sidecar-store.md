@@ -101,17 +101,11 @@ attaches. Rebinding the same namespace preserves its queue and versions;
 switching namespaces resets active inbox, applied-operation, cursor, and repair
 state without modifying canonical domain files.
 
-An unbound legacy database cannot prove which namespace its versions describe.
-Its applied operations and cursors are quarantined in local legacy tables in
-the same transaction that clears active bookkeeping and records the current
-binding. Quarantined versions do not suppress current-network records. Before
-consumers attach, locally available self-authored current-namespace entries may
-restore tombstone bookkeeping only when the decrypted explicit removal and its
-archived operation fingerprint, record identity, and HLC all agree. Unavailable
-or unprovable legacy metadata remains quarantined. Repair Scan and remote
-current-network replay establish the remaining active versions. Canonical
-domain state and stored base-snapshot bytes are
-preserved; quarantine is recovery history, not another canonical domain store.
+A clean start has no unbound legacy database to recover. Switching namespaces
+resets active inbox, applied-operation, cursor, and repair state in the same
+transaction that records the new binding; no older bookkeeping survives to
+suppress current-network records. Canonical domain state and stored
+base-snapshot bytes are preserved.
 
 ### D8 - Transport diagnostics describe the bound network and current members
 
@@ -180,7 +174,7 @@ guessing from file absence.
   may already have completed.
 - Tombstones and cursors remain available after canonical deletion.
 - Repair scanning can reconcile in bounded batches.
-- SQLite schema migration becomes part of the sync operational contract.
+- For the clean cutover in ADR 0061, create the current SQLite schema and namespace binding directly. Normal retry, repair and namespace isolation operate on current data.
 
 ## Rejected alternatives
 

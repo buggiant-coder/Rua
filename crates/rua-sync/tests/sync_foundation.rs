@@ -63,7 +63,5 @@ mod sync_registry;
 #[path = "sync_foundation/transport_close.rs"]
 mod transport_close;
 
-#[path = "sync_foundation/project_sidebar.rs"]
-mod project_sidebar;
 #[path = "sync_foundation/task_refs.rs"]
 mod task_refs;

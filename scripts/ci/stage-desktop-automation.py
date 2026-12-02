@@ -15,11 +15,31 @@ import tarfile
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlsplit
 from urllib.request import urlopen
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / "console/src-tauri/automation/manifest.json"
+GITHUB_MIRROR_ENV = "RUA_GITHUB_MIRROR"
+GITHUB_HOSTS = frozenset({
+    "github.com",
+    "codeload.github.com",
+    "raw.githubusercontent.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+})
+
+
+def github_mirror_url(url):
+    """Prefix GitHub download URLs with an optional mirror base URL."""
+    mirror = os.environ.get(GITHUB_MIRROR_ENV, "").strip().rstrip("/")
+    if not mirror:
+        return url
+    parsed = urlsplit(url)
+    if parsed.scheme not in ("http", "https") or parsed.hostname not in GITHUB_HOSTS:
+        return url
+    return f"{mirror}/{url}"
 
 
 def digest(data):
@@ -129,16 +149,21 @@ def archive_bytes(archive, url, expected):
             sync_directory(cache.parent)
 
         attempts = 3
+        mirrored = github_mirror_url(url)
+        candidates = [mirrored, url] if mirrored != url else [url]
         for attempt in range(1, attempts + 1):
-            print(f"downloading driver archive ({attempt}/{attempts}): {url}", file=sys.stderr, flush=True)
+            download_url = candidates[(attempt - 1) % len(candidates)]
+            print(f"downloading driver archive ({attempt}/{attempts}): {download_url}", file=sys.stderr, flush=True)
             try:
-                with urlopen(url, timeout=60) as response:
+                with urlopen(download_url, timeout=60) as response:
                     data = response.read()
             except (IncompleteRead, URLError, TimeoutError, ConnectionError) as error:
                 if isinstance(error, HTTPError) and error.code not in (408, 429, 500, 502, 503, 504):
                     raise
                 if attempt == attempts:
-                    raise RuntimeError(f"driver archive download failed after {attempts} attempts: {url}") from error
+                    raise RuntimeError(
+                        f"driver archive download failed after {attempts} attempts: {', '.join(candidates)}"
+                    ) from error
                 print(f"driver archive download interrupted: {error}; retrying in {attempt}s", file=sys.stderr, flush=True)
                 time.sleep(attempt)
                 continue

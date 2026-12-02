@@ -43,7 +43,7 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let jobs_path = app
         .state
         .rua_root
-        .join("workspaces")
+        .join("agents")
         .join(agent_id)
         .join("jobs.json");
     assert!(
@@ -209,7 +209,7 @@ async fn cron_pause_and_resume_are_persisted_as_job_state_not_response_flags() {
     let raw = std::fs::read_to_string(
         app.state
             .rua_root
-            .join("workspaces")
+            .join("agents")
             .join(agent_id)
             .join("jobs.json"),
     )
@@ -307,7 +307,7 @@ async fn cron_create_accepts_qwenpaw_once_repeat_runtime_shape() {
     let raw = std::fs::read_to_string(
         app.state
             .rua_root
-            .join("workspaces")
+            .join("agents")
             .join(agent_id)
             .join("jobs.json"),
     )

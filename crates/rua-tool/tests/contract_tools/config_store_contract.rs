@@ -54,19 +54,13 @@ fn tool_snapshot_rejects_non_secret_reference_and_non_null_placeholder() {
 
 fn make_store(tmp: &TempDir) -> ToolConfigStore {
     let cell_store = Arc::new(cell_store::FileSystemCellStore::new());
-    let cells = Arc::new(AgentToolsCells::new(
-        cell_store,
-        tmp.path().join("workspaces"),
-    ));
+    let cells = Arc::new(AgentToolsCells::new(cell_store, tmp.path().join("agents")));
     ToolConfigStore::new(cells)
 }
 
 fn make_encrypted_store(tmp: &TempDir) -> ToolConfigStore {
     let cell_store = Arc::new(cell_store::FileSystemCellStore::new());
-    let cells = Arc::new(AgentToolsCells::new(
-        cell_store,
-        tmp.path().join("workspaces"),
-    ));
+    let cells = Arc::new(AgentToolsCells::new(cell_store, tmp.path().join("agents")));
     ToolConfigStore::new(cells).with_device_key(TEST_DEVICE_KEY)
 }
 
@@ -85,7 +79,7 @@ fn write_agent(tmp: &TempDir, agent_id: &str, builtin_tools: serde_json::Value) 
         .collect();
     let policy = rua_config::types::tools::ToolSelectionPolicy::restricted(allowed_tools);
 
-    let agent_dir = tmp.path().join("workspaces").join(agent_id);
+    let agent_dir = tmp.path().join("agents").join(agent_id);
     fs::create_dir_all(&agent_dir).expect("agent dir");
     fs::write(
         agent_dir.join("agent.json"),
@@ -257,13 +251,8 @@ async fn tool_config_roundtrips_with_masked_secret_preservation() {
         .to_string();
     assert!(masked_key.contains("***") || masked_key.contains("******"));
 
-    let raw = fs::read_to_string(
-        tmp.path()
-            .join("workspaces")
-            .join("agent-a")
-            .join("agent.json"),
-    )
-    .expect("read agent");
+    let raw = fs::read_to_string(tmp.path().join("agents").join("agent-a").join("agent.json"))
+        .expect("read agent");
     assert!(
         !raw.contains("brave-secret"),
         "secret must be encrypted on disk"

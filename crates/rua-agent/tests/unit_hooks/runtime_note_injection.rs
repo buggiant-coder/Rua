@@ -165,7 +165,7 @@ async fn task_attempt_notes_are_durable_message_log_records() {
 #[tokio::test]
 async fn in_flight_task_note_flushes_after_complete_model_call_group() {
     let data_dir = tempfile::tempdir().unwrap();
-    let workspace_dir = data_dir.path().join("workspaces").join("agent-1");
+    let workspace_dir = data_dir.path().join("agents").join("agent-1");
     let chat_workspace = rua_core::RuaRoot::new(data_dir.path()).chat_workspace();
     let chat_id = "chat-boundary";
     let store = WorkspaceSessionStore::new(chat_workspace.as_path());
@@ -369,7 +369,6 @@ async fn terminal_note_survives_an_in_flight_turn_header_commit() {
 
     let first_chunk = chat_workspace
         .as_path()
-        .join("sessions")
         .join(chat_id)
         .join("messages")
         .join("000000000000.jsonl");

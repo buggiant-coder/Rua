@@ -89,10 +89,32 @@ async fn create_then_list_uses_shared_chat_workspace() {
     let chat_id = created["id"].as_str().expect("created chat id").to_string();
     accept_first_input(&state, &chat_id).await;
 
-    let expected_chat_index = guard.path().join("chats").join("chat-index.sqlite");
+    let chat_root = guard.path().join("chats");
+    let expected_chat_index = chat_root.join("chat-index.sqlite");
     assert!(
         expected_chat_index.exists(),
         "chat-index.sqlite should be written under the Chat workspace, checked at {expected_chat_index:?}"
+    );
+    let expected_chat = chat_root.join(&chat_id);
+    assert!(
+        expected_chat.join("session.json").is_file(),
+        "the Chat header belongs directly under chats/<chat-id>/"
+    );
+    assert!(
+        expected_chat.join("workdir").is_dir(),
+        "the accepted first input publishes an empty managed work directory"
+    );
+    assert!(
+        !chat_root.join("sessions").exists(),
+        "the retired chats/sessions partition must not be created"
+    );
+    assert!(
+        !guard.path().join("chat-workdirs").exists(),
+        "the retired per-Device work-directory partition must not be created"
+    );
+    assert!(
+        !guard.path().join("workspaces").exists(),
+        "Agent resources live under agents/, never workspaces/"
     );
 
     let list_req = get("/chats");

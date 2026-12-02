@@ -43,7 +43,7 @@ pub(crate) async fn capture_chat_configuration(
             .contains_key(rua_security::PROJECT_RESOURCE_POLICY_KEY)
     {
         let managed = rua_core::RuaRoot::new(runtime.rua_root())
-            .managed_chat_directory(selection.chat_id.as_str(), &selection.authority_device_id)
+            .managed_chat_directory(selection.chat_id.as_str())
             .map_err(|error| error.to_string())?;
         capability_configuration.set_project_write_roots(&[managed]);
     }

@@ -13,7 +13,7 @@ pub struct CleanArgs {
     pub all: bool,
 }
 
-const DEFAULT_TARGETS: &[&str] = &["logs", "cache", "workspaces", "tmp", "media"];
+const DEFAULT_TARGETS: &[&str] = &["logs", "cache", "tmp"];
 
 fn is_log_file(name: &str) -> bool {
     name.starts_with("rua.log")

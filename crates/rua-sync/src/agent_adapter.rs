@@ -81,7 +81,7 @@ impl AgentConfigSyncAdapter {
     }
 
     fn workspaces_dir(&self) -> PathBuf {
-        self.data_dir.join("workspaces")
+        self.data_dir.join("agents")
     }
 
     fn agent_path(&self, agent_id: &str) -> SyncResult<PathBuf> {
@@ -272,7 +272,7 @@ impl DomainSyncAdapter for AgentConfigSyncAdapter {
             let Some(agent_id) = entry.file_name().to_str().map(ToOwned::to_owned) else {
                 continue;
             };
-            let seed_path = format!("workspaces/{agent_id}/agent.json");
+            let seed_path = format!("agents/{agent_id}/agent.json");
             if crate::seed_filter::is_untouched_seed_file(&self.data_dir, &seed_path)? {
                 continue;
             }

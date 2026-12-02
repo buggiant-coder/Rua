@@ -61,7 +61,7 @@ pub(super) fn snapshot(
     address: &ChatAddress,
     local_device: &str,
 ) -> SyncResult<Option<SyncChange>> {
-    let directory = root.join("sessions").join(address.chat_id().as_str());
+    let directory = root.join(address.chat_id().as_str());
     let path = directory.join("permission_rules.json");
     let file = match std::fs::File::open(&path) {
         Ok(file) => file,
@@ -120,7 +120,7 @@ pub(super) fn apply(
         .ok_or_else(|| {
             SyncError::InvalidPayload("Invalid Chat permission rule authority epoch".into())
         })?;
-    let directory = root.join("sessions").join(address.chat_id().as_str());
+    let directory = root.join(address.chat_id().as_str());
     let (authority, current_epoch) = placement(&directory, address)?;
     if epoch < current_epoch {
         return Ok(ApplyOutcome::Skipped);

@@ -209,7 +209,6 @@ impl EvergreenChatSyncAdapter {
         let local = read_json_file(
             &self
                 .scope_root(address)
-                .join("sessions")
                 .join(address.chat_id().as_str())
                 .join("session.json"),
         );
@@ -237,11 +236,16 @@ impl DomainSyncAdapter for EvergreenChatSyncAdapter {
         let scope_root = rua_core::RuaRoot::new(&self.data_dir).chat_workspace();
         let mut changes = Vec::new();
         let mut chat_ids = BTreeSet::new();
-        let sessions_dir = scope_root.sessions_dir();
-        if sessions_dir.is_dir() {
-            for session in std::fs::read_dir(&sessions_dir)? {
+        let chat_root = scope_root.as_path();
+        if chat_root.is_dir() {
+            for session in std::fs::read_dir(chat_root)? {
                 let session = session?;
                 if !session.path().is_dir() {
+                    continue;
+                }
+                // Media, staging and other shared storage may live beside Chats;
+                // only a directory carrying a persisted header is a Chat.
+                if !session.path().join("session.json").is_file() {
                     continue;
                 }
                 if let Some(chat_id) = session.file_name().to_str().map(ToOwned::to_owned) {
@@ -573,7 +577,7 @@ pub fn collect_evergreen_chat_file_snapshots(
     chat_id: &str,
     device_id: &str,
 ) -> Vec<EvergreenChatFileSnapshot> {
-    let chat_dir = workspace_dir.join("sessions").join(chat_id);
+    let chat_dir = workspace_dir.join(chat_id);
     let prompt_state_path = workspace_dir
         .join("prompt-state")
         .join(format!("{chat_id}.json"));
@@ -684,7 +688,7 @@ fn evergreen_chat_file_path(
     if !valid_component(chat_id) {
         return None;
     }
-    let chat_dir = workspace_dir.join("sessions").join(chat_id);
+    let chat_dir = workspace_dir.join(chat_id);
     if relative == "session" || relative == "session.json" {
         return Some(chat_dir.join("session.json"));
     }

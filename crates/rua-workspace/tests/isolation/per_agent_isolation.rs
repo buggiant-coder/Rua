@@ -171,8 +171,8 @@ async fn mcp_manager_per_agent_isolation() {
 async fn memory_manager_workspace_dir_per_agent() {
     let tmp = TempDir::new().unwrap();
 
-    let ws_a = tmp.path().join("workspaces").join("agent_a");
-    let ws_b = tmp.path().join("workspaces").join("agent_b");
+    let ws_a = tmp.path().join("agents").join("agent_a");
+    let ws_b = tmp.path().join("agents").join("agent_b");
     std::fs::create_dir_all(&ws_a).unwrap();
     std::fs::create_dir_all(&ws_b).unwrap();
 
@@ -297,8 +297,8 @@ async fn memory_manager_per_agent_embedding_config() {
     let tmp = TempDir::new().unwrap();
     let root = RuaRoot::from_paths(tmp.path().to_path_buf(), tmp.path().join("secret"));
 
-    let ws_a = tmp.path().join("workspaces").join("agent_a");
-    let ws_b = tmp.path().join("workspaces").join("agent_b");
+    let ws_a = tmp.path().join("agents").join("agent_a");
+    let ws_b = tmp.path().join("agents").join("agent_b");
     std::fs::create_dir_all(&ws_a).unwrap();
     std::fs::create_dir_all(&ws_b).unwrap();
 

@@ -7,9 +7,14 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+const INBOX_TOKEN: &str = "contract-inbox-fixture-token";
+
 fn build_app() -> (axum::Router, AppState, TempDir) {
     let temp = TempDir::new().expect("tempdir");
-    let state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    let mut state = AppState::from_tempdir(temp.path().to_path_buf(), ServerProfile::Test);
+    state.auth = std::sync::Arc::new(rua_server::auth::AuthService::new_with_token(
+        INBOX_TOKEN.to_string(),
+    ));
     (router::build_app(state.clone(), None), state, temp)
 }
 
@@ -25,6 +30,7 @@ async fn request(
                 .method(method)
                 .uri(uri)
                 .header("content-type", "application/json")
+                .header("authorization", format!("Bearer {INBOX_TOKEN}"))
                 .body(body.map_or_else(Body::empty, |body| Body::from(body.to_string())))
                 .expect("request"),
         )

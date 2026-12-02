@@ -245,7 +245,7 @@ fn full_export_priority(domain: &str) -> u8 {
         | rua_sync::root_config_adapter::ROOT_CONFIG_DOMAIN
         | rua_sync::device_list_adapter::DEVICE_LIST_DOMAIN
         | rua_sync::project_adapter::PROJECT_CATALOG_DOMAIN
-        | rua_sync::project_sidebar_adapter::PROJECT_SIDEBAR_DOMAIN
+        | rua_sync::usage_adapter::USAGE_DOMAIN
         | rua_sync::prompt_adapter::PROMPT_DOMAIN => 0,
         rua_sync::agent_adapter::AGENT_CONFIG_DOMAIN
         | rua_sync::agent_security_adapter::AGENT_SECURITY_DOMAIN

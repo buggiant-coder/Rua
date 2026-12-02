@@ -14,7 +14,7 @@ fn init_rua_root(target: &Path) -> anyhow::Result<()> {
     println!("Initializing Rua Root at: {}", target.display());
     println!();
 
-    for d in &["workspaces", "local_models"] {
+    for d in &["agents", "local_models"] {
         let p = target.join(d);
         fs::create_dir_all(&p)?;
         println!("  Created: {}", p.display());

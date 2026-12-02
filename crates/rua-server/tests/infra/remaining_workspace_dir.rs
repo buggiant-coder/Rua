@@ -66,7 +66,7 @@ async fn repair_agent_path_resolves_via_registry() {
         .expect("oneshot");
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let expected_ws = guard.path().join("workspaces").join("agent-B");
+    let expected_ws = guard.path().join("agents").join("agent-B");
     assert!(
         expected_ws.join("memory.db").is_file(),
         "agent-scoped repair should write memory.db under {:?}",
@@ -100,8 +100,8 @@ async fn multi_agent_workspaces_are_isolated() {
         .expect("oneshot");
     assert_eq!(resp_b.status(), StatusCode::OK);
 
-    let ws_a = guard.path().join("workspaces").join("agent-A");
-    let ws_b = guard.path().join("workspaces").join("agent-B");
+    let ws_a = guard.path().join("agents").join("agent-A");
+    let ws_b = guard.path().join("agents").join("agent-B");
 
     assert!(
         ws_a.join("memory.db").is_file(),
@@ -136,8 +136,8 @@ async fn agent_scoped_route_ignores_header_id() {
         .expect("oneshot");
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let ws_b = guard.path().join("workspaces").join("agent-B");
-    let ws_decoy = guard.path().join("workspaces").join("agent-A-header-decoy");
+    let ws_b = guard.path().join("agents").join("agent-B");
+    let ws_decoy = guard.path().join("agents").join("agent-A-header-decoy");
     assert!(
         ws_b.join("memory.db").is_file(),
         "path-id agent-B should win, memory.db expected at {:?}",
@@ -170,7 +170,7 @@ async fn diagnose_agent_path_resolves_without_memory_markdown() {
         "runtime initialization should make structured Memory diagnose healthy, got {plan_b}"
     );
 
-    let ws_b = guard.path().join("workspaces").join("agent-B");
+    let ws_b = guard.path().join("agents").join("agent-B");
     assert!(ws_b.join("memory.db").is_file());
     assert!(ws_b.join("memory_vec.db").is_file());
     assert!(!ws_b.join("MEMORY.md").exists());

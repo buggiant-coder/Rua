@@ -105,8 +105,8 @@ async fn load_state_can_reload_workspace() {
     )
     .expect("write config.json");
 
-    let workspace = data_dir.join("workspaces").join("default");
-    std::fs::create_dir_all(&workspace).expect("mkdir workspaces/default");
+    let workspace = data_dir.join("agents").join("default");
+    std::fs::create_dir_all(&workspace).expect("mkdir agents/default");
     std::fs::write(
         workspace.join("agent.json"),
         serde_json::json!({

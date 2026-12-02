@@ -12,7 +12,7 @@ use rua_server::AppState;
 
 fn build_sync_enabled_app() -> (Router, AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    let ws = tmp.path().join("workspaces/default");
+    let ws = tmp.path().join("agents/default");
     std::fs::create_dir_all(&ws).expect("seed workspace");
     std::fs::write(
         ws.join("agent.json"),

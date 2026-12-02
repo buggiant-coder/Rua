@@ -13,7 +13,7 @@ use rua_server::middleware::agent_context_middleware;
 use rua_server::AppState;
 
 fn seed_default_agent(tmp: &TempDir, body: Value) {
-    let dir = tmp.path().join("workspaces").join("default");
+    let dir = tmp.path().join("agents").join("default");
     std::fs::create_dir_all(&dir).expect("seed default workspace");
     std::fs::write(
         dir.join("agent.json"),
@@ -77,7 +77,7 @@ fn req(method: &str, uri: &str, body: Option<Value>) -> Request<Body> {
 }
 
 fn read_agent_json(tmp: &TempDir) -> Value {
-    let raw = std::fs::read_to_string(tmp.path().join("workspaces/default/agent.json")).unwrap();
+    let raw = std::fs::read_to_string(tmp.path().join("agents/default/agent.json")).unwrap();
     serde_json::from_str(&raw).unwrap()
 }
 

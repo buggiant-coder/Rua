@@ -18,7 +18,7 @@ pub fn test_context(data_dir: std::path::PathBuf) -> Arc<WorkspaceContext> {
     Arc::new(WorkspaceContext {
         agent_cells: Arc::new(rua_agent::AgentCells::new(
             Arc::clone(&cell_store),
-            data_dir.join("workspaces"),
+            data_dir.join("agents"),
         )),
         agent_profile_store: Arc::new(rua_agent::AgentProfileStore::new(data_dir.clone())),
         provider_manager: Arc::new(rua_provider::manager::ProviderManager::new()),
@@ -34,13 +34,14 @@ pub fn test_context(data_dir: std::path::PathBuf) -> Arc<WorkspaceContext> {
         ),
         collaboration_runtime: Arc::new(()),
         chat_media_loader: None,
+        chat_tool_archive_loader: None,
         device_read_access: None,
         agents_instruction_loader: None,
         sync_transfer_runtime: Arc::new(()),
         remote_command_runtime: None,
         task_tool_router: None,
         tool_config_store: Arc::new(rua_tool::ToolConfigStore::new(Arc::new(
-            rua_tool::AgentToolsCells::new(cell_store, data_dir.join("workspaces")),
+            rua_tool::AgentToolsCells::new(cell_store, data_dir.join("agents")),
         ))),
         tool_before_boundary: None,
         tool_observer_boundary: None,

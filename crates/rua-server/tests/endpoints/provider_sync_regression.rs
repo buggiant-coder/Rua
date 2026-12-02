@@ -11,7 +11,7 @@ use rua_server::AppState;
 
 fn build_app() -> (Router, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed workspace");
 
     let secret = tmp.path().to_path_buf().join("secret");
     std::fs::create_dir_all(secret.join("providers").join("providers"))
@@ -37,7 +37,7 @@ fn build_app() -> (Router, TempDir) {
 
 fn build_sync_enabled_app() -> (Router, AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed workspace");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed workspace");
     std::fs::create_dir_all(tmp.path().join("secret/providers/providers"))
         .expect("seed providers dir");
     let sync_dir = tmp.path().join("sync");

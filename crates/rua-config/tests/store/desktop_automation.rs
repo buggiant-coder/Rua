@@ -18,7 +18,7 @@ fn browser_preference_is_local_and_preserves_unknown_fields() {
     let loaded = DesktopAutomationPreferences::load(&path).unwrap();
     assert_eq!(loaded, preferences);
     assert_eq!(loaded.extra["future_setting"]["enabled"], true);
-    assert!(!temp.path().join("workspaces").exists());
+    assert!(!temp.path().join("agents").exists());
     preferences.browser_path = None;
     preferences.save(&path).unwrap();
     assert!(DesktopAutomationPreferences::load(&path)

@@ -112,18 +112,8 @@ async fn update_project_sidebar(
         body.action,
         &projects,
     ) {
-        Ok((snapshot, records)) => {
-            if !records.is_empty() {
-                crate::sync_publication::publish_sync_fact(
-                    &state,
-                    crate::sync_publication::SyncPublicationFact::ProjectSidebarRecordsCommitted {
-                        records,
-                    },
-                )
-                .await;
-            }
-            Json(snapshot).into_response()
-        }
+        // Project sidebar layout is Device-local and is never published.
+        Ok((snapshot, _records)) => Json(snapshot).into_response(),
         Err(error) => ApiError::Conflict(error.to_string()).into_response(),
     }
 }

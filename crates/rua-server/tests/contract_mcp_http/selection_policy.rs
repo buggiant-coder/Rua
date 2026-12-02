@@ -11,7 +11,7 @@ const TOOL: &str = "lookup";
 
 async fn configured_app(policy: Option<ToolSelectionPolicy>) -> TestApp {
     let app = build_app();
-    let workspace = app.data_dir().join("workspaces").join(AGENT);
+    let workspace = app.data_dir().join("agents").join(AGENT);
     std::fs::create_dir_all(&workspace).unwrap();
     let tools = match policy {
         Some(policy) => json!({"selection_policy":policy,"builtin_tools":{}}),

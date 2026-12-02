@@ -50,7 +50,7 @@ async fn dropped_adoption_reconciles_the_reference_after_real_foreground_cancell
     let owner = rua_task::TaskOwner::new(&f.fixture.chat_id);
     let scope =
         rua_core::ChatStore::resolve(&f.fixture.target_state.rua_root, owner.chat_address.clone());
-    let directory = scope.root().join("sessions").join(&f.fixture.chat_id);
+    let directory = scope.root().join(&f.fixture.chat_id);
     let before =
         rua_session::task_refs::ChatTaskRef::load(&directory, &f.fixture.chat_id, &task_id)
             .unwrap()

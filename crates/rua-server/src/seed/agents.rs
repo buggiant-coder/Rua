@@ -133,19 +133,19 @@ impl BuiltinAgentSeedProducer {
     }
 
     fn workspace_dir(&self, data_dir: &Path) -> PathBuf {
-        data_dir.join("workspaces").join(self.spec.id)
+        data_dir.join("agents").join(self.spec.id)
     }
 
     fn agent_json_rel_path(&self) -> String {
-        format!("workspaces/{}/agent.json", self.spec.id)
+        format!("agents/{}/agent.json", self.spec.id)
     }
 
     fn workspace_prompt_rel_path(&self, filename: &str) -> String {
-        format!("workspaces/{}/prompts/{filename}", self.spec.id)
+        format!("agents/{}/prompts/{filename}", self.spec.id)
     }
 
     fn workspace_skill_rel_dir(&self, skill_name: &str) -> String {
-        format!("workspaces/{}/skills/{skill_name}", self.spec.id)
+        format!("agents/{}/skills/{skill_name}", self.spec.id)
     }
 }
 
@@ -348,7 +348,7 @@ fn copy_workspace_prompts(
         })?;
     Ok(copied
         .into_iter()
-        .map(|filename| format!("workspaces/{agent_id}/prompts/{filename}"))
+        .map(|filename| format!("agents/{agent_id}/prompts/{filename}"))
         .collect())
 }
 
@@ -374,7 +374,7 @@ fn install_initial_workspace_skills(
                     "Failed to install workspace skill {skill_name} for {agent_id}: {e}"
                 ),
             })?;
-        let skill_rel_dir = format!("workspaces/{agent_id}/skills/{skill_name}");
+        let skill_rel_dir = format!("agents/{agent_id}/skills/{skill_name}");
         let files = collect_relative_files(data_dir, &data_dir.join(&skill_rel_dir))?;
         let borrowed: Vec<&str> = files.iter().map(String::as_str).collect();
         rua_core::seed_manifest::record_seed_entry(

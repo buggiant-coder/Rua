@@ -6,7 +6,6 @@ use axum::{Json, Router};
 
 use mcp_manager::types::{McpServerConfig, McpServerId};
 use rua_mcp::secret_mask;
-use rua_mcp::store_dto::normalize_legacy_json;
 use rua_mcp::SharedMcpStore;
 
 use crate::endpoints::dto;
@@ -33,8 +32,7 @@ async fn build_store(state: &AppState) -> Result<SharedMcpStore, ApiError> {
 
 fn create_to_typed(create: &dto::SharedMcpClientCreate) -> Result<McpServerConfig, ApiError> {
     let raw = SharedMcpStore::create_to_value(create).map_err(ApiError::from)?;
-    let normalized = normalize_legacy_json(&raw);
-    serde_json::from_value::<McpServerConfig>(normalized).map_err(|e| {
+    serde_json::from_value::<McpServerConfig>(raw).map_err(|e| {
         ApiError::BadRequest(format!(
             "failed to deserialize shared MCP config '{}': {e}",
             create.key
@@ -54,8 +52,7 @@ fn apply_typed_update(
     })?;
     secret_mask::restore_masked_values(&mut update, &raw);
     SharedMcpStore::apply_update(&mut raw, &update);
-    let normalized = normalize_legacy_json(&raw);
-    serde_json::from_value::<McpServerConfig>(normalized).map_err(|e| {
+    serde_json::from_value::<McpServerConfig>(raw).map_err(|e| {
         ApiError::BadRequest(format!(
             "failed to deserialize shared MCP config after update '{client_key}': {e}"
         ))

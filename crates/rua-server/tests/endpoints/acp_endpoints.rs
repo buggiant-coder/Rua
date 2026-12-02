@@ -12,7 +12,7 @@ use rua_server::middleware::agent_context_middleware;
 use rua_server::AppState;
 
 fn seed_default_agent(tmp: &TempDir, body: Value) {
-    let dir = tmp.path().join("workspaces").join("default");
+    let dir = tmp.path().join("agents").join("default");
     std::fs::create_dir_all(&dir).expect("seed default workspace");
     std::fs::write(
         dir.join("agent.json"),
@@ -568,7 +568,7 @@ async fn unavailable_runner_can_be_enabled_updated_and_disabled_without_probe() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_scoped_routes() {
     let tmp = TempDir::new().expect("tempdir");
-    let agent_dir = tmp.path().join("workspaces").join("agent1");
+    let agent_dir = tmp.path().join("agents").join("agent1");
     std::fs::create_dir_all(&agent_dir).expect("create agent1 dir");
     std::fs::write(
         agent_dir.join("agent.json"),

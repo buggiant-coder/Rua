@@ -6,12 +6,12 @@ use tempfile::TempDir;
 
 fn setup(tools: Value) -> (TempDir, ToolConfigStore) {
     let tmp = tempfile::tempdir().unwrap();
-    let path = tmp.path().join("workspaces/default/agent.json");
+    let path = tmp.path().join("agents/default/agent.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     rua_config::atomic_write_json(&path, &json!({"id":"default","tools":tools})).unwrap();
     let cells = Arc::new(AgentToolsCells::new(
         Arc::new(cell_store::FileSystemCellStore::new()),
-        tmp.path().join("workspaces"),
+        tmp.path().join("agents"),
     ));
     (tmp, ToolConfigStore::new(cells))
 }
@@ -19,7 +19,7 @@ fn setup(tools: Value) -> (TempDir, ToolConfigStore) {
 #[tokio::test]
 async fn missing_policy_is_invalid_and_reads_do_not_repair_configuration() {
     let (tmp, store) = setup(json!({"builtin_tools":{}}));
-    let path = tmp.path().join("workspaces/default/agent.json");
+    let path = tmp.path().join("agents/default/agent.json");
     let bytes = std::fs::read(&path).unwrap();
     assert!(store.list_tools(None).await.is_err());
     assert!(store.selection_policy(None).await.is_err());
@@ -59,7 +59,7 @@ async fn policy_edit_preserves_settings_and_checks_stale_revision() {
         Err(rua_tool::ToolConfigError::Conflict(_))
     ));
     let body: Value = serde_json::from_slice(
-        &std::fs::read(tmp.path().join("workspaces/default/agent.json")).unwrap(),
+        &std::fs::read(tmp.path().join("agents/default/agent.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(body["tools"]["future"], "keep");
@@ -91,7 +91,7 @@ async fn default_enabled_toggle_persists_an_absent_catalog_tool() {
     assert!(!policy.selects(&ToolIdentity::builtin("bash"), None));
     assert!(store.set_enabled(None, "bash", true).await.unwrap().enabled);
     let body: Value = serde_json::from_slice(
-        &std::fs::read(tmp.path().join("workspaces/default/agent.json")).unwrap(),
+        &std::fs::read(tmp.path().join("agents/default/agent.json")).unwrap(),
     )
     .unwrap();
     assert!(body["tools"]["builtin_tools"]["bash"]
@@ -195,7 +195,7 @@ async fn typed_toggle_changes_only_selection_policy() {
     assert!(!policy.selects(&identity, None));
     assert!(policy.selects(&ToolIdentity::builtin("read"), None));
     let body: Value = serde_json::from_slice(
-        &std::fs::read(tmp.path().join("workspaces/default/agent.json")).unwrap(),
+        &std::fs::read(tmp.path().join("agents/default/agent.json")).unwrap(),
     )
     .unwrap();
     assert_eq!(body["tools"]["external_sources"]["enrollment"], "keep");
@@ -213,7 +213,7 @@ async fn typed_toggle_changes_only_selection_policy() {
 #[tokio::test]
 async fn typed_toggle_requires_valid_identity_and_explicit_policy() {
     let (tmp, store) = setup(json!({"builtin_tools":{}}));
-    let path = tmp.path().join("workspaces/default/agent.json");
+    let path = tmp.path().join("agents/default/agent.json");
     let bytes = std::fs::read(&path).unwrap();
     assert!(store
         .set_identity_enabled(None, ToolIdentity::mcp("external", "read"), true)
@@ -235,7 +235,7 @@ async fn source_changes_after_preview_reject_policy_edit() {
         .preview_selection_policy(None, ToolSelectionPolicy::restricted(vec![]))
         .await
         .unwrap();
-    let path = tmp.path().join("workspaces/default/agent.json");
+    let path = tmp.path().join("agents/default/agent.json");
     let mut document: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     document["mcp"] = json!({"clients":{"external":{"enabled":false}}});
     rua_config::atomic_write_json(&path, &document).unwrap();
@@ -278,5 +278,5 @@ async fn selection_policy_apply_does_not_create_missing_agent_configuration() {
             .await,
         Err(rua_tool::ToolConfigError::NotFound(_))
     ));
-    assert!(!tmp.path().join("workspaces/missing").exists());
+    assert!(!tmp.path().join("agents/missing").exists());
 }

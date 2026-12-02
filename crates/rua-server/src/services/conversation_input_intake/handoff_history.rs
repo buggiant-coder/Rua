@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rua_core::{ChatAddress, ChatStore};
 use rua_session::collaboration::CollaborationWakeState;
 use rua_session::WorkspaceSessionStore;
 use serde::{Deserialize, Serialize};
@@ -97,7 +98,7 @@ pub(super) async fn capture(root: &Path, chat_id: &str) -> Result<HandoffHistory
 }
 
 fn validate_readable_records(root: &Path, chat_id: &str) -> Result<(), String> {
-    let chat = root.join("sessions").join(chat_id);
+    let chat = ChatStore::resolve(root, ChatAddress::new(chat_id.to_string())).chat_dir();
     for name in ["projection_exclusions.json", "turn_index.json"] {
         validate_record(&chat.join(name), false)?;
     }

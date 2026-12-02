@@ -33,7 +33,7 @@ fn placement(
 #[tokio::test]
 async fn target_materializes_session_authority_placement() {
     let tmp = TempDir::new().expect("tempdir");
-    let workspace = tmp.path().join("workspaces/default");
+    let workspace = tmp.path().join("agents/default");
 
     let chat = materialize_targeted_chat(
         &workspace,
@@ -103,7 +103,7 @@ async fn target_materializes_session_authority_placement() {
 #[tokio::test]
 async fn target_materialization_is_idempotent_for_same_target() {
     let tmp = TempDir::new().expect("tempdir");
-    let workspace = tmp.path().join("workspaces/default");
+    let workspace = tmp.path().join("agents/default");
 
     materialize_targeted_chat(
         &workspace,
@@ -138,7 +138,7 @@ async fn target_materialization_is_idempotent_for_same_target() {
 #[tokio::test]
 async fn target_materialization_preserves_header_content_and_current_placement() {
     let tmp = TempDir::new().expect("tempdir");
-    let workspace = tmp.path().join("workspaces/default");
+    let workspace = tmp.path().join("agents/default");
     let store = WorkspaceSessionStore::new(&workspace);
     let placement = placement(TARGET_DEVICE, epoch(2));
     let mut header = ChatSessionHeader::new(ChatMetadata {
@@ -199,7 +199,7 @@ async fn target_materialization_preserves_header_content_and_current_placement()
 #[tokio::test]
 async fn target_materialization_rejects_existing_chat_without_placement() {
     let tmp = TempDir::new().expect("tempdir");
-    let workspace = tmp.path().join("workspaces/default");
+    let workspace = tmp.path().join("agents/default");
     let now = chrono::Utc::now();
     chat_index::upsert(
         &workspace,
@@ -237,7 +237,7 @@ async fn target_materialization_rejects_existing_chat_without_placement() {
 #[tokio::test]
 async fn target_materialization_rejects_changing_existing_target() {
     let tmp = TempDir::new().expect("tempdir");
-    let workspace = tmp.path().join("workspaces/default");
+    let workspace = tmp.path().join("agents/default");
 
     materialize_targeted_chat(
         &workspace,
@@ -263,7 +263,7 @@ async fn target_materialization_rejects_changing_existing_target() {
 #[tokio::test]
 async fn device_delivery_user_turn_carries_matching_metadata() {
     let tmp = TempDir::new().expect("tempdir");
-    let workspace = tmp.path().join("workspaces/default");
+    let workspace = tmp.path().join("agents/default");
     let request = remote_request();
 
     let appended = append_remote_submitted_user_turn(&workspace, &request)

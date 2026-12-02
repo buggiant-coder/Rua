@@ -87,11 +87,11 @@ fn invocation(device: &str, address: &ChatAddress, turn: &str, call: &ToolCall) 
 fn sync_device_security(sender: &AppState, sender_id: &str, receiver: &AppState) {
     let agent = sender
         .rua_root
-        .join("workspaces")
+        .join("agents")
         .join("default")
         .join("security.json");
     if agent.is_file() {
-        let target = receiver.rua_root.join("workspaces").join("default");
+        let target = receiver.rua_root.join("agents").join("default");
         std::fs::create_dir_all(&target).unwrap();
         std::fs::copy(&agent, target.join("security.json")).expect("copy Agent security snapshot");
     }
@@ -222,7 +222,7 @@ async fn read_after_handoff(desktop_was_synced: bool) {
                 metadata: [("tool_call_id".into(), json!(local.id))].into(),
                 tool_result_store_dir: Some(
                     rua_core::ChatStore::resolve(&phone.rua_root, address.clone())
-                        .evergreen_chat_root()
+                        .chat_dir()
                         .join("tool_call_logs"),
                 ),
                 ..Default::default()
@@ -381,7 +381,7 @@ async fn read_after_handoff(desktop_was_synced: bool) {
         local_device_id: Some(desktop_id.clone()),
         tool_result_store_dir: Some(
             rua_core::ChatStore::resolve(&desktop.rua_root, address.clone())
-                .evergreen_chat_root()
+                .chat_dir()
                 .join("tool_call_logs"),
         ),
         working_dir: fixture._source_dir.path().to_owned(),

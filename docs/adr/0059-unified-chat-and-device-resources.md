@@ -7,8 +7,7 @@ within its scope. The interview below records the 2026-11-20 design baseline.
 This proposal records the product decisions confirmed during the 2026-11-19–20
 interview. For identity, materialization, membership and authority placement, follow
 [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) where earlier contracts differ. The original interview changed documentation only.
-D33 selects a temporary one-time migration script to accompany implementation
-once the target schema is settled.
+The 2026-12-01 storage review and subsequent clean-start decision revise D30/D33. See [ADR 0061](0061-rua-storage-layout-and-clean-start.md).
 
 ## Confirmed direction
 
@@ -50,7 +49,7 @@ raise that concrete conflict rather than silently expanding the product scope.
 1. Draft/creation integration: D32 fixes Project membership when a new Chat
    draft is established, preserves the existing lazy materialization boundaries,
    and isolates input caches by Project (including no Project). D30 fixes the
-   independent identity; backend admission and migration details remain open.
+   independent identity; backend admission follows ADR 0060 and the cutover follows D33.
 2. AGENTS.md loading: source provenance, exact discovery-before-execution
    mechanics, and the Turn refresh boundary. D24 records the Codex comparison;
    Rua's confirmed refresh policy is its own target behavior.
@@ -91,11 +90,8 @@ raise that concrete conflict rather than silently expanding the product scope.
    still follows D40.
 7. Durable storage: adapt Chat/Media ownership, list projection, Sync keys,
    authority routing, and existing references to D30's independent Chat ID and
-   D31's unified list/search. Physical storage and index layout remain open.
-8. Cutover execution: D33 selects one-time migration of existing data with a
-   temporary script and no ongoing backward compatibility. Final source/target
-   mapping, coordinated stop/upgrade/migration, and acceptance checks remain
-   implementation work after the target schema is settled.
+   D31's unified list/search. [ADR 0061](0061-rua-storage-layout-and-clean-start.md) fixes the physical layout.
+8. Cutover: initialize empty stores on each participating Device, form a fresh Sync network and pair again. D33 records the boundary.
 
 ## Interview decisions
 
@@ -707,22 +703,10 @@ Project membership remains a fixed attribute (D3/D32); selected Agent and execut
 position remain configuration. Links, Task ownership, Media references, routing,
 and Sync must consistently reference that independent Chat identity.
 
-This revises the target identity contract of ADR 0018; current accepted scoped
-contracts remain in force until this proposal is adopted and implemented. It does
+This revises the target identity contract of ADR 0018; ADR 0060 accepts independent identity. It does
 not bypass ordinary authorization, change the single Conversation Authority rule,
 or require every data file and index to be stored in one physical container.
-Migration must explicitly handle legacy scoped identities and reference mapping;
-existing UUID strings cannot be assumed globally unambiguous merely because new
-Chat IDs will be independent.
-
-Issue 01 uses a shared Chat workspace at `<rua-root>/chats/`. The session
-header at `sessions/<chat-id>/session.json` records the selected Agent and the
-optional Project fixed at creation. History, configuration, attachments and the
-rebuildable Chat Index resolve from this workspace. Agent configuration continues
-to resolve from the Agent workspace. Console opens `/chats/<chat-id>` and HTTP
-addresses a saved Chat through `/api/chats/<chat-id>`. A draft supplies its
-initial Agent and optional Project when the execution device accepts its first
-submission. Staging an attachment preserves the existing materialization boundary.
+The physical layout is defined by [ADR 0061](0061-rua-storage-layout-and-clean-start.md). The Session File at `chats/<chat-id>/session.json` records the selected Agent and the optional Project fixed at creation. Console opens `/chats/<chat-id>` and HTTP addresses a saved Chat through `/api/chats/<chat-id>`. A draft supplies its initial Agent and optional Project when the execution Device accepts its first submission. Attachment staging keeps the draft lazy.
 
 ### D31 - Provide unified Chat listing/search with Project and current-Agent filters
 
@@ -795,31 +779,9 @@ D6 still contain older first-upload-materialization wording; do not adopt that
 stale wording as a new requirement. Preserve current behavior rather than
 redesigning creation as part of this change.
 
-### D33 - Migrate existing data once with a temporary script; keep only the new model
+### D33 - Start from empty managed data and a fresh Sync network
 
-Confirmed by the user on 2026-11-19. Rua has not been formally released. Accompany
-this architecture change with a temporary script that migrates existing data to
-the selected new schema once. Existing data is to be migrated, not implicitly
-reset or discarded. Implement the script after the target storage schema is
-concrete enough to map and verify; this interview does not provide that schema
-or mean a migration has already run.
-
-Production code should use the new identity, storage, API and synchronization
-contracts directly. Do not add permanent legacy readers, dual-write paths,
-old-route compatibility, bidirectional old/new adapters, or a long-lived mixed-
-version support mechanism for this change. Any old-format understanding needed
-for the transition belongs in the one-time migration tooling. Old/new clients
-are not required to concurrently operate on the same migrated data.
-
-The migration must preserve the intended data and convert its internal ownership
-and references consistently, including any scoped-ID collisions, Chat history,
-configuration, attachments and related records affected by the final layout.
-Project-bound external files remain in place; moving Rua-managed data must not
-move or delete source resource directories. Coordinate a stopped/consistent
-source state and upgrade of affected Devices as part of the one-time procedure,
-then verify the migrated graph and rebuild derived indexes. Exact backup,
-restart/retry and validation mechanics belong to the migration implementation,
-not a new permanent product compatibility subsystem.
+Revised on 2026-12-01. All participating Devices start this pre-release cutover with empty Rua-managed state and pair into a newly generated network. The previous temporary migration script, backup/import mapping, historical readers, dual writes and old-key continuity are retired requirements. Production initialization creates the current layout directly. Normal restarts reuse the new data and identity. External resource directories remain under their owners. See [ADR 0061](0061-rua-storage-layout-and-clean-start.md).
 
 ### D34 - Deleting an Agent preserves its selected Chats
 

@@ -23,7 +23,7 @@ impl TestApp {
     pub fn agent_json_path(&self, agent_id: &str) -> PathBuf {
         self._tmp
             .path()
-            .join("workspaces")
+            .join("agents")
             .join(agent_id)
             .join("agent.json")
     }
@@ -55,7 +55,7 @@ pub fn build_app() -> TestApp {
     for id in ["tool_contract_agent", "tool_contract_other_agent"] {
         config.agents.profiles.insert(
             id.into(),
-            json!({"id":id,"workspace_dir":tmp.path().join("workspaces").join(id),"enabled":true}),
+            json!({"id":id,"workspace_dir":tmp.path().join("agents").join(id),"enabled":true}),
         );
     }
     rua_config::save_config(&config, &config_path).unwrap();
@@ -79,7 +79,7 @@ fn seed_agent(tmp: &TempDir, agent_id: &str, builtin_tools: Value) {
         rua_server::services::collaboration_runtime::server_tool_catalog().unwrap();
     configured.extend(builtin_tools.as_object().unwrap().clone());
     let builtin_tools = Value::Object(configured);
-    let agent_dir = tmp.path().join("workspaces").join(agent_id);
+    let agent_dir = tmp.path().join("agents").join(agent_id);
     std::fs::create_dir_all(&agent_dir).expect("agent workspace");
     std::fs::write(
         agent_dir.join("agent.json"),

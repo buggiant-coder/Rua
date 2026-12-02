@@ -21,18 +21,9 @@ transfer authorization, Device Command Bus integration, and scoped storage.
 
 ## Decision
 
-### D1 - Chat Media is owned by the scope Workspace
+### D1 - Chat Media uses the shared Chat media store
 
-Canonical storage is:
-
-```text
-Agent scope:   <rua-root>/workspaces/<agent-id>/media/<uuid>
-Project scope: <rua-root>/projects/<project-id>/media/<uuid>
-```
-
-The owning Workspace comes from the complete Chat Address. A Chat does not gain
-its own Workspace or `sessions/<chat-id>/media` tree. Project Media never enters
-the external Project Resource Root.
+[ADR 0061](0061-rua-storage-layout-and-clean-start.md) defines `<rua-root>/chats/media/` as the Device-local store for managed media objects and metadata. Retained Chats across Agent selections and Project memberships can reference the same media ID. Ownership and access checks remain Chat-addressed. External Project directories are independent.
 
 ### D2 - Media references are location-independent
 
@@ -57,7 +48,7 @@ than falling back to a viewing Device's filesystem.
 The media sidecar and Message metadata retain the source Device ID, original
 `src`, and the execution working directory for relative sources, together with
 MIME, byte size, and SHA-256. These are provenance, never a read fallback. The
-destination absolute path is derived from the local scope Workspace; it is not
+destination absolute path is derived from the shared local Chat media store; it is not
 a portable identifier. Media replication preserves the complete sidecar,
 including unknown metadata fields. Existing HTTP, data, and blob sources are
 not downloaded by the local-file importer.
@@ -66,10 +57,7 @@ Console Markdown resolves managed references using the complete Chat Address.
 Unimported local sources are not previewed on the controller Device. Ordinary
 Sync remains a replica mechanism, not a prerequisite for foreground reads.
 
-Upload, read, and preview accept a complete Agent or Project Chat Address.
-Agent and Project HTTP routes differ only in address construction and
-authorization; both call one media application service and one Workspace
-resolver.
+Upload, read, and preview use the addressed Chat and the same media service for both memberships. Membership and shared physical storage do not replace Chat authorization.
 
 An endpoint must not infer the active Agent from browser state or expose an
 unscoped upload that stores data before Chat identity is known.
@@ -97,14 +85,9 @@ submission is rejected and the client routes the bytes and input to the new
 authority. An unreferenced old-authority upload is eligible for garbage
 collection.
 
-### D6 - First upload may materialize a Lazy Chat
+### D6 - Draft uploads are staged
 
-A browser-only draft cannot upload against an undefined placement. The first
-stateful media operation materializes the addressed Chat and initial authority
-according to normal Lazy Chat rules, then performs the fenced upload.
-
-This operation does not invent a Conversation Turn and does not create a second
-draft or media-specific placement state machine.
+Before the first accepted input, a draft may stage bytes against its selected target. It acquires neither a durable Chat nor an Authority Epoch. Confirm referenced staged media through the first-submission boundary in ADR 0060. Expired or unreferenced staging is eligible for cleanup.
 
 ### D7 - Conversation input carries references, not bytes
 
@@ -117,13 +100,12 @@ on its execution Device.
 
 ### D8 - Authority adoption prepares required media
 
-Before an Agent-Scoped Chat changes authority, the target derives the Required
+Before a saved Chat changes authority, the target derives the Required
 Media Set from selected stable Conversation State and obtains missing bytes by
 targeted transfer. Conversation manifest validation and media availability are
 separate checks and both must pass before adoption commits.
 
-Project-Scoped Chats do not use this switch path because their authority remains
-pinned to the resource Device.
+Both Project members and standalone Chats use the cooperative switch under ADR 0060.
 
 ### D9 - Sync is background replication
 
@@ -137,7 +119,7 @@ Physical blob reclamation belongs to Media garbage collection.
 
 ## Hard invariants
 
-- Workspace scope owns Media; Project Resource Root never does.
+- The instance Chat media store owns managed Media.
 - Durable media references contain no Device or absolute path.
 - Foreground upload commits on the current authority Device.
 - Upload and dependent input use the same Authority Epoch.

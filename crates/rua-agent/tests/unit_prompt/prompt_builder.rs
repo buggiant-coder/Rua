@@ -20,7 +20,7 @@ fn execution_environment_prompt_explains_android_runtime_and_phone_storage() {
         "/data/data/com.rua.mobile/files/home",
     );
     let workspace =
-        std::path::Path::new("/data/data/com.rua.mobile/files/home/.rua/workspaces/default");
+        std::path::Path::new("/data/data/com.rua.mobile/files/home/.rua/agents/default");
 
     let prompt = build_execution_environment_prompt(
         &layout,

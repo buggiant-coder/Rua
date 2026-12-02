@@ -6,7 +6,7 @@ use serde_json::json;
 use tempfile::TempDir;
 
 fn seed_skill_json(tmp: &TempDir, agent_id: &str) {
-    let dir = tmp.path().join("workspaces").join(agent_id);
+    let dir = tmp.path().join("agents").join(agent_id);
     std::fs::create_dir_all(&dir).expect("workspace dir");
     std::fs::write(
         dir.join("skill.json"),
@@ -47,7 +47,7 @@ async fn workspace_skill_cells_round_trip_manifest() {
     let tmp = tempfile::tempdir().unwrap();
     let cells = WorkspaceSkillCells::new(
         Arc::new(FileSystemCellStore::new()),
-        tmp.path().join("workspaces"),
+        tmp.path().join("agents"),
     );
     let cell = cells.cell("agent-a");
 
@@ -83,7 +83,7 @@ async fn workspace_skill_cells_round_trip_manifest() {
 
     let fresh_cells = WorkspaceSkillCells::new(
         Arc::new(FileSystemCellStore::new()),
-        tmp.path().join("workspaces"),
+        tmp.path().join("agents"),
     );
     let read = fresh_cells.cell("agent-a").read().await.unwrap().unwrap();
     assert!(read.skills["review"].enabled);
@@ -97,12 +97,12 @@ async fn workspace_skill_cells_pick_up_external_edits() {
 
     let cells = WorkspaceSkillCells::new(
         Arc::new(FileSystemCellStore::new()),
-        tmp.path().join("workspaces"),
+        tmp.path().join("agents"),
     );
     let cell = cells.cell("agent-a");
     assert!(!cell.read().await.unwrap().unwrap().skills["review"].enabled);
 
-    let path = tmp.path().join("workspaces/agent-a/skill.json");
+    let path = tmp.path().join("agents/agent-a/skill.json");
     let mut value: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     value["skills"]["review"]["enabled"] = json!(true);

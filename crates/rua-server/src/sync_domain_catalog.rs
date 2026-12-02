@@ -1,4 +1,3 @@
-use rua_sync::project_sidebar_adapter::{ProjectSidebarSyncAdapter, PROJECT_SIDEBAR_DOMAIN};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -26,6 +25,7 @@ use rua_sync::shared_mcp_adapter::{SharedMcpSyncAdapter, SHARED_MCP_DOMAIN};
 use rua_sync::skill_adapter::{SkillBlobManifestSyncAdapter, SKILL_BLOB_DOMAIN};
 use rua_sync::structured_memory_adapter::{StructuredMemorySyncAdapter, STRUCTURED_MEMORY_DOMAIN};
 use rua_sync::sync_registry::SyncRegistry;
+use rua_sync::usage_adapter::{UsageSyncAdapter, USAGE_DOMAIN};
 
 use crate::sync_publication::SyncPublicationFact;
 
@@ -37,7 +37,6 @@ pub const EXPORT_DOMAIN_IDS: &[&str] = &[
     EVERGREEN_CHAT_DOMAIN,
     DEVICE_LIST_DOMAIN,
     PROJECT_CATALOG_DOMAIN,
-    PROJECT_SIDEBAR_DOMAIN,
     PROMPT_DOMAIN,
     ROOT_CONFIG_DOMAIN,
     SHARED_MCP_DOMAIN,
@@ -46,6 +45,7 @@ pub const EXPORT_DOMAIN_IDS: &[&str] = &[
     MEDIA_DOMAIN,
     AGENT_PROMPT_FILE_DOMAIN,
     STRUCTURED_MEMORY_DOMAIN,
+    USAGE_DOMAIN,
 ];
 
 pub const APPLY_DOMAIN_IDS: &[&str] = &[
@@ -56,7 +56,6 @@ pub const APPLY_DOMAIN_IDS: &[&str] = &[
     EVERGREEN_CHAT_DOMAIN,
     DEVICE_LIST_DOMAIN,
     PROJECT_CATALOG_DOMAIN,
-    PROJECT_SIDEBAR_DOMAIN,
     NETWORK_MIGRATION_DOMAIN,
     PROMPT_DOMAIN,
     AGENT_PROMPT_FILE_DOMAIN,
@@ -66,6 +65,7 @@ pub const APPLY_DOMAIN_IDS: &[&str] = &[
     PROVIDER_SECRET_DOMAIN,
     SKILL_BLOB_DOMAIN,
     MEDIA_DOMAIN,
+    USAGE_DOMAIN,
 ];
 
 #[derive(Clone)]
@@ -110,12 +110,12 @@ pub fn build_export_registry(
         data_dir.clone(),
         device_id.clone(),
     )))?;
-    registry.register(Arc::new(ProjectSidebarSyncAdapter::new(
-        data_dir.clone(),
-        device_id.clone(),
-    )))?;
     registry.register(Arc::new(ProjectCatalogSyncAdapter::new(
         project_catalog,
+        device_id.clone(),
+    )))?;
+    registry.register(Arc::new(UsageSyncAdapter::new(
+        data_dir.clone(),
         device_id.clone(),
     )))?;
     registry.register(Arc::new(PromptLibrarySyncAdapter::new(
@@ -192,12 +192,12 @@ pub fn build_apply_registry(
         data_dir.clone(),
         local_device_id.clone(),
     )))?;
-    registry.register(Arc::new(ProjectSidebarSyncAdapter::new(
-        data_dir.clone(),
-        local_device_id.clone(),
-    )))?;
     registry.register(Arc::new(ProjectCatalogSyncAdapter::new(
         project_catalog,
+        local_device_id.clone(),
+    )))?;
+    registry.register(Arc::new(UsageSyncAdapter::new(
+        data_dir.clone(),
         local_device_id.clone(),
     )))?;
     registry.register(Arc::new(NetworkMigrationSyncAdapter::new(data_dir.clone())))?;
@@ -604,16 +604,6 @@ pub async fn build_publication_changes(
                 sync_meta.device_id,
             )]
         }
-        SyncPublicationFact::ProjectSidebarRecordsCommitted { records } => records
-            .into_iter()
-            .map(|record| {
-                ProjectSidebarSyncAdapter::record_change(
-                    record,
-                    sync_meta.device_id.clone(),
-                    sync_meta.hlc,
-                )
-            })
-            .collect(),
         SyncPublicationFact::ProjectDescriptorCommitted { descriptor } => {
             vec![ProjectCatalogSyncAdapter::descriptor_change(
                 ProjectCatalogSyncAdapter::new_op_id(),

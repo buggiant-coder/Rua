@@ -161,7 +161,7 @@ async fn version_update_uses_path_agent_instead_of_header() {
     let root = test
         .tmp
         .path()
-        .join("workspaces/skills_beta/skills/local-version");
+        .join("agents/skills_beta/skills/local-version");
     rua_skills::write_install_meta(
         &root,
         &rua_skills::InstallMeta {

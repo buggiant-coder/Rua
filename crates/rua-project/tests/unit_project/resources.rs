@@ -162,19 +162,30 @@ fn concurrent_edits_commit_once_and_loser_can_retry() {
 }
 
 #[test]
-fn legacy_and_future_records_are_left_intact_for_explicit_migration() {
-    for schema in [2, 3, 99] {
-        let temp = tempfile::tempdir().unwrap();
-        let records = temp.path().join("records");
-        std::fs::create_dir(&records).unwrap();
-        let file = records.join("project.json");
-        let bytes =
-            serde_json::to_vec(&json!({"schema_version":schema,"binding":{"future_key":7}}))
-                .unwrap();
-        rua_config::atomic_write(&file, &bytes).unwrap();
-        assert!(ProjectCatalog::open(temp.path()).is_err());
-        assert_eq!(std::fs::read(file).unwrap(), bytes);
-    }
+fn a_future_record_schema_is_rejected_without_touching_its_file() {
+    let temp = tempfile::tempdir().unwrap();
+    let project_dir = temp.path().join("future-project");
+    std::fs::create_dir(&project_dir).unwrap();
+    let file = project_dir.join("project.json");
+    let bytes = serde_json::to_vec(&json!({"schema_version":99})).unwrap();
+    rua_config::atomic_write(&file, &bytes).unwrap();
+    assert!(ProjectCatalog::open(temp.path()).is_err());
+    assert_eq!(std::fs::read(file).unwrap(), bytes);
+}
+
+#[test]
+fn legacy_flat_record_directory_is_not_enumerated_as_a_project() {
+    let temp = tempfile::tempdir().unwrap();
+    let records = temp.path().join("records");
+    std::fs::create_dir(&records).unwrap();
+    rua_config::atomic_write(
+        &records.join("deadbeef.json"),
+        &serde_json::to_vec(&json!({"schema_version":3})).unwrap(),
+    )
+    .unwrap();
+
+    let catalog = ProjectCatalog::open(temp.path()).unwrap();
+    assert!(catalog.list().unwrap().is_empty());
 }
 
 #[test]

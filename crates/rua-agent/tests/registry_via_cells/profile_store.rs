@@ -8,17 +8,14 @@ use serde_json::json;
 use tempfile::TempDir;
 
 fn write_agent_json(data_dir: &Path, agent_id: &str, value: serde_json::Value) {
-    let path = data_dir
-        .join("workspaces")
-        .join(agent_id)
-        .join("agent.json");
+    let path = data_dir.join("agents").join(agent_id).join("agent.json");
     fs::create_dir_all(path.parent().unwrap()).unwrap();
     fs::write(&path, serde_json::to_string_pretty(&value).unwrap()).unwrap();
 }
 
 fn make_cells(data_dir: &Path) -> AgentCells {
     let store = Arc::new(cell_store::FileSystemCellStore::new());
-    AgentCells::new(store, data_dir.join("workspaces"))
+    AgentCells::new(store, data_dir.join("agents"))
 }
 
 #[tokio::test]
@@ -59,11 +56,11 @@ fn agent_json_path_uses_workspaces_subtree() {
     let store = AgentProfileStore::new("/tmp/data".into());
     assert_eq!(
         store.agent_json_path(None),
-        Path::new("/tmp/data/workspaces/default/agent.json")
+        Path::new("/tmp/data/agents/default/agent.json")
     );
     assert_eq!(
         store.agent_json_path(Some("alice")),
-        Path::new("/tmp/data/workspaces/alice/agent.json")
+        Path::new("/tmp/data/agents/alice/agent.json")
     );
 }
 
@@ -105,7 +102,7 @@ async fn missing_malformed_and_mismatched_agent_configs_are_errors_without_write
         json!({"id":"alice","running":{"max_iters": "invalid"}}),
     ] {
         write_agent_json(tmp.path(), "alice", value);
-        let path = tmp.path().join("workspaces/alice/agent.json");
+        let path = tmp.path().join("agents/alice/agent.json");
         let before = fs::read(&path).unwrap();
         assert!(store
             .load_agent_config_via_cells(&make_cells(tmp.path()), Some("alice"))

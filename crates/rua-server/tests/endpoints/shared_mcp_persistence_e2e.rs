@@ -12,7 +12,7 @@ use rua_server::middleware::agent_context_middleware;
 use rua_server::AppState;
 
 fn seed_default_agent(tmp: &TempDir) {
-    let dir = tmp.path().join("workspaces").join("default");
+    let dir = tmp.path().join("agents").join("default");
     std::fs::create_dir_all(&dir).expect("seed default workspace");
     std::fs::write(
         dir.join("agent.json"),
@@ -415,7 +415,7 @@ async fn shared_catalog_write_does_not_apply_to_the_active_agent() {
     let tmp = TempDir::new().unwrap();
     seed_default_agent(&tmp);
     // Linux has no bundled desktop MCP drivers; give this runtime an explicit owner.
-    let agent_path = tmp.path().join("workspaces/default/agent.json");
+    let agent_path = tmp.path().join("agents/default/agent.json");
     let mut agent: Value = serde_json::from_slice(&std::fs::read(&agent_path).unwrap()).unwrap();
     agent["mcp"] = json!({"clients": {"disabled-fixture": {
         "name": "Fixture", "enabled": false, "transport": "stdio",

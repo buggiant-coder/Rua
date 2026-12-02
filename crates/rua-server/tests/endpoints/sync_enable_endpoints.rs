@@ -30,7 +30,7 @@ impl rua_device_network::DeviceSessionCommandHandler for EchoDeviceSessionHandle
 
 fn build_app() -> (Router, TempDir, AppState) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     let app = Router::new()
         .nest("/api", sync_router())
@@ -41,7 +41,7 @@ fn build_app() -> (Router, TempDir, AppState) {
 
 fn build_sync_enabled_app() -> (Router, TempDir, AppState) {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
     std::fs::write(sync_dir.join("enabled"), "true").expect("write flag");
@@ -652,7 +652,7 @@ async fn devices_activity_exposes_an_event_stream() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enable_flag_persisted_across_restarts() {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
 
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
@@ -669,7 +669,7 @@ async fn enable_flag_persisted_across_restarts() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enabling_existing_network_installs_one_coherent_device_runtime() {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
     let network_secret = rua_sync::identity::NetworkSecret::generate();
@@ -768,7 +768,7 @@ async fn creating_then_disabling_network_closes_and_clears_device_runtime() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn paired_network_restart_rebuilds_runtime_with_stable_identity_and_membership() {
     let tmp = TempDir::new().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("workspaces/default")).expect("seed dir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
     std::fs::write(sync_dir.join("enabled"), "true").expect("write flag");

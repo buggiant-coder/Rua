@@ -114,6 +114,8 @@ Runtime Layout 负责：
 
 ### 4. Android canonical workspace 保持 host 路径
 
+受管 Agent 内容、Chat 自有工作目录和用户显式选择的外部目录分别按 [ADR 0061](0061-rua-storage-layout-and-clean-start.md) 解析。不同宿主都由 Runtime Layout 将实际数据根和 cwd 投影到执行环境。
+
 Android 上 Rua workspace 的 canonical path 是 APK 私有数据目录下
 独立于 rootfs 的 host 绝对路径。Linux Compatibility Runtime 通过 bind 在 guest 内看到同一
 路径，不把 workspace 搬到 `/root`。

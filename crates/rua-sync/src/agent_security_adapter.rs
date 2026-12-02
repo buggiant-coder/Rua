@@ -96,7 +96,7 @@ impl AgentSecuritySyncAdapter {
     }
 
     fn workspaces_dir(&self) -> PathBuf {
-        self.data_dir.join("workspaces")
+        self.data_dir.join("agents")
     }
 
     fn security_path(&self, agent_id: &str) -> SyncResult<PathBuf> {
