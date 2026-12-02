@@ -10,7 +10,6 @@ pub mod error;
 pub mod executor;
 pub mod extended;
 pub mod fs;
-pub mod mcp;
 pub mod platform;
 mod process_tree;
 pub mod raw_capture;
