@@ -645,7 +645,6 @@ export default function OwnedConversationSurface({
   const {
     chatId: conversationId,
     projectId,
-    target,
     ownerKey: runtimeOwnerKey,
     viewKey,
   } = identity;
@@ -699,7 +698,7 @@ export default function OwnedConversationSurface({
   useEffect(() => {
     if (!contextEditorOpen || !conversationId || unmaterialized) return;
     void conversationApi
-      .getProjectionExclusions(target, conversationId)
+      .getProjectionExclusions(conversationId)
       .then(({ message_ids }) => {
         const next = new Set(message_ids);
         setExcludedMessageIds(next);
@@ -709,20 +708,13 @@ export default function OwnedConversationSurface({
         toast.error(error instanceof Error ? error.message : String(error));
         onContextEditorClose?.();
       });
-  }, [
-    contextEditorOpen,
-    conversationId,
-    onContextEditorClose,
-    target,
-    unmaterialized,
-  ]);
+  }, [contextEditorOpen, conversationId, onContextEditorClose, unmaterialized]);
 
   const saveContextEditor = useCallback(async () => {
     if (!conversationId) return;
     setContextEditorSaving(true);
     try {
       const result = await conversationApi.updateProjectionExclusions(
-        target,
         conversationId,
         Array.from(draftExcludedMessageIds),
       );
@@ -734,7 +726,7 @@ export default function OwnedConversationSurface({
     } finally {
       setContextEditorSaving(false);
     }
-  }, [conversationId, draftExcludedMessageIds, onContextEditorClose, target]);
+  }, [conversationId, draftExcludedMessageIds, onContextEditorClose]);
 
   const scrollMessages = useCallback(
     (position: "top" | "up" | "down" | "bottom") => {

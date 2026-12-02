@@ -7,7 +7,6 @@ const {
   mockListProviders,
   mockSetActiveLlm,
   mockToastError,
-  mockUpdateProjectChat,
   mockUpdateChat,
   storeState,
 } = vi.hoisted(() => ({
@@ -16,7 +15,6 @@ const {
   mockListProviders: vi.fn(),
   mockSetActiveLlm: vi.fn(),
   mockToastError: vi.fn(),
-  mockUpdateProjectChat: vi.fn(),
   mockUpdateChat: vi.fn(),
   storeState: {
     pathname: "/chat",
@@ -46,12 +44,6 @@ vi.mock("../../../api/modules/provider", () => ({
 vi.mock("../../../api/modules/chat", () => ({
   chatApi: {
     updateChat: mockUpdateChat,
-  },
-}));
-
-vi.mock("../../../api/modules/projectChats", () => ({
-  projectChatsApi: {
-    updateChat: mockUpdateProjectChat,
   },
 }));
 
@@ -132,7 +124,6 @@ describe("ModelSelector", () => {
     });
     mockSetActiveLlm.mockResolvedValue({});
     mockUpdateChat.mockResolvedValue({});
-    mockUpdateProjectChat.mockResolvedValue({});
   });
 
   it.each(["project:other-project", "no-project"])(
@@ -307,11 +298,9 @@ describe("ModelSelector", () => {
     await selectModel("Qwen Plus", "Qwen Max");
 
     await waitFor(() =>
-      expect(mockUpdateChat).toHaveBeenCalledWith(
-        "lazy-chat-uuid",
-        { model: { provider_id: "dashscope", model: "qwen-max" } },
-        "default",
-      ),
+      expect(mockUpdateChat).toHaveBeenCalledWith("lazy-chat-uuid", {
+        model: { provider_id: "dashscope", model: "qwen-max" },
+      }),
     );
     expect(onChatModelChange).toHaveBeenCalledWith({
       provider_id: "dashscope",
@@ -329,10 +318,6 @@ describe("ModelSelector", () => {
       <ModelSelector
         chatId="chat/one"
         chatModel={{ provider_id: "dashscope", model: "qwen-plus" }}
-        target={{
-          projectId: "project/one",
-          agentId: "default",
-        }}
         onChatModelChange={onChatModelChange}
       />,
     );
@@ -340,15 +325,10 @@ describe("ModelSelector", () => {
     await selectModel("Qwen Plus", "Qwen Max");
 
     await waitFor(() =>
-      expect(mockUpdateChat).toHaveBeenCalledWith(
-        "chat/one",
-        {
-          model: { provider_id: "dashscope", model: "qwen-max" },
-        },
-        "default",
-      ),
+      expect(mockUpdateChat).toHaveBeenCalledWith("chat/one", {
+        model: { provider_id: "dashscope", model: "qwen-max" },
+      }),
     );
-    expect(mockUpdateProjectChat).not.toHaveBeenCalled();
     expect(onChatModelChange).toHaveBeenCalledWith({
       provider_id: "dashscope",
       model: "qwen-max",
@@ -364,10 +344,6 @@ describe("ModelSelector", () => {
       <ModelSelector
         chatId="chat/one"
         chatModel={{ provider_id: "dashscope", model: "qwen-plus" }}
-        target={{
-          projectId: "project/one",
-          agentId: "default",
-        }}
         onChatModelChange={onChatModelChange}
       />,
     );
@@ -382,7 +358,6 @@ describe("ModelSelector", () => {
     expect(onChatModelChange).not.toHaveBeenCalled();
     expect(screen.getAllByText("Qwen Plus").length).toBeGreaterThan(0);
     expect(mockSetActiveLlm).not.toHaveBeenCalled();
-    expect(mockUpdateProjectChat).not.toHaveBeenCalled();
   });
 
   it("keeps a Lazy Project model selection with a reserved chatId local to the draft Chat", async () => {
@@ -392,10 +367,6 @@ describe("ModelSelector", () => {
         chatId="lazy-chat-uuid"
         chatModel={{ provider_id: "dashscope", model: "qwen-plus" }}
         draftSelection
-        target={{
-          projectId: "project/one",
-          agentId: "default",
-        }}
         onChatModelChange={onChatModelChange}
       />,
     );
@@ -409,7 +380,6 @@ describe("ModelSelector", () => {
       }),
     );
     expect(mockSetActiveLlm).not.toHaveBeenCalled();
-    expect(mockUpdateProjectChat).not.toHaveBeenCalled();
     expect(mockUpdateChat).not.toHaveBeenCalled();
   });
 
@@ -517,11 +487,9 @@ describe("ModelSelector", () => {
     await selectModel("modelSelector.selectModel", "Qwen Extra");
 
     await waitFor(() =>
-      expect(mockUpdateChat).toHaveBeenCalledWith(
-        "chat-uuid",
-        { model: { provider_id: "dashscope", model: "qwen-extra" } },
-        "default",
-      ),
+      expect(mockUpdateChat).toHaveBeenCalledWith("chat-uuid", {
+        model: { provider_id: "dashscope", model: "qwen-extra" },
+      }),
     );
     expect(mockSetActiveLlm).not.toHaveBeenCalled();
     expect(onChatModelChange).toHaveBeenCalledWith({
@@ -582,11 +550,9 @@ describe("ModelSelector", () => {
     );
 
     await waitFor(() =>
-      expect(mockUpdateChat).toHaveBeenCalledWith(
-        "chat-reasoning",
-        { model: nextModel },
-        "default",
-      ),
+      expect(mockUpdateChat).toHaveBeenCalledWith("chat-reasoning", {
+        model: nextModel,
+      }),
     );
     expect(onChatModelChange).toHaveBeenCalledWith(nextModel);
   });

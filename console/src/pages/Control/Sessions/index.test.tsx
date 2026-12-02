@@ -6,7 +6,6 @@ import { saveFile } from "@/utils/saveFile";
 import { useSessions } from "./useSessions";
 import type { Session } from "./components";
 import { projectsApi } from "@/api/modules/projects";
-import { projectChatsApi } from "@/api/modules/projectChats";
 import type { ProjectDescriptor } from "@/api/types/project";
 
 vi.mock("@/stores/agentStore", () => ({
@@ -14,7 +13,12 @@ vi.mock("@/stores/agentStore", () => ({
 }));
 vi.mock("@/api/modules/projects", () => ({ projectsApi: { list: vi.fn() } }));
 vi.mock("@/api/modules/projectChats", () => ({
-  projectChatsApi: { getChat: vi.fn() },
+  projectChatsApi: {
+    listChats: vi.fn(),
+    searchChats: vi.fn(),
+    clearArchive: vi.fn(),
+    getResourcePolicy: vi.fn(),
+  },
 }));
 vi.mock("@/components/ProjectSelector", () => ({
   default: ({
@@ -352,9 +356,6 @@ describe("SessionsPage", () => {
         updated_at: "",
       },
     ]);
-    vi.mocked(projectChatsApi.getChat).mockResolvedValue({
-      messages: [],
-    } as Awaited<ReturnType<typeof projectChatsApi.getChat>>);
     localStorage.clear();
     batchDeleteSessionsMock.mockResolvedValue(true);
     deleteSessionMock.mockResolvedValue(true);

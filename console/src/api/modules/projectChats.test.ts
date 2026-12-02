@@ -18,16 +18,6 @@ describe("projectChatsApi", () => {
     vi.clearAllMocks();
   });
 
-  it("requests only scoped Chat metadata and forwards cancellation", async () => {
-    const controller = new AbortController();
-    await projectChatsApi.getMetadata("project/one", "chat/one", {
-      signal: controller.signal,
-    });
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/metadata", {
-      signal: controller.signal,
-    });
-  });
-
   it("lists Project Chats with encoded search, pagination, auth, and total count", async () => {
     const fetchMock = vi.fn().mockResolvedValue(
       new Response(JSON.stringify([{ id: "chat-1", name: "Running" }]), {
@@ -73,189 +63,32 @@ describe("projectChatsApi", () => {
     ).rejects.toThrow("Failed to list chats: 503");
   });
 
-  it("patches only requested Project Chat management fields", async () => {
-    await projectChatsApi.updateChat("project/one", "chat/one", {
-      name: "Renamed",
-      pinned: true,
-      pin_order: 42,
-    });
+  it("searches only within the Project membership scope", async () => {
+    vi.mocked(request).mockResolvedValue({ results: [], next_offset: null });
 
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone", {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name: "Renamed",
-        pinned: true,
-        pin_order: 42,
-      }),
-    });
-  });
-
-  it("uses Project-scoped routes for variant, rollback, and branch actions", async () => {
-    await projectChatsApi.selectVariant(
-      "project/one",
-      "chat/one",
-      "turn-1",
-      "variant-2",
-    );
-    await projectChatsApi.rollback("project/one", "chat/one", {
-      before_turn_id: "turn-2",
-    });
-    await projectChatsApi.branch("project/one", "chat/one", {
-      before_turn_id: "turn-2",
-    });
-
-    expect(request).toHaveBeenNthCalledWith(1, "/chats/chat%2Fone", {
-      method: "PUT",
-      body: JSON.stringify({
-        turn_id: "turn-1",
-        selected_variant_id: "variant-2",
-      }),
-    });
-    expect(request).toHaveBeenNthCalledWith(2, "/chats/chat%2Fone/rollback", {
-      method: "POST",
-      body: JSON.stringify({ before_turn_id: "turn-2" }),
-    });
-    expect(request).toHaveBeenNthCalledWith(3, "/chats/chat%2Fone/branch", {
-      method: "POST",
-      body: JSON.stringify({ before_turn_id: "turn-2" }),
-    });
-  });
-
-  it("deletes through the Project Chat route with explicit force state", async () => {
-    await projectChatsApi.deleteChat("project/one", "chat/one", true);
-
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone?force=true", {
-      method: "DELETE",
-    });
-  });
-
-  it("routes Project model, options, Stop, and queue controls through canonical siblings", async () => {
-    const config = {
-      max_iters: 12,
-      context_compact: {},
-      tool_result_compact: {},
-    } as never;
-    const sendNow = {
-      command_id: "command-1",
-      authority_epoch: "epoch-1",
-    };
-
-    await projectChatsApi.updateChat("project/one", "chat/one", {
-      model: { provider_id: "openai", model: "gpt-5" },
-    });
-    await projectChatsApi.getRunningConfig("project/one", "chat/one");
-    await projectChatsApi.getResourcePolicy("project/one", "chat/one");
-    await projectChatsApi.updateRunningConfig(
-      "project/one",
-      "chat/one",
-      config,
-    );
-    await projectChatsApi.stopChat("project/one", "chat/one", {
-      turn_id: "turn-1",
-      authority_epoch: "epoch-1",
-    });
-    await projectChatsApi.sendNowQueuedInput(
-      "project/one",
-      "chat/one",
-      "input/one",
-      sendNow,
-    );
-    await projectChatsApi.editQueuedInput(
-      "project/one",
-      "chat/one",
-      "input/one",
-      "edited",
-    );
-    await projectChatsApi.deleteQueuedInput(
-      "project/one",
-      "chat/one",
-      "input/one",
-    );
+    await projectChatsApi.searchChats("project/one", "fix race", 10, 25);
 
     expect(request).toHaveBeenCalledWith(
-      "/chats/chat%2Fone",
-      expect.objectContaining({
-        method: "PUT",
-        body: JSON.stringify({
-          model: { provider_id: "openai", model: "gpt-5" },
-        }),
-      }),
+      "/chats/search?project_id=project%2Fone&view=user&archived=false&offset=10&limit=25&q=fix+race",
     );
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/running-config");
+  });
+
+  it("clears the Project archive through the Project-only lifecycle route", async () => {
+    vi.mocked(request).mockResolvedValue({ deleted: [], skipped: [] });
+
+    await projectChatsApi.clearArchive("project/one", { view: "all" });
+
+    expect(request).toHaveBeenCalledWith(
+      "/projects/project%2Fone/chats/delete-archived?view=all",
+      { method: "POST" },
+    );
+  });
+
+  it("reads the Project resource policy for the Chat address", async () => {
+    vi.mocked(request).mockResolvedValue({});
+
+    await projectChatsApi.getResourcePolicy("chat/one");
+
     expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/resource-policy");
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/running-config", {
-      method: "PUT",
-      body: JSON.stringify(config),
-    });
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/console/stop", {
-      method: "POST",
-      body: JSON.stringify({ turn_id: "turn-1", authority_epoch: "epoch-1" }),
-    });
-    expect(request).toHaveBeenCalledWith(
-      "/chats/chat%2Fone/queue/input%2Fone/send-now",
-      { method: "POST", body: JSON.stringify(sendNow) },
-    );
-    expect(request).toHaveBeenCalledWith(
-      "/chats/chat%2Fone/queue/input%2Fone",
-      { method: "PATCH", body: JSON.stringify({ message: "edited" }) },
-    );
-    expect(request).toHaveBeenCalledWith(
-      "/chats/chat%2Fone/queue/input%2Fone",
-      { method: "DELETE" },
-    );
-  });
-
-  it("routes Project ACP control families without authority selectors", async () => {
-    const enterBody = {
-      runner: "codex",
-      cwd: "/repo",
-      resume_session_id: "session/one",
-      target_device_id: "must-not-cross-project-boundary",
-    };
-
-    await projectChatsApi.listAcpRunners("project/one", "chat/one");
-    await projectChatsApi.listAcpSessions(
-      "project/one",
-      "chat/one",
-      "codex/runner",
-      " /repo ",
-    );
-    await projectChatsApi.enterAcp("project/one", "chat/one", enterBody);
-    await projectChatsApi.exitAcp("project/one", "chat/one");
-    await projectChatsApi.getAcpStatus("project/one", "chat/one");
-    await projectChatsApi.persistAcpHistoryPreview("project/one", "chat/one", {
-      preview_id: 7,
-      text: "history",
-      runner: "codex",
-    });
-
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/acp/runners");
-    expect(request).toHaveBeenCalledWith(
-      "/chats/chat%2Fone/acp/sessions?runner=codex%2Frunner&cwd=%2Frepo",
-    );
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/acp/enter", {
-      method: "POST",
-      body: JSON.stringify({
-        runner: "codex",
-        cwd: "/repo",
-        resume_session_id: "session/one",
-      }),
-    });
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/acp/exit", {
-      method: "POST",
-    });
-    expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/acp/status");
-    expect(request).toHaveBeenCalledWith(
-      "/chats/chat%2Fone/acp-history-preview",
-      {
-        method: "POST",
-        body: JSON.stringify({
-          preview_id: 7,
-          text: "history",
-          runner: "codex",
-        }),
-      },
-    );
   });
 });

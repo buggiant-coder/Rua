@@ -11,6 +11,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { chatApi } from "@/api/modules/chat";
+import { chatActions } from "@/api/modules/chatActions";
 import { projectChatsApi } from "@/api/modules/projectChats";
 import type { ChatSpec, ChatTag, ChatUpdateRequest } from "@/api/types";
 import {
@@ -26,6 +27,7 @@ import {
 } from "@/pages/Chat/conversationLifecycle";
 import * as drafts from "@/pages/Chat/drafts";
 import { Dropdown, Modal, TextInput, toast } from "@/ui";
+import { confirmAndDeleteChat } from "./chatDeletion";
 import {
   invalidateConversationNavigation,
   beginConversationMetadataUpdate,
@@ -104,10 +106,7 @@ export default function ConversationRow({
       projectId,
     );
     try {
-      const updated =
-        scope.kind === "project"
-          ? await projectChatsApi.updateChat(scope.id, chat.id, updates)
-          : await chatApi.updateChat(chat.id, updates);
+      const updated = await chatActions.updateMetadata(chat.id, updates);
       mutation.commit(updated);
     } catch (error) {
       mutation.rollback();
@@ -141,41 +140,27 @@ export default function ConversationRow({
   const remove = async () => {
     if (chat.pinned || pendingRef.current) return;
     const busy = activityStatus.running || chat.status === "running";
-    const confirmed = await Modal.confirm({
-      title: busy ? t("navigation.deleteRunningTitle") : t("common.delete"),
-      content: busy
-        ? t("navigation.deleteRunningConfirm", { title })
-        : t("chat.deleteConfirm", { name: title }),
-      okText: busy ? t("projects.chat.stopAndDelete") : t("common.delete"),
-      cancelText: t("common.cancel"),
-      danger: true,
-    });
-    if (!confirmed || pendingRef.current) return;
     begin();
     try {
+      const deleted = await confirmAndDeleteChat({
+        chatId: chat.id,
+        busy,
+        labels: {
+          deleteTitle: t("common.delete"),
+          deleteConfirm: t("chat.deleteConfirm", { name: title }),
+          deleteText: t("common.delete"),
+          busyTitle: t("navigation.deleteRunningTitle"),
+          busyConfirm: t("navigation.deleteRunningConfirm", { title }),
+          stopAndDeleteText: t("projects.chat.stopAndDelete"),
+          becameBusyTitle: t("projects.chat.becameBusy"),
+          becameBusyConfirm: t("projects.chat.busyDeleteConfirm", { title }),
+          cancelText: t("common.cancel"),
+        },
+      });
+      if (!deleted) return;
       if (scope.kind === "project") {
-        try {
-          await projectChatsApi.deleteChat(scope.id, chat.id, busy);
-        } catch (error) {
-          const message =
-            error instanceof Error ? error.message.toLowerCase() : "";
-          if (busy || !/busy|running|active or pending work/.test(message))
-            throw error;
-          if (
-            !(await Modal.confirm({
-              title: t("projects.chat.becameBusy"),
-              content: t("projects.chat.busyDeleteConfirm", { title }),
-              okText: t("projects.chat.stopAndDelete"),
-              cancelText: t("common.cancel"),
-              danger: true,
-            }))
-          )
-            return;
-          await projectChatsApi.deleteChat(scope.id, chat.id, true);
-        }
         discardProjectChatLocalState(scope.id, chat.id);
       } else {
-        await chatApi.deleteChat(chat.id);
         forgetChatId(chat.id);
         clearDraftConversation(chatDraftScope(), chat.id);
         drafts.clear(`chat:${chat.id}`);

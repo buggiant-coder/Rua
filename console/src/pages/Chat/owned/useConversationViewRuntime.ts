@@ -1295,15 +1295,12 @@ export function useConversationViewRuntime({
   const {
     chatId: conversationId,
     projectId,
-    target: conversationTarget,
     ownerKey: runtimeOwnerKey,
   } = identity;
   const identityRef = useRef(identity);
   identityRef.current = identity;
   const submitDraftModel = unmaterialized;
   const selectedAgent = executionAgentId ?? "default";
-  const conversationTargetRef = useRef(conversationTarget);
-  conversationTargetRef.current = conversationTarget;
   const restoredSubmissionRef = useRef(
     Boolean(
       conversationId &&
@@ -1873,15 +1870,11 @@ export function useConversationViewRuntime({
 
     void (async () => {
       try {
-        await conversationApi.persistAcpHistoryPreview(
-          conversationTargetRef.current,
-          conversationId,
-          {
-            preview_id: acpHistoryPreviewId,
-            text,
-            ...(activeAcpRunner ? { runner: activeAcpRunner } : {}),
-          },
-        );
+        await conversationApi.persistAcpHistoryPreview(conversationId, {
+          preview_id: acpHistoryPreviewId,
+          text,
+          ...(activeAcpRunner ? { runner: activeAcpRunner } : {}),
+        });
         if (cancelled) return;
         await refreshChatHistory(conversationId);
       } catch (err) {
@@ -2856,20 +2849,15 @@ export function useConversationViewRuntime({
     }
     const authorityEpoch = activeTurn.authority_epoch;
     if (!authorityEpoch) return;
-    const targetAtCall = conversationTargetRef.current;
     const current = () =>
       conversationIdRef.current === conversationId &&
       identityRef.current.viewKey === identity.viewKey;
     setStatus("stopping");
     try {
-      const result = await conversationApi.stopChat(
-        targetAtCall,
-        conversationId,
-        {
-          turn_id: activeTurn.turn_id,
-          authority_epoch: authorityEpoch,
-        },
-      );
+      const result = await conversationApi.stopChat(conversationId, {
+        turn_id: activeTurn.turn_id,
+        authority_epoch: authorityEpoch,
+      });
       if (!current()) return;
       if (result && !result.stopped) {
         if (result.detail) setError(result.detail);
@@ -3243,7 +3231,6 @@ export function useConversationViewRuntime({
       isCurrentConversation,
       submitDraftModel,
       runtimeOwnerKey,
-      conversationTarget,
       identity.viewKey,
     ],
   );
@@ -3270,9 +3257,7 @@ export function useConversationViewRuntime({
           return;
         }
         try {
-          const targetAtCall = conversationTarget;
           const response = await conversationApi.sendNowQueuedInput(
-            targetAtCall,
             conversationId,
             target.id,
             {
@@ -3302,7 +3287,6 @@ export function useConversationViewRuntime({
       history?.control?.placement?.authority_epoch,
       submit,
       updateQueuedSubmissions,
-      conversationTarget,
     ],
   );
 
@@ -3331,9 +3315,8 @@ export function useConversationViewRuntime({
       if (target?.serverQueued) {
         if (!conversationId) return;
 
-        const targetAtCall = conversationTarget;
         void conversationApi
-          .deleteQueuedInput(targetAtCall, conversationId, target.id)
+          .deleteQueuedInput(conversationId, target.id)
           .then((response) => {
             if (!isCurrentConversation()) return;
             setHistory((current) => ({
@@ -3352,12 +3335,7 @@ export function useConversationViewRuntime({
         current.filter((item) => item.id !== queuedSubmissionId),
       );
     },
-    [
-      conversationId,
-      isCurrentConversation,
-      updateQueuedSubmissions,
-      conversationTarget,
-    ],
+    [conversationId, isCurrentConversation, updateQueuedSubmissions],
   );
 
   const editQueuedSubmission = useCallback(
@@ -3368,10 +3346,8 @@ export function useConversationViewRuntime({
       );
       if (!target?.serverQueued) return;
 
-      const targetAtCall = conversationTarget;
       try {
         const response = await conversationApi.editQueuedInput(
-          targetAtCall,
           conversationId,
           target.id,
           nextText,
@@ -3387,7 +3363,7 @@ export function useConversationViewRuntime({
         setError(err instanceof Error ? err.message : String(err));
       }
     },
-    [conversationId, isCurrentConversation, conversationTarget],
+    [conversationId, isCurrentConversation],
   );
 
   const approveTool = useCallback(
@@ -3575,13 +3551,7 @@ export function useConversationViewRuntime({
     async (turnId: string, variantId: string) => {
       if (!conversationId || !turnId || !variantId) return;
 
-      const targetAtCall = conversationTarget;
-      await conversationApi.selectVariant(
-        targetAtCall,
-        conversationId,
-        turnId,
-        variantId,
-      );
+      await conversationApi.selectVariant(conversationId, turnId, variantId);
       if (
         isCurrentConversation() &&
         conversationIdRef.current === conversationId
@@ -3595,12 +3565,7 @@ export function useConversationViewRuntime({
         });
       }
     },
-    [
-      applyHistoryMutation,
-      conversationId,
-      isCurrentConversation,
-      conversationTarget,
-    ],
+    [applyHistoryMutation, conversationId, isCurrentConversation],
   );
 
   const regenerate = useCallback(
@@ -3750,7 +3715,6 @@ export function useConversationViewRuntime({
       selectedAgent,
       startReconnectStream,
       takePendingActiveRegeneration,
-      conversationTarget,
     ],
   );
 
@@ -3760,8 +3724,7 @@ export function useConversationViewRuntime({
       setLocatedHistory(null);
       locateVersion.current += 1;
 
-      const targetAtCall = conversationTarget;
-      await conversationApi.rollback(targetAtCall, conversationId, {
+      await conversationApi.rollback(conversationId, {
         before_turn_id: beforeTurnId,
       });
       if (
@@ -3777,28 +3740,19 @@ export function useConversationViewRuntime({
         reload();
       }
     },
-    [
-      applyHistoryMutation,
-      conversationId,
-      isCurrentConversation,
-      reload,
-      conversationTarget,
-    ],
+    [applyHistoryMutation, conversationId, isCurrentConversation, reload],
   );
 
   const branch = useCallback(
     async (beforeTurnId: string) => {
       if (!conversationId || !beforeTurnId) return conversationId || "";
 
-      const targetAtCall = conversationTarget;
-      const result = await conversationApi.branch(
-        targetAtCall,
-        conversationId,
-        { before_turn_id: beforeTurnId },
-      );
+      const result = await conversationApi.branch(conversationId, {
+        before_turn_id: beforeTurnId,
+      });
       return result.chat.id;
     },
-    [conversationId, conversationTarget],
+    [conversationId],
   );
 
   const loading =

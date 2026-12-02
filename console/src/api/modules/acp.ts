@@ -129,21 +129,13 @@ export const acpApi = {
     );
   },
 
-  enterChat: (
-    _agentId: string | undefined,
-    chatId: string,
-    body: ACPChatEnterRequest,
-  ) =>
+  enterChat: (chatId: string, body: ACPChatEnterRequest) =>
     request<ACPChatEnterResponse>(
       `/chats/${encodeURIComponent(chatId)}/acp/enter`,
       { method: "POST", body: JSON.stringify(body) },
     ),
 
-  exitChat: (
-    _agentId: string | undefined,
-    chatId: string,
-    targetDeviceId?: string | null,
-  ) => {
+  exitChat: (chatId: string, targetDeviceId?: string | null) => {
     const params = new URLSearchParams();
     if (targetDeviceId) params.set("target_device_id", targetDeviceId);
     const query = params.toString();
@@ -155,11 +147,7 @@ export const acpApi = {
     );
   },
 
-  chatStatus: (
-    _agentId: string | undefined,
-    chatId: string,
-    targetDeviceId?: string | null,
-  ) => {
+  chatStatus: (chatId: string, targetDeviceId?: string | null) => {
     const params = new URLSearchParams();
     if (targetDeviceId) params.set("target_device_id", targetDeviceId);
     const query = params.toString();

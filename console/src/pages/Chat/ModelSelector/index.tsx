@@ -3,11 +3,7 @@ import { rememberConversationModel } from "../conversationLifecycle";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import {
-  agentConversationTarget,
-  conversationApi,
-  type ConversationApiTarget,
-} from "../../../api/modules/conversation";
+import { conversationApi } from "../../../api/modules/conversation";
 import { providerApi } from "../../../api/modules/provider";
 import type { ModelInfo, ModelSlot, ProviderInfo } from "../../../api/types";
 import { useAgentStore } from "../../../stores/agentStore";
@@ -54,7 +50,6 @@ interface ModelSelectorProps {
   chatId?: string;
   chatModel?: ModelSlot | null;
   onChatModelChange?: (model: ModelSlot) => void;
-  target?: ConversationApiTarget;
   draftSelection?: boolean;
   disabled?: boolean;
 }
@@ -142,7 +137,6 @@ export default function ModelSelector({
   chatId,
   chatModel,
   onChatModelChange,
-  target,
   draftSelection = false,
   disabled = false,
 }: ModelSelectorProps) {
@@ -164,7 +158,6 @@ export default function ModelSelector({
   const tabManuallySelectedRef = useRef(false);
   const location = useLocation();
   const { selectedAgent } = useAgentStore();
-  const conversationTarget = target ?? agentConversationTarget(selectedAgent);
 
   const fetchData = useCallback(async () => {
     const fetchSeq = ++fetchSeqRef.current;
@@ -391,11 +384,10 @@ export default function ModelSelector({
         setDefaultModel(nextModel);
         onChatModelChange?.(nextModel);
       } else if (chatId) {
-        const updated = await conversationApi.updateModel(
-          conversationTarget,
-          chatId,
-          { provider_id: provider.id, model: model.id },
-        );
+        const updated = await conversationApi.updateModel(chatId, {
+          provider_id: provider.id,
+          model: model.id,
+        });
         onChatModelChange?.(
           updated.model ?? {
             provider_id: provider.id,
@@ -444,11 +436,7 @@ export default function ModelSelector({
         setDefaultModel(nextModel);
         onChatModelChange?.(nextModel);
       } else if (chatId) {
-        const updated = await conversationApi.updateModel(
-          conversationTarget,
-          chatId,
-          nextModel,
-        );
+        const updated = await conversationApi.updateModel(chatId, nextModel);
         onChatModelChange?.(updated.model ?? nextModel);
       }
     } catch (error) {

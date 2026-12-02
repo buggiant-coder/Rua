@@ -7,9 +7,6 @@ const getCapture = vi.fn();
 const startCapture = vi.fn();
 const stopCapture = vi.fn();
 const openDirectory = vi.fn();
-const getProjectCapture = vi.fn();
-const startProjectCapture = vi.fn();
-const stopProjectCapture = vi.fn();
 const getAgentRunningConfig = vi.fn();
 
 vi.mock("react-i18next", () => ({
@@ -46,14 +43,6 @@ vi.mock("../../desktop/runtime", () => ({
   openLlmDebugCaptureDirectory: (...args: unknown[]) => openDirectory(...args),
 }));
 
-vi.mock("../../api/modules/projectChats", () => ({
-  projectChatsApi: {
-    getLlmDebugCapture: (...args: unknown[]) => getProjectCapture(...args),
-    startLlmDebugCapture: (...args: unknown[]) => startProjectCapture(...args),
-    stopLlmDebugCapture: (...args: unknown[]) => stopProjectCapture(...args),
-  },
-}));
-
 describe("LlmDebugCaptureControl", () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -66,13 +55,6 @@ describe("LlmDebugCaptureControl", () => {
     });
     stopCapture.mockResolvedValue({ active: false });
     openDirectory.mockResolvedValue(true);
-    getProjectCapture.mockResolvedValue({ active: false });
-    startProjectCapture.mockResolvedValue({
-      active: true,
-      capture_id: "8044d13d-c997-4bf6-a8cb-6bde4b238f71",
-      path: "/tmp/debug/llm-captures/8044d13d-c997-4bf6-a8cb-6bde4b238f71",
-    });
-    stopProjectCapture.mockResolvedValue({ active: false });
   });
 
   it("stays hidden and skips capture status requests when the global menu option is disabled", async () => {
@@ -89,7 +71,6 @@ describe("LlmDebugCaptureControl", () => {
       }),
     ).not.toBeInTheDocument();
     expect(getCapture).not.toHaveBeenCalled();
-    expect(getProjectCapture).not.toHaveBeenCalled();
   });
 
   it("loads and toggles capture for the complete Agent Chat address", async () => {
@@ -98,18 +79,14 @@ describe("LlmDebugCaptureControl", () => {
     await waitFor(() =>
       expect(getAgentRunningConfig).toHaveBeenCalledWith("agent/one"),
     );
-    await waitFor(() =>
-      expect(getCapture).toHaveBeenCalledWith("chat/two", "agent/one"),
-    );
+    await waitFor(() => expect(getCapture).toHaveBeenCalledWith("chat/two"));
     const toggle = screen.getByRole("checkbox", {
       name: "Toggle local LLM Debug Capture",
     });
     expect(toggle).not.toBeChecked();
 
     fireEvent.click(toggle);
-    await waitFor(() =>
-      expect(startCapture).toHaveBeenCalledWith("chat/two", "agent/one"),
-    );
+    await waitFor(() => expect(startCapture).toHaveBeenCalledWith("chat/two"));
     expect(toggle).toBeChecked();
 
     fireEvent.click(
@@ -124,9 +101,7 @@ describe("LlmDebugCaptureControl", () => {
     );
 
     fireEvent.click(toggle);
-    await waitFor(() =>
-      expect(stopCapture).toHaveBeenCalledWith("chat/two", "agent/one"),
-    );
+    await waitFor(() => expect(stopCapture).toHaveBeenCalledWith("chat/two"));
     expect(toggle).not.toBeChecked();
   });
 
@@ -153,39 +128,5 @@ describe("LlmDebugCaptureControl", () => {
       "Failed to open LLM Debug Capture directory:",
       expect.any(Error),
     );
-  });
-
-  it("uses the Project Chat address when projectId is present", async () => {
-    render(
-      <LlmDebugCaptureControl
-        agentId="execution-agent"
-        chatId="shared-chat"
-        projectId="project-one"
-      />,
-    );
-
-    await waitFor(() =>
-      expect(getAgentRunningConfig).toHaveBeenCalledWith("execution-agent"),
-    );
-    await waitFor(() =>
-      expect(getProjectCapture).toHaveBeenCalledWith(
-        "project-one",
-        "shared-chat",
-      ),
-    );
-    expect(getCapture).not.toHaveBeenCalled();
-
-    fireEvent.click(
-      screen.getByRole("checkbox", {
-        name: "Toggle local LLM Debug Capture",
-      }),
-    );
-    await waitFor(() =>
-      expect(startProjectCapture).toHaveBeenCalledWith(
-        "project-one",
-        "shared-chat",
-      ),
-    );
-    expect(startCapture).not.toHaveBeenCalled();
   });
 });

@@ -8,8 +8,9 @@ import {
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { chatApi } from "@/api/modules/chat";
 import { projectChatsApi } from "@/api/modules/projectChats";
-import { Modal } from "@/ui";
+import { Modal, toast } from "@/ui";
 
 import ProjectChatsDrawer from "./ProjectChatsDrawer";
 
@@ -19,11 +20,17 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: translate }),
 }));
 
+vi.mock("@/api/modules/chat", () => ({
+  chatApi: {
+    updateChat: vi.fn(),
+    deleteChat: vi.fn(),
+  },
+}));
+
 vi.mock("@/api/modules/projectChats", () => ({
   projectChatsApi: {
     listChats: vi.fn(),
     searchChats: vi.fn(),
-    updateChat: vi.fn(),
     clearArchive: vi.fn(),
   },
 }));
@@ -41,6 +48,8 @@ vi.mock("@/pages/Chat/ChatHistoryDrawer", () => ({
     onRename,
     onTogglePin,
     onCycleTag,
+    onDelete,
+    isActionDisabled,
     conversationView,
     onConversationViewChange,
     onCollaborationFiltersChange,
@@ -74,6 +83,8 @@ vi.mock("@/pages/Chat/ChatHistoryDrawer", () => ({
       name: string;
       tag?: "none" | "red" | "yellow" | "green";
     }) => void;
+    onDelete: (chat: { id: string; name: string }) => void | Promise<void>;
+    isActionDisabled?: (chat: { id: string; name: string }) => boolean;
     conversationView: "user" | "collaboration";
     onConversationViewChange: (view: "user" | "collaboration") => void;
     onCollaborationFiltersChange: (filters: {
@@ -126,6 +137,12 @@ vi.mock("@/pages/Chat/ChatHistoryDrawer", () => ({
           <button onClick={() => onTogglePin(chat)}>toggle-{chat.id}</button>
           <button onClick={() => onCycleTag(chat)}>tag-{chat.id}</button>
           <button onClick={() => onRename(chat)}>rename-{chat.id}</button>
+          <button
+            disabled={isActionDisabled?.(chat) ?? false}
+            onClick={() => void onDelete(chat)}
+          >
+            delete-{chat.id}
+          </button>
         </div>
       ))}
     </div>
@@ -152,7 +169,7 @@ describe("ProjectChatsDrawer", () => {
 
   it("archives without navigating away and restores from the archive", async () => {
     const removed = vi.fn();
-    vi.mocked(projectChatsApi.updateChat).mockResolvedValue({
+    vi.mocked(chatApi.updateChat).mockResolvedValue({
       id: "chat-a",
       archived: true,
     } as never);
@@ -171,11 +188,9 @@ describe("ProjectChatsDrawer", () => {
       await screen.findByRole("button", { name: "archive-chat-a" }),
     );
     await waitFor(() =>
-      expect(projectChatsApi.updateChat).toHaveBeenCalledWith(
-        "project-a",
-        "chat-a",
-        { archived: true },
-      ),
+      expect(chatApi.updateChat).toHaveBeenCalledWith("chat-a", {
+        archived: true,
+      }),
     );
     await waitFor(() =>
       expect(projectChatsApi.listChats).toHaveBeenCalledTimes(2),
@@ -189,11 +204,9 @@ describe("ProjectChatsDrawer", () => {
     await screen.findByText("Archived");
     fireEvent.click(screen.getByRole("button", { name: "archive-chat-a" }));
     await waitFor(() =>
-      expect(projectChatsApi.updateChat).toHaveBeenLastCalledWith(
-        "project-a",
-        "chat-a",
-        { archived: false },
-      ),
+      expect(chatApi.updateChat).toHaveBeenLastCalledWith("chat-a", {
+        archived: false,
+      }),
     );
   });
 
@@ -371,15 +384,14 @@ describe("ProjectChatsDrawer", () => {
       pinned: boolean;
       pin_order: number;
     }>();
-    vi.mocked(projectChatsApi.updateChat).mockReturnValue(update.promise);
+    vi.mocked(chatApi.updateChat).mockReturnValue(update.promise);
 
     renderDrawer();
     await screen.findByRole("button", { name: "Conversation A" });
     fireEvent.click(screen.getByRole("button", { name: "toggle-chat-a" }));
 
     expect(screen.getByText("pinned")).toBeInTheDocument();
-    expect(projectChatsApi.updateChat).toHaveBeenCalledWith(
-      "project-a",
+    expect(chatApi.updateChat).toHaveBeenCalledWith(
       "chat-a",
       expect.objectContaining({ pinned: true }),
     );
@@ -391,13 +403,13 @@ describe("ProjectChatsDrawer", () => {
       pinned: true,
       pin_order: 42,
     });
-    await waitFor(() => expect(projectChatsApi.updateChat).toHaveResolved());
+    await waitFor(() => expect(chatApi.updateChat).toHaveResolved());
     expect(projectChatsApi.listChats).toHaveBeenCalledTimes(1);
   });
 
   it("rolls pin state back when the remote update fails", async () => {
     const update = deferred<never>();
-    vi.mocked(projectChatsApi.updateChat).mockReturnValue(update.promise);
+    vi.mocked(chatApi.updateChat).mockReturnValue(update.promise);
 
     renderDrawer();
     await screen.findByRole("button", { name: "Conversation A" });
@@ -409,7 +421,7 @@ describe("ProjectChatsDrawer", () => {
   });
 
   it("cycles the tag to red without reloading the list", async () => {
-    vi.mocked(projectChatsApi.updateChat).mockResolvedValue({
+    vi.mocked(chatApi.updateChat).mockResolvedValue({
       id: "chat-a",
       name: "Conversation A",
       tag: "red",
@@ -420,20 +432,16 @@ describe("ProjectChatsDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: "tag-chat-a" }));
 
     expect(screen.getByText("red")).toBeInTheDocument();
-    expect(projectChatsApi.updateChat).toHaveBeenCalledWith(
-      "project-a",
-      "chat-a",
-      {
-        tag: "red",
-      },
-    );
-    await waitFor(() => expect(projectChatsApi.updateChat).toHaveResolved());
+    expect(chatApi.updateChat).toHaveBeenCalledWith("chat-a", {
+      tag: "red",
+    });
+    await waitFor(() => expect(chatApi.updateChat).toHaveResolved());
     expect(projectChatsApi.listChats).toHaveBeenCalledTimes(1);
   });
 
   it("updates a title immediately and rolls it back when saving fails", async () => {
     const update = deferred<never>();
-    vi.mocked(projectChatsApi.updateChat).mockReturnValue(update.promise);
+    vi.mocked(chatApi.updateChat).mockReturnValue(update.promise);
     vi.mocked(Modal.confirm).mockImplementation(async (config) => {
       const content = config.content as {
         props: { onChange: (event: { target: { value: string } }) => void };
@@ -501,6 +509,31 @@ describe("ProjectChatsDrawer", () => {
         view: "all",
       }),
     );
+  });
+
+  it("reports deletion failures and keeps the row pending until the request settles", async () => {
+    const deletion = deferred<void>();
+    vi.mocked(Modal.confirm).mockResolvedValue(true);
+    vi.mocked(chatApi.deleteChat).mockReturnValue(deletion.promise);
+
+    renderDrawer();
+    const deleteButton = await screen.findByRole("button", {
+      name: "delete-chat-a",
+    });
+    fireEvent.click(deleteButton);
+
+    await waitFor(() =>
+      expect(chatApi.deleteChat).toHaveBeenCalledWith("chat-a", {
+        force: false,
+      }),
+    );
+    expect(deleteButton).toBeDisabled();
+
+    deletion.reject(new Error("offline"));
+    await waitFor(() =>
+      expect(vi.mocked(toast.error)).toHaveBeenCalledWith("offline"),
+    );
+    expect(deleteButton).not.toBeDisabled();
   });
 });
 

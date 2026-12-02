@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 
+import { chatActions } from "@/api/modules/chatActions";
 import { projectChatsApi } from "@/api/modules/projectChats";
 import type { ChatSpec, ChatTag, ConversationListView } from "@/api/types";
 import {
@@ -11,6 +12,7 @@ import ChatHistoryDrawer from "@/pages/Chat/ChatHistoryDrawer";
 import { nextChatTag } from "@/pages/Chat/chatTag";
 import ChatSearchResults from "@/pages/Chat/ChatSearchResults";
 import { Modal, TextInput, toast } from "@/ui";
+import { confirmAndDeleteChat } from "@/layouts/ConversationNavigation/chatDeletion";
 
 const PAGE_SIZE = 20;
 
@@ -213,7 +215,7 @@ export default function ProjectChatsDrawer({
       );
       setChatPending(chat.id, true);
       try {
-        const updated = await projectChatsApi.updateChat(projectId, chat.id, {
+        const updated = await chatActions.updateMetadata(chat.id, {
           name: trimmed,
         });
         knownChatsRef.current.set(updated.id, updated);
@@ -259,7 +261,7 @@ export default function ProjectChatsDrawer({
       );
       setChatPending(chat.id, true);
       try {
-        const updated = await projectChatsApi.updateChat(projectId, chat.id, {
+        const updated = await chatActions.updateMetadata(chat.id, {
           pinned: optimistic.pinned,
           pin_order: optimistic.pin_order,
         });
@@ -300,7 +302,7 @@ export default function ProjectChatsDrawer({
       );
       setChatPending(chat.id, true);
       try {
-        const updated = await projectChatsApi.updateChat(projectId, chat.id, {
+        const updated = await chatActions.updateMetadata(chat.id, {
           tag: optimistic.tag,
         });
         knownChatsRef.current.set(updated.id, updated);
@@ -329,38 +331,27 @@ export default function ProjectChatsDrawer({
       const busy =
         chat.status === "running" ||
         (chat.id === currentChatId && currentChatRunning);
-      const confirmed = await Modal.confirm({
-        title: busy
-          ? t("projects.chat.deleteRunningTitle")
-          : t("projects.chat.deleteTitle"),
-        content: busy
-          ? t("projects.chat.busyDeleteConfirm", { title })
-          : t("projects.chat.deleteConfirm", { title }),
-        okText: busy ? t("projects.chat.stopAndDelete") : t("common.delete"),
-        cancelText: t("common.cancel"),
-        danger: true,
-      });
-      if (!confirmed) return;
-
       setChatPending(chat.id, true);
       try {
-        try {
-          await projectChatsApi.deleteChat(projectId, chat.id, busy);
-        } catch (deleteError) {
-          if (busy || !isBusyDeleteConflict(deleteError)) throw deleteError;
-          const forceConfirmed = await Modal.confirm({
-            title: t("projects.chat.becameBusy"),
-            content: t("projects.chat.busyDeleteConfirm", { title }),
-            okText: t("projects.chat.stopAndDelete"),
+        const deleted = await confirmAndDeleteChat({
+          chatId: chat.id,
+          busy,
+          labels: {
+            deleteTitle: t("projects.chat.deleteTitle"),
+            deleteConfirm: t("projects.chat.deleteConfirm", { title }),
+            deleteText: t("common.delete"),
+            busyTitle: t("projects.chat.deleteRunningTitle"),
+            busyConfirm: t("projects.chat.busyDeleteConfirm", { title }),
+            stopAndDeleteText: t("projects.chat.stopAndDelete"),
+            becameBusyTitle: t("projects.chat.becameBusy"),
+            becameBusyConfirm: t("projects.chat.busyDeleteConfirm", { title }),
             cancelText: t("common.cancel"),
-            danger: true,
-          });
-          if (!forceConfirmed) return;
-          await projectChatsApi.deleteChat(projectId, chat.id, true);
-        }
+          },
+        });
+        if (!deleted) return;
         knownChatsRef.current.delete(chat.id);
         let remainingKnownChats = [...knownChatsRef.current.values()].filter(
-          (chat) => !chat.archived,
+          (candidate) => !candidate.archived,
         );
         if (chat.id === currentChatId && remainingKnownChats.length === 0) {
           try {
@@ -403,7 +394,7 @@ export default function ProjectChatsDrawer({
     if (readOnly || clearingRef.current || pendingChatIds.has(chat.id)) return;
     setChatPending(chat.id, true);
     try {
-      const updated = await projectChatsApi.updateChat(projectId, chat.id, {
+      const updated = await chatActions.updateMetadata(chat.id, {
         archived: !archived,
       });
       knownChatsRef.current.set(chat.id, updated);
@@ -580,10 +571,4 @@ function formatChatActivity(
 
 function errorMessage(error: unknown, fallback: string): string {
   return error instanceof Error && error.message ? error.message : fallback;
-}
-
-function isBusyDeleteConflict(error: unknown): boolean {
-  if (!(error instanceof Error)) return false;
-  const message = error.message.toLocaleLowerCase();
-  return message.includes("busy") || message.includes("running");
 }

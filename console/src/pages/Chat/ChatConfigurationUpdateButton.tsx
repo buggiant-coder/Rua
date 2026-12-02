@@ -38,7 +38,7 @@ export function ChatConfigurationUpdateButton({
     setLoading(true);
     setError(null);
     try {
-      const result = await conversationApi.previewConfiguration(target, chatId);
+      const result = await conversationApi.previewConfiguration(chatId);
       if (addressRef.current === requestedAddress) setPreview(result);
     } catch (reason) {
       if (addressRef.current === requestedAddress)
@@ -54,7 +54,7 @@ export function ChatConfigurationUpdateButton({
     setLoading(true);
     setError(null);
     try {
-      await conversationApi.applyConfiguration(target, chatId, preview);
+      await conversationApi.applyConfiguration(chatId, preview);
       if (addressRef.current !== requestedAddress) return;
       setPreview(null);
       onApplied?.();

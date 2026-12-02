@@ -1,7 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { chatApi } from "@/api/modules/chat";
-import { projectChatsApi } from "@/api/modules/projectChats";
 import type { ChatSpec } from "@/api/types";
 import {
   conversationPath,
@@ -33,7 +32,6 @@ export default function CurrentArchivedConversation({
 }: Props) {
   const { t } = useTranslation();
   const [chat, setChat] = useState<ChatSpec | null>(null);
-  const { kind, id } = scope;
   const { chatId } = current;
   const path = conversationPath(current);
   useEffect(() => {
@@ -47,13 +45,8 @@ export default function CurrentArchivedConversation({
       controller?.abort();
       controller = new AbortController();
       const revision = ++request;
-      const result =
-        kind === "project"
-          ? projectChatsApi.getMetadata(id, chatId, {
-              signal: controller.signal,
-            })
-          : chatApi.getMetadata(chatId, id, { signal: controller.signal });
-      void result
+      void chatApi
+        .getMetadata(chatId, { signal: controller.signal })
         .then((value) => {
           if (!cancelled && revision === request) accept(value);
         })
@@ -79,7 +72,7 @@ export default function CurrentArchivedConversation({
       unsubscribeMetadata();
       unsubscribeNavigation();
     };
-  }, [chatId, id, kind, path]);
+  }, [chatId, path]);
   return chat ? (
     <ConversationRow
       scope={scope}
