@@ -917,14 +917,6 @@ pub fn dingtalk_webhook_router() -> Router<AppState> {
     Router::new().route("/channel/dingtalk/webhook", post(dingtalk_webhook))
 }
 
-pub fn dingtalk_webhook_compat_router() -> Router<AppState> {
-    Router::new().route("/dingtalk/webhook", post(dingtalk_webhook))
-}
-
-pub fn dingtalk_webhook_channels_router() -> Router<AppState> {
-    Router::new().route("/channels/dingtalk/webhook", post(dingtalk_webhook))
-}
-
 async fn dingtalk_webhook(
     State(state): State<AppState>,
     headers: HeaderMap,
