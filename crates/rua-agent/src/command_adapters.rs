@@ -1,16 +1,15 @@
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use async_trait::async_trait;
 
 use agent_types::{ModelDialogueItem, Role};
 use rua_command::conversation::{
-    ContextCompactorSeam, ConversationContext, ConversationSessionSeam, PendingActionInfo,
-    PendingActionSeam, PromptFileSeam, SeamResult,
+    ContextCompactorSeam, ConversationContext, ConversationSessionSeam, SeamResult,
 };
 use rua_command::{ConversationCommand, ConversationCommandRegistry};
 
-use crate::command::{ClearCommand, CompactCommand, NewCommand, PendingAction};
+use crate::command::{ClearCommand, CompactCommand, NewCommand};
 use crate::context_manager::{ContextManager, ContextSummaryRequest};
 use crate::projection_tool_results::project_message_log_entries;
 
@@ -261,78 +260,6 @@ impl ContextCompactorSeam for ContextCompactorAdapter {
     }
 }
 
-pub struct InMemoryPromptFileAdapter {
-    files: Mutex<Vec<String>>,
-}
-
-impl Default for InMemoryPromptFileAdapter {
-    fn default() -> Self {
-        Self {
-            files: Mutex::new(Vec::new()),
-        }
-    }
-}
-
-impl InMemoryPromptFileAdapter {
-    pub fn new() -> Self {
-        Self::default()
-    }
-}
-
-impl PromptFileSeam for InMemoryPromptFileAdapter {
-    fn get_active_prompt_files(&self) -> Vec<String> {
-        self.files.lock().unwrap().clone()
-    }
-
-    fn add_prompt_file(&self, file: &str) -> bool {
-        let mut files = self.files.lock().unwrap();
-        if files.iter().any(|f| f == file) {
-            return false;
-        }
-        files.push(file.to_string());
-        true
-    }
-
-    fn remove_prompt_file(&self, file: &str) -> bool {
-        let mut files = self.files.lock().unwrap();
-        let len_before = files.len();
-        files.retain(|f| f != file);
-        files.len() < len_before
-    }
-
-    fn reset_prompt_files(&self) {
-        self.files.lock().unwrap().clear();
-    }
-}
-
-pub struct PendingActionAdapter {
-    pending: Arc<Mutex<Option<PendingAction>>>,
-}
-
-impl PendingActionAdapter {
-    pub fn new(pending: Arc<Mutex<Option<PendingAction>>>) -> Self {
-        Self { pending }
-    }
-
-    pub fn empty() -> Self {
-        Self {
-            pending: Arc::new(Mutex::new(None)),
-        }
-    }
-}
-
-impl PendingActionSeam for PendingActionAdapter {
-    fn resolve_pending_action(&self, _approved: bool) -> Option<PendingActionInfo> {
-        let mut guard = self.pending.lock().unwrap();
-        let pending = guard.take()?;
-        Some(PendingActionInfo {
-            action_type: pending.action_type,
-            payload: pending.payload,
-            prompt: pending.prompt,
-        })
-    }
-}
-
 pub struct ConversationContextParams {
     pub media_loader: Option<Arc<dyn rua_core::ChatMediaLoader>>,
     pub agent_id: String,
@@ -380,10 +307,6 @@ pub fn build_conversation_context(params: ConversationContextParams) -> Conversa
             )) as Arc<dyn ContextCompactorSeam>)
         });
 
-    let prompt_seam: Arc<dyn PromptFileSeam> = Arc::new(InMemoryPromptFileAdapter::new());
-
-    let pending_seam: Arc<dyn PendingActionSeam> = Arc::new(PendingActionAdapter::empty());
-
     ConversationContext {
         agent_id: params.agent_id,
         session_id: params.session_id,
@@ -392,8 +315,6 @@ pub fn build_conversation_context(params: ConversationContextParams) -> Conversa
         workspace_dir: params.workspace_dir.to_string_lossy().into_owned(),
         session: Some(conversation_session),
         context_compactor: compactor_seam,
-        prompt_files: Some(prompt_seam),
-        pending_action: Some(pending_seam),
         locale: params.locale,
     }
 }
