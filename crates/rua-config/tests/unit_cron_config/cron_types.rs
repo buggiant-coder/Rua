@@ -55,10 +55,6 @@ fn jobs_file_map_form_round_trips_intact() {
         "extension": {"retained":true},
     });
 
-    assert_eq!(
-        rua_config::migration::detect_schema(&json),
-        rua_config::migration::DetectedSchema::JobsFile
-    );
     let file: JobsFile = serde_json::from_value(json).unwrap();
 
     assert_eq!(file.jobs.len(), 1);

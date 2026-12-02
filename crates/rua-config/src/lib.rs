@@ -1,5 +1,6 @@
 pub mod agent_id;
 pub mod agent_template;
+pub mod atomic_write;
 pub mod channel_catalog;
 pub mod channel_config;
 pub mod desktop_automation;
@@ -8,7 +9,6 @@ pub mod encrypted_io;
 pub mod env_store;
 pub mod envs_sync;
 pub mod loader;
-pub mod migration;
 pub mod secret_projection;
 pub mod secrets;
 pub mod serde_helpers;
@@ -16,11 +16,6 @@ pub mod settings_store;
 pub mod subagent_template;
 pub mod types;
 pub mod utils;
-pub use migration::engine::execute_migration;
-pub use migration::{
-    detect_schema, dry_run, plan_migration, DetectedSchema, DocumentMeta, MigrationOperation,
-    MigrationPlan, MigrationReport,
-};
 pub use secrets::{
     is_masked_value, is_redacted, is_secret_field, mask_env_value, merge_with_redaction_safety,
     redact_api_key, redact_secrets,
@@ -40,11 +35,18 @@ pub use types::{
     YuanbaoConfig,
 };
 
-pub use migration::atomic::{
+pub use atomic_write::{
     atomic_write, atomic_write_if_absent, atomic_write_json, remove_file_committed,
     with_commit_barrier,
 };
-pub use migration::backup::{create_backup, list_backups, rollback};
+
+/// Compatibility path for existing `migration::atomic` callers. The migration
+/// framework is gone; only the atomic write primitives remain and live in
+/// [`atomic_write`].
+#[doc(hidden)]
+pub mod migration {
+    pub use crate::atomic_write as atomic;
+}
 
 pub use agent_id::{generate_short_agent_id, sanitize_agent_id, validate_agent_id};
 
