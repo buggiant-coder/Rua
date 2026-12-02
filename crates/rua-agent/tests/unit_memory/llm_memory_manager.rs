@@ -2,8 +2,8 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use rua_agent::context_manager::{
-    CompactContextRequest, ContextManager, ContextSummaryRequest,
-    HistoryReplacementGenerationRequest, HistoryReplacementGenerationResult,
+    ContextManager, ContextSummaryRequest, HistoryReplacementGenerationRequest,
+    HistoryReplacementGenerationResult,
 };
 use rua_agent::error::AgentError;
 use rua_agent::memory_manager::{
@@ -213,43 +213,8 @@ async fn summarize_context_does_not_derive_an_output_budget_from_context_setting
 }
 
 #[tokio::test]
-async fn context_compaction_disabled_in_running_config_returns_noop() {
-    let mut running = rua_config::AgentsRunningConfig::default();
-    running.context_compact.context_compact_enabled = false;
+async fn summary_generation_ignores_disabled_context_compaction_switch() {
     let manager = LlmMemoryManager::new(summary_gen());
-
-    let messages = vec![
-        serde_json::to_value(agent_types::ModelDialogueItem::text(
-            agent_types::Role::User,
-            "one",
-        ))
-        .unwrap(),
-        serde_json::to_value(agent_types::ModelDialogueItem::text(
-            agent_types::Role::Assistant,
-            "two",
-        ))
-        .unwrap(),
-        serde_json::to_value(agent_types::ModelDialogueItem::text(
-            agent_types::Role::User,
-            "three",
-        ))
-        .unwrap(),
-    ];
-
-    let compacted = manager
-        .compact_context(CompactContextRequest {
-            running_config: running,
-            session_id: "s1".into(),
-            agent_id: "a1".into(),
-            messages: messages.clone(),
-            token_budget: 100,
-            existing_summary: None,
-            model_call_context: None,
-        })
-        .await
-        .expect("compact");
-    assert_eq!(compacted.compacted_messages, messages);
-    assert_eq!(compacted.tokens_saved, 0);
 
     let summarized = manager
         .summarize_context(ContextSummaryRequest {

@@ -4,10 +4,7 @@ use std::sync::{Arc, Mutex};
 use agent_types::{ContentPart, ModelDialogueItem, Role, ToolCall, ToolResult};
 use async_trait::async_trait;
 use react_agent::ModelCallProjector;
-use rua_agent::context_manager::{
-    CompactContextRequest, CompactContextResult, ContextManager, ContextSummaryRequest,
-    ContextSummaryResult,
-};
+use rua_agent::context_manager::{ContextManager, ContextSummaryRequest, ContextSummaryResult};
 use rua_agent::error::AgentError;
 use rua_agent::summary_checkpoint::{
     fit_summary_projection_slice_to_budget, prepare_summary_projection_for_budget,
@@ -33,18 +30,6 @@ struct OverflowOnceContextManager {
 
 #[async_trait]
 impl ContextManager for CapturingContextManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         req: ContextSummaryRequest,
@@ -63,18 +48,6 @@ impl ContextManager for CapturingContextManager {
 
 #[async_trait]
 impl ContextManager for OverflowOnceContextManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         req: ContextSummaryRequest,

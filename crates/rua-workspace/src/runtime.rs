@@ -5,7 +5,6 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::RwLock;
 
 use mcp_manager::manager::McpManager;
-use rua_agent::compaction::ConversationCompactor;
 use rua_agent::context_manager::ContextManager;
 use rua_agent::memory_manager::MemoryManager;
 use rua_agent::runtime::{build_default_toolkit, ReactAgentRuntime};
@@ -101,8 +100,6 @@ pub struct WorkspaceRuntime {
     capability_resolver: RwLock<Option<rua_agent::runtime::EffectiveCapabilityResolver>>,
 
     task_toolkit: RwLock<Option<Arc<react_agent::AgentToolkit>>>,
-
-    compactor: RwLock<Option<Arc<ConversationCompactor>>>,
 }
 
 impl WorkspaceRuntime {
@@ -161,7 +158,6 @@ impl WorkspaceRuntime {
             react_runtime: RwLock::new(None),
             capability_resolver: RwLock::new(None),
             task_toolkit: RwLock::new(None),
-            compactor: RwLock::new(None),
         }
     }
 
@@ -271,8 +267,6 @@ impl WorkspaceRuntime {
         }
 
         self.lazy_init_react_runtime().await;
-
-        self.set_compactor(Arc::clone(&self.ctx.compactor)).await;
 
         self.ensure_agent_service().await;
 
@@ -1161,10 +1155,6 @@ impl WorkspaceRuntime {
             .await
     }
 
-    pub async fn compactor(&self) -> Option<Arc<ConversationCompactor>> {
-        self.compactor.read().await.clone()
-    }
-
     async fn lazy_init_mcp(&self) {
         // One manager, including concurrent first use; never replace an existing owner.
         if self.mcp_manager().await.is_some() {
@@ -1470,10 +1460,6 @@ impl WorkspaceRuntime {
             .await;
     }
 
-    pub async fn set_compactor(&self, c: Arc<ConversationCompactor>) {
-        *self.compactor.write().await = Some(c);
-    }
-
     pub async fn summary(&self, is_active: bool) -> WorkspaceSummary {
         WorkspaceSummary {
             agent_id: self.agent_id.clone(),
@@ -1485,7 +1471,7 @@ impl WorkspaceRuntime {
     }
 
     async fn init_memory_manager(&self) {
-        let summary_gen: Arc<dyn rua_agent::compaction::SummaryGenerator> =
+        let summary_gen: Arc<dyn rua_agent::context_manager::SummaryGenerator> =
             Arc::new(ProviderSummaryGenerator {
                 provider_manager: Arc::clone(&self.ctx.provider_manager),
                 usage_recorder: self.ctx.usage_recorder.clone(),
@@ -1853,7 +1839,7 @@ impl ProviderSummaryGenerator {
 }
 
 #[async_trait::async_trait]
-impl rua_agent::compaction::SummaryGenerator for ProviderSummaryGenerator {
+impl rua_agent::context_manager::SummaryGenerator for ProviderSummaryGenerator {
     async fn summarize(
         &self,
         messages: &[agent_types::ModelDialogueItem],

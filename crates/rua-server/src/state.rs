@@ -696,9 +696,6 @@ impl AppState {
         let active_plugin_registry = Arc::new(rua_plugin_runtime::ActivePluginRegistry::new());
         let plugin_skill_registry = Arc::new(rua_plugin_runtime::PluginSkillRegistry::new());
 
-        let compactor = Arc::new(rua_agent::compaction::ConversationCompactor::new(
-            Default::default(),
-        ));
         let usage_recorder = Arc::new(UsageLedger::new(&data_dir));
         let usage_recorder_for_runtime: Arc<dyn rua_contract::UsageRecorder> =
             usage_recorder.clone();
@@ -895,7 +892,6 @@ impl AppState {
             rua_root: data_dir.clone(),
             secret_dir: secret_dir.clone(),
             cache_dir: cache_dir.clone(),
-            compactor: Arc::clone(&compactor),
             usage_recorder: Some(usage_recorder_for_runtime),
             push_store_dir: Some(data_dir.clone()),
             agent_resolver: Arc::new(AgentResolver::new(&active_agent_id)),
@@ -2022,14 +2018,6 @@ impl AppState {
     pub async fn channel_manager_for(&self, agent_id: &str) -> Option<Arc<ChannelManager>> {
         let rt = self.registry.get_or_create(agent_id).await.ok()?;
         rt.channel_manager().await
-    }
-
-    pub async fn compactor_for(
-        &self,
-        agent_id: &str,
-    ) -> Option<Arc<rua_agent::compaction::ConversationCompactor>> {
-        let rt = self.registry.get_or_create(agent_id).await.ok()?;
-        rt.compactor().await
     }
 
     pub fn resolve_active_agent_id(data_dir: &std::path::Path) -> String {

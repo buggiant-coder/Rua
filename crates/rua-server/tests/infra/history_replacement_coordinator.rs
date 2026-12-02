@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use rua_agent::context_manager::{
-    CompactContextRequest, CompactContextResult, ContextManager, ContextSummaryRequest,
-    ContextSummaryResult, HistoryReplacementGenerationRequest, HistoryReplacementGenerationResult,
+    ContextManager, ContextSummaryRequest, ContextSummaryResult,
+    HistoryReplacementGenerationRequest, HistoryReplacementGenerationResult,
 };
 use rua_agent::error::AgentError;
 use rua_channel::core::console::SessionPersistence;
@@ -155,18 +155,6 @@ struct OrderedManager {
 
 #[async_trait]
 impl ContextManager for OrderedManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: ContextSummaryRequest,
@@ -207,18 +195,6 @@ struct PreemptibleManager {
 
 #[async_trait]
 impl ContextManager for PreemptibleManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: ContextSummaryRequest,
