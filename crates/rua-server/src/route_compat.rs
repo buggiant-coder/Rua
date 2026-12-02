@@ -17,17 +17,6 @@ pub struct CompatRouteEntry {
 
 pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
     CompatRouteEntry {
-        surface: "dingtalk_webhook",
-        status: CompatRouteStatus::Active,
-        compat_routes: &["/api/dingtalk/webhook/**"],
-        canonical_routes: &[
-            "/api/channel/dingtalk/webhook/**",
-            "/api/channels/dingtalk/webhook/**",
-        ],
-        retention_reason: "Existing DingTalk robot callback URLs are hard to rotate immediately and must continue to reach the channel webhook adapter.",
-        exit_condition: "Remove after deployment docs and all DingTalk robot callback URLs use the channel- or channels-prefixed webhook route.",
-    },
-    CompatRouteEntry {
         surface: "voice_asr",
         status: CompatRouteStatus::Active,
         compat_routes: &["/api/voice/asr"],

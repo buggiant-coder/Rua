@@ -585,9 +585,6 @@ pub fn is_public_api_path(path: &str) -> bool {
     if path.starts_with("/channel/") || path.starts_with("/channels/") {
         return true;
     }
-    if path == "/dingtalk/webhook" {
-        return true;
-    }
     false
 }
 

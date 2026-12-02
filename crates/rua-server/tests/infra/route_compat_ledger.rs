@@ -57,7 +57,7 @@ fn active_root_agent_mirrors_point_at_agent_scoped_canonical_routes() {
             .canonical_routes
             .iter()
             .any(|route| route.contains("/agents/{agentId}/"));
-        let has_non_agent_canonical = matches!(entry.surface, "dingtalk_webhook" | "voice_asr");
+        let has_non_agent_canonical = matches!(entry.surface, "voice_asr");
         assert!(
             has_agent_scoped_canonical || has_non_agent_canonical,
             "{} active compat entry must point at an agent-scoped canonical route or document a non-agent canonical route",
