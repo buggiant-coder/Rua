@@ -16,11 +16,13 @@ import {
   useParams,
   useNavigationType,
 } from "react-router-dom";
+import type { ComponentProps } from "react";
 import { ModalProvider, ToastProvider } from "@/ui";
 import i18n from "@/i18n";
 import { useAgentStore } from "@/stores/agentStore";
 import { __resetMobileDetectionForTests } from "@/utils/isMobile";
 import ChatPage from "../../index";
+import { loader } from "../../route";
 import { readDraftChatContext } from "../../chatContext";
 import { openChatDraft } from "../../chatNavigation";
 import { conversationApi } from "@/api/modules/conversation";
@@ -54,9 +56,28 @@ vi.mock("@/api/consoleTransport", () => ({
   consoleFetch: consoleFetchMock,
 }));
 
-const projectsApiMock = vi.hoisted(() => ({ list: vi.fn() }));
+const projectsApiMock = vi.hoisted(() => ({ list: vi.fn(), get: vi.fn() }));
 
 vi.mock("@/api/modules/projects", () => ({ projectsApi: projectsApiMock }));
+
+const projectChatsApiMock = vi.hoisted(() => ({
+  listChats: vi.fn(),
+  searchChats: vi.fn(),
+  getChat: vi.fn(),
+  updateChat: vi.fn(),
+  deleteChat: vi.fn(),
+  getResourcePolicy: vi.fn(),
+}));
+
+vi.mock("@/api/modules/projectChats", async (importOriginal) => {
+  const actual = await importOriginal<
+    typeof import("@/api/modules/projectChats")
+  >();
+  return {
+    ...actual,
+    projectChatsApi: { ...actual.projectChatsApi, ...projectChatsApiMock },
+  };
+});
 
 const devicesApiMock = vi.hoisted(() => ({
   listDevices: vi.fn(),
@@ -358,6 +379,54 @@ function renderChat(initialPath: string) {
   );
 }
 
+type ProjectRouteData = Pick<
+  ComponentProps<typeof ChatPage>,
+  "project" | "projects" | "initialHistory" | "unmaterialized"
+>;
+
+function TestProjectChatRoute({
+  project,
+  projects,
+  initialHistory,
+  unmaterialized,
+}: ProjectRouteData) {
+  const { chatId } = useParams();
+  if (!chatId) throw new Error("Expected a Chat ID");
+  return (
+    <>
+      <LocationProbe />
+      <ChatPage
+        key={chatId}
+        chatId={chatId}
+        agentId={initialHistory?.agent_id ?? "default"}
+        initialHistory={initialHistory ?? null}
+        unmaterialized={unmaterialized ?? !initialHistory}
+        project={project}
+        projects={projects}
+      />
+    </>
+  );
+}
+
+function renderProjectChat(initialPath: string, data: ProjectRouteData) {
+  return render(
+    <ToastProvider>
+      <ModalProvider>
+        <MemoryRouter initialEntries={[initialPath]}>
+          <NavigationProbe />
+          <Routes>
+            <Route
+              path="/chats/:chatId"
+              element={<TestProjectChatRoute {...data} />}
+            />
+            <Route path="/skills" element={<div>skills page</div>} />
+          </Routes>
+        </MemoryRouter>
+      </ModalProvider>
+    </ToastProvider>,
+  );
+}
+
 function controlledJsonLineResponse() {
   const encoder = new TextEncoder();
   let controller: ReadableStreamDefaultController<Uint8Array> | null = null;
@@ -642,6 +711,167 @@ describe("owned ChatPage route identity", () => {
       ),
     );
     expect(chatApiMock.updateChat).not.toHaveBeenCalled();
+  });
+
+  describe("Project membership through the unified Chat route", () => {
+    const projectFixture = {
+      project_id: "project-1",
+      display_name: "Project One",
+      resource_device_id: "device-current",
+      display_path: "/projects/one",
+      lifecycle: "active" as const,
+      created_at: "2026-10-01T00:00:00Z",
+      updated_at: "2026-10-01T00:00:00Z",
+    };
+
+    function projectHistory() {
+      return {
+        agent_id: "default",
+        project_id: "project-1",
+        status: "idle" as const,
+        messages: [],
+      };
+    }
+
+    beforeEach(() => {
+      projectChatsApiMock.listChats.mockResolvedValue({ data: [], total: 0 });
+      projectsApiMock.get.mockResolvedValue(projectFixture);
+      chatApiMock.getChat.mockResolvedValue({ status: "idle", messages: [] });
+    });
+
+    it("renders Project membership and shell through the unified Chat route", async () => {
+      renderProjectChat("/chats/project-chat", {
+        project: projectFixture,
+        projects: [projectFixture],
+        initialHistory: projectHistory(),
+        unmaterialized: false,
+      });
+
+      const selector = await screen.findByRole("button", {
+        name: label("projects.selectProject"),
+      });
+      expect(selector).toHaveTextContent("Project One");
+      expect(
+        screen.getByRole("button", { name: label("projects.chat.new") }),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: label("projects.moreActions") }),
+      ).toBeVisible();
+      expect(
+        screen.getByRole("button", { name: label("projects.workspace.title") }),
+      ).toBeVisible();
+      expect(screen.getByTestId("owned-surface")).toHaveAttribute(
+        "data-agent",
+        "default",
+      );
+    });
+
+    it("opens the Project Chats drawer scoped to the Project", async () => {
+      renderProjectChat("/chats/project-chat", {
+        project: projectFixture,
+        projects: [projectFixture],
+        initialHistory: projectHistory(),
+        unmaterialized: false,
+      });
+
+      fireEvent.click(
+        await screen.findByRole("button", {
+          name: label("navigation.manageConversations"),
+        }),
+      );
+      const drawer = await screen.findByRole("dialog");
+      expect(drawer).toHaveTextContent(label("projects.chat.title"));
+      await waitFor(() =>
+        expect(projectChatsApiMock.listChats).toHaveBeenCalledWith(
+          "project-1",
+          expect.objectContaining({ archived: false, offset: 0 }),
+        ),
+      );
+    });
+
+    it("keeps archived Project lifecycle actions out of the Chat shell", async () => {
+      renderProjectChat("/chats/project-chat", {
+        project: { ...projectFixture, lifecycle: "archived" },
+        projects: [projectFixture],
+        initialHistory: projectHistory(),
+        unmaterialized: false,
+      });
+
+      expect(
+        await screen.findByRole("button", { name: label("projects.chat.new") }),
+      ).toBeDisabled();
+      fireEvent.click(
+        screen.getByRole("button", { name: label("projects.moreActions") }),
+      );
+      expect(
+        screen.queryByRole("menuitem", { name: label("projects.reopen") }),
+      ).toBeNull();
+      expect(
+        screen.queryByRole("menuitem", {
+          name: label("projects.permanentlyDelete"),
+        }),
+      ).toBeNull();
+    });
+
+    it("resolves Project membership from a saved Chat header", async () => {
+      chatApiMock.getChat.mockResolvedValue({
+        agent_id: "designer",
+        project_id: "project-1",
+        messages: [{ role: "user", content: "saved" }],
+      });
+
+      const data = await loader({
+        params: { chatId: "chat-saved" },
+      } as never);
+
+      expect(chatApiMock.getChat).toHaveBeenCalledWith("chat-saved", {
+        turnLimit: 20,
+      });
+      expect(data.agentId).toBe("designer");
+      expect(data.project).toMatchObject({ project_id: "project-1" });
+      expect(data.unmaterialized).toBe(false);
+    });
+
+    it("keeps a local Project draft lazy without loading remote history", async () => {
+      vi.spyOn(crypto, "randomUUID").mockReturnValue("project-draft");
+      openChatDraft("project-1");
+
+      const data = await loader({
+        params: { chatId: "project-draft" },
+      } as never);
+
+      expect(data).toMatchObject({
+        chatId: "project-draft",
+        project: expect.objectContaining({ project_id: "project-1" }),
+        history: null,
+        unmaterialized: true,
+      });
+      expect(chatApiMock.getChat).not.toHaveBeenCalled();
+    });
+
+    it("resolves a saved independent Chat without looking up a Project", async () => {
+      chatApiMock.getChat.mockResolvedValue({
+        agent_id: "default",
+        project_id: null,
+        messages: [],
+      });
+
+      const data = await loader({
+        params: { chatId: "independent" },
+      } as never);
+
+      expect(data.project).toBeUndefined();
+      expect(data.unmaterialized).toBe(false);
+      expect(projectsApiMock.get).not.toHaveBeenCalled();
+    });
+
+    it("surfaces an unknown deep link without inventing a draft", async () => {
+      chatApiMock.getChat.mockRejectedValue(new Error("Chat not found"));
+
+      await expect(
+        loader({ params: { chatId: "missing" } } as never),
+      ).rejects.toThrow("Chat not found");
+    });
   });
 
   it("applies sidebar titles only to the current Chat ID and keeps them during stale live updates", async () => {
