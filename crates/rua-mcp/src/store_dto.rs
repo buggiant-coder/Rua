@@ -150,6 +150,10 @@ pub struct SharedMcpAgentResult {
     pub success: bool,
     #[serde(default)]
     pub error: Option<String>,
+    /// Committed value for in-process consumers. Never serialized to HTTP
+    /// clients because it may contain decrypted secret fields.
+    #[serde(skip_serializing, skip_deserializing, default)]
+    pub committed_value: Option<serde_json::Value>,
     #[serde(flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }

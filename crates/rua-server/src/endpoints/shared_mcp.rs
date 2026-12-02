@@ -27,7 +27,10 @@ pub fn router() -> Router<AppState> {
 }
 
 async fn build_store(state: &AppState) -> Result<SharedMcpStore, ApiError> {
-    Ok(SharedMcpStore::new(state.rua_root.clone()).with_device_key(*state.device_key.as_bytes()))
+    Ok(SharedMcpStore::new(state.rua_root.clone())
+        .with_device_key(*state.device_key.as_bytes())
+        .with_agent_mcp_cells(std::sync::Arc::clone(&state.agent_mcp_cells))
+        .with_shared_mcp_cells(std::sync::Arc::clone(&state.shared_mcp_cells)))
 }
 
 fn create_to_typed(create: &dto::SharedMcpClientCreate) -> Result<McpServerConfig, ApiError> {
@@ -66,15 +69,30 @@ fn masked_dto(key: String, server: McpServerConfig) -> dto::SharedMcpClientConfi
 }
 
 async fn publish_shared_mcp_after_write(state: &AppState) {
-    let path = state.rua_root.join("shared_mcp.json");
-    let value = match std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
-    {
-        Some(value) => value,
-        None => serde_json::json!({ "clients": {} }),
+    // Publish the committed catalog snapshot owned by the shared MCP cell
+    // repository. Never fall back to an empty catalog when the snapshot
+    // cannot be read: that would publish a fact the user never committed.
+    let clients = match state.shared_mcp_cells.list().await {
+        Ok(clients) => clients,
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "skip shared MCP publication: committed catalog could not be read"
+            );
+            return;
+        }
     };
-    publish_shared_mcp_catalog_committed(state, value).await;
+    let catalog = match serde_json::to_value(clients) {
+        Ok(clients) => serde_json::json!({ "clients": clients }),
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                "skip shared MCP publication: committed catalog could not be serialized"
+            );
+            return;
+        }
+    };
+    publish_shared_mcp_catalog_committed(state, catalog).await;
 }
 
 async fn list_shared(State(state): State<AppState>) -> Response {
@@ -233,9 +251,10 @@ async fn broadcast(
     match store.broadcast(body).await {
         Ok(mut result) => {
             for target in &mut result.results {
-                if target.success {
+                if let Some(committed) = target.committed_value.clone() {
                     let application =
-                        crate::mcp_reload::apply_current(&state, &target.agent_id).await;
+                        crate::mcp_reload::apply_committed(&state, &target.agent_id, &committed)
+                            .await;
                     target
                         .extra
                         .insert("application".to_string(), serde_json::json!(application));

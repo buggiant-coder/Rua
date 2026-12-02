@@ -182,6 +182,48 @@ impl<'a> SharedMcpCell<'a> {
         })
     }
 
+    /// Runs a raw, fallible read-modify-write against this shared client and
+    /// returns the committed (decrypted) value.
+    ///
+    /// Used by batch operations such as sync-from-Agent that need exact
+    /// client JSON fidelity rather than the typed CRUD shape. A rejected
+    /// mutation leaves the file untouched.
+    pub async fn try_update_value<F>(&self, mutator: F) -> McpResult<serde_json::Value>
+    where
+        F: FnOnce(Option<serde_json::Value>) -> McpResult<serde_json::Value> + Send,
+    {
+        let server_id = self.server_id.clone();
+        let device_key = self.cells.device_key;
+        let scope = format!("shared:mcp:{}", server_id.as_str());
+        let path = SharedMcpCells::json_path_for(&server_id);
+        let outcome = self
+            .cells
+            .store
+            .try_update::<serde_json::Value, _, McpError>(&self.cells.file, &path, move |current| {
+                let original = match current.as_ref() {
+                    Some(raw) => decrypt_shared_value(raw, device_key.as_ref())?,
+                    None => serde_json::Value::Null,
+                };
+                let current_value = if original.is_null() {
+                    None
+                } else {
+                    Some(original.clone())
+                };
+                let next = mutator(current_value)?;
+                if next == original {
+                    return Ok(current.unwrap_or(serde_json::Value::Null));
+                }
+                encrypt_shared_value(&next, device_key.as_ref(), &scope)
+            })
+            .await
+            .map_err(cell_err_to_mcp)?;
+        let committed_raw = outcome?;
+        if committed_raw.is_null() {
+            return Ok(serde_json::Value::Null);
+        }
+        self.cells.decrypt_value(&committed_raw)
+    }
+
     pub async fn delete(&self) -> McpResult<()> {
         self.cells
             .store

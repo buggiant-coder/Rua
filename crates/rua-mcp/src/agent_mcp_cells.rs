@@ -30,6 +30,19 @@ impl AgentMcpCells {
     fn agent_json_path(&self, agent_id: &str) -> PathBuf {
         self.workspaces_dir.join(agent_id).join("agent.json")
     }
+
+    /// Whether the Agent profile document exists.
+    ///
+    /// A missing profile is distinct from an existing profile without an
+    /// `mcp` section; callers that must not create agents check this first.
+    pub async fn exists(&self, agent_id: &str) -> McpResult<bool> {
+        Ok(self
+            .store
+            .read::<serde_json::Value>(&self.agent_json_path(agent_id), "$")
+            .await
+            .map_err(cell_err_to_mcp)?
+            .is_some())
+    }
 }
 
 pub struct AgentMcpCell<'a> {
@@ -91,6 +104,28 @@ impl<'a> AgentMcpCell<'a> {
         self.cells
             .store
             .try_update::<serde_json::Value, _, E>(
+                &self.cells.agent_json_path(&self.agent_id),
+                AGENT_MCP_SECTION,
+                mutator,
+            )
+            .await
+            .map_err(cell_err_to_mcp)
+    }
+
+    /// Like [`AgentMcpCell::try_update_value`], but refuses to create a
+    /// missing Agent profile. Used by bulk writes that must never create an
+    /// Agent implicitly.
+    pub async fn try_update_existing_value<E, F>(
+        &self,
+        mutator: F,
+    ) -> McpResult<Result<serde_json::Value, E>>
+    where
+        F: FnOnce(Option<serde_json::Value>) -> Result<serde_json::Value, E> + Send,
+        E: Send + 'static,
+    {
+        self.cells
+            .store
+            .try_update_existing::<serde_json::Value, _, E>(
                 &self.cells.agent_json_path(&self.agent_id),
                 AGENT_MCP_SECTION,
                 mutator,
