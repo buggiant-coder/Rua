@@ -240,7 +240,10 @@ Source enrollment remains independent. Existing data is migrated once outside th
 application; no old-format reader or conversion product flow is retained.
 
 Chat capture freezes policy, per-Tool behavioral settings, external source
-selection, and portable Project directory identity. Explicit complete-configuration
+selection, and portable Project directory identity. The resolved policy is
+applied once per Model Call by `ModelCallToolSelection::select`, and the one
+resulting `AgentToolkit` table feeds model-visible schema, Disclosure search and
+dispatch. Capture never fabricates a policy when configuration is missing. Explicit complete-configuration
 preview/apply publishes a new epoch. Model Call Boundaries and Tool Tasks resolve
 that saved configuration against the current eligible catalog. Trusted registry
 namespace and bundled transport metadata establish product membership.

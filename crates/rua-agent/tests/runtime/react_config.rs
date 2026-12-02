@@ -575,7 +575,12 @@ async fn captured_security_deny_prevents_real_tool_executor() {
     config.tool_guard.custom_rules.push(serde_json::from_value(serde_json::json!({"id": "deny-echo", "tools": ["bash"], "command_set": ["echo"], "action": "deny"})).unwrap());
     let configuration = runtime
         .capability_resolver()
-        .configuration(workspace.path(), None, "console")
+        .configuration(
+            workspace.path(),
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     let mut input = request(workspace.path().to_path_buf());
@@ -689,7 +694,12 @@ async fn chat_mcp_selection_keeps_restrictions_and_dispatches_only_selected_tool
     let runtime = runtime.with_mcp_manager(manager.clone());
     let mut captured = runtime
         .capability_resolver()
-        .configuration(workspace.path(), None, "console")
+        .configuration(
+            workspace.path(),
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     // A Chat freezes typed policy, independently of live source defaults.
@@ -788,9 +798,12 @@ async fn configuration_does_not_discover_active_plugin_tools() {
         .with_active_plugin_registry(registry.clone());
     let result = tokio::time::timeout(
         Duration::from_millis(500),
-        runtime
-            .capability_resolver()
-            .configuration(workspace.path(), None, "console"),
+        runtime.capability_resolver().configuration(
+            workspace.path(),
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        ),
     )
     .await;
     registry
@@ -2021,7 +2034,12 @@ async fn browser_chat_acceptance(with_computer: bool) {
         .with_mcp_manager(manager.clone());
     let configuration = runtime
         .capability_resolver()
-        .configuration(&workspace, None, "console")
+        .configuration(
+            &workspace,
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     let mut req = request(workspace.clone());
@@ -2155,7 +2173,12 @@ async fn unavailable_bundled_browser_does_not_prevent_new_chat_configuration() {
         .with_mcp_manager(manager.clone());
     runtime
         .capability_resolver()
-        .configuration(&workspace, None, "console")
+        .configuration(
+            &workspace,
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     assert!(manager.shutdown_all().await.unwrap().errors.is_empty());
@@ -2264,7 +2287,12 @@ async fn bundled_computer_normal_chat_consumes_observation_and_projects_action_i
         .with_mcp_manager(manager.clone());
     let configuration = runtime
         .capability_resolver()
-        .configuration(&workspace, None, "console")
+        .configuration(
+            &workspace,
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     let mut req = request(workspace);

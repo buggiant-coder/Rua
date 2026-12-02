@@ -53,6 +53,15 @@ fingerprint 变化会使 prepared cache 失效，即使磁盘配置未改变。
 
 ### 3. 同一 Snapshot 决定 Tool Exposure 与 dispatch
 
+每个 Model Call 只有一次 Tool 选择：claimed Chat configuration 的
+`ToolSelectionPolicy` 与本机 readiness 一起，经
+`ModelCallToolSelection::select` 在 prepared catalog 上做一遍单次收窄，
+产出唯一不可变的 `AgentToolkit` table。schema 组装、Disclosure search 和
+dispatch lookup 都读取这一张表；没有任何一个 consumer 再自行过滤或重新解析
+选择策略。pending 的“多套选择接口”（request allow/deny、request MCP
+enrollment、captured Skills）都只是这次选择 pass 的输入，不再各自 extend /
+filter 出一份中间表。
+
 每个有效 Tool 被分类为：
 
 - `Direct`：完整 schema 进入当前 request；
@@ -181,6 +190,19 @@ snapshot 构造只有在核心准备无法完成时才使 Model Call 失败。
 - `crates/rua-server/tests/console/tool_disclosure_e2e.rs`
 - `crates/rua-server/tests/console/mcp_tool_exposure.rs`
 - `crates/react-agent/tests/`
+
+### Interaction with the Tool Selection Policy
+
+- `EffectiveCapabilityResolver::configuration_for_agent` 是 Agent 已提交
+  `tools.selection_policy` 进入 Chat capability configuration 的唯一构造入口；
+  缺少 policy 是 invalid configuration，不会补一个 Default-Enabled。
+- `EffectiveCapabilityResolver::configuration` 只负责采集已 enrollment 的
+  sources 与 Skills，policy 必须由调用方显式给出，不存在“缺配置就用默认”。
+- `ChatCapabilityConfiguration::selects_tool` 的 Tool identity 只来自
+  toolkit 注册时写入的 disclosure metadata；不再维护一个可能和可执行表不一致
+  canonical name → MCP source 的第二张映射。
+- 单次选择的断言位于
+  `crates/rua-agent/tests/runtime/tool_disclosure_classification.rs::selection_policy_yields_one_table_for_schema_search_and_dispatch`。
 
 ### Current implementation gaps
 

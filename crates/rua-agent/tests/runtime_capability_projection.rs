@@ -58,7 +58,7 @@ fn phone_snapshot(
     let excluded = toolkit
         .tool_names()
         .into_iter()
-        .filter(|name| !configuration.selects_tool(name, None, toolkit.disclosure_for(name)))
+        .filter(|name| !configuration.selects_tool(name, toolkit.disclosure_for(name)))
         .map(str::to_string)
         .collect::<Vec<_>>();
     let mut toolkit = toolkit.create_filtered(&excluded);
@@ -70,7 +70,6 @@ fn phone_snapshot(
         skills: Vec::new(),
         diagnostics: Vec::new(),
         capability_states: Vec::new(),
-        mcp_tool_sources: HashMap::new(),
     };
     let names = toolkit
         .tool_names()

@@ -209,3 +209,103 @@ fn registry_namespace_cannot_claim_product_ownership_through_a_tool_name() {
     assert_eq!(meta.source_kind, ToolSourceKind::Unknown);
     assert!(meta.product_capability.is_none());
 }
+
+#[test]
+fn selection_policy_yields_one_table_for_schema_search_and_dispatch() {
+    use react_agent::tool_disclosure::{
+        assemble_tool_definitions, DeferredToolCatalog, ToolDisclosureConfig, ToolDisclosureMode,
+    };
+    use rua_agent::runtime::{
+        ChatCapabilityConfiguration, ChatMcpToolSelection, ModelCallToolSelection,
+    };
+    use rua_config::types::tools::{ToolIdentity, ToolSelectionPolicy};
+
+    let mut toolkit = rua_agent::toolkit::build_core_toolkit_with_recall(
+        rua_tool::default_command_executor(),
+        rua_tool::ToolProfile::DesktopFull,
+    )
+    .create_filtered(&[]);
+
+    let mut mcp = rua_agent::tool_disclosure::mcp_tool_disclosure(Some("fixture".into()));
+    mcp.original_name = Some("fake_mcp".into());
+    toolkit.register_with_disclosure(
+        agent_types::ToolDefinition {
+            name: "mcp__fixture__fake_mcp".into(),
+            description: "Fixture MCP tool".into(),
+            parameters: serde_json::json!({"type": "object", "properties": {}}),
+            strict: None,
+            annotations: Default::default(),
+            metadata: Default::default(),
+        },
+        Arc::new(react_agent::toolkit::MockToolExecutor::new("ok")),
+        mcp,
+    );
+
+    let configuration = ChatCapabilityConfiguration {
+        selection_policy: ToolSelectionPolicy::restricted(vec![
+            ToolIdentity::builtin("read"),
+            ToolIdentity::mcp("fixture", "fake_mcp"),
+        ]),
+        skills: Vec::new(),
+        mcp_servers: [(
+            "fixture".to_string(),
+            ChatMcpToolSelection {
+                extra: Default::default(),
+            },
+        )]
+        .into_iter()
+        .collect(),
+        plugin_ids: Vec::new(),
+        extra: Default::default(),
+    };
+
+    // The single selection for this Model Call.
+    let table =
+        ModelCallToolSelection::new(Some(&configuration), &[], None, false).select(&toolkit);
+
+    let disclosure = ToolDisclosureConfig {
+        enabled: ToolDisclosureMode::On,
+        ..Default::default()
+    };
+
+    // Model-visible schema.
+    let assembly = assemble_tool_definitions(&table, &disclosure, None);
+    let mut advertised = assembly.direct_tool_names.clone();
+    advertised.extend(assembly.deferred_tool_names.clone());
+    advertised.sort();
+
+    let mut table_names = table
+        .tool_names()
+        .into_iter()
+        .filter(|name| {
+            table
+                .disclosure_for(name)
+                .is_none_or(|meta| meta.class != DisclosureClass::Hidden)
+        })
+        .map(str::to_string)
+        .collect::<Vec<_>>();
+    table_names.sort();
+    assert_eq!(advertised, table_names);
+    assert!(advertised.contains(&"read".to_string()));
+    assert!(advertised.contains(&"mcp__fixture__fake_mcp".to_string()));
+    assert!(!advertised.contains(&"bash".to_string()));
+
+    // Deferred search resolves candidates from the same table.
+    let catalog = DeferredToolCatalog::from_toolkit(&table, &disclosure);
+    let mut searchable = catalog
+        .search("fake_mcp", None)
+        .into_iter()
+        .map(|candidate| candidate.name)
+        .collect::<Vec<_>>();
+    searchable.sort();
+    assert_eq!(searchable, ["mcp__fixture__fake_mcp"]);
+
+    // Dispatch resolves executors from the same table, and only there.
+    for name in &advertised {
+        assert!(
+            table.get_executor(name).is_some(),
+            "{name} must be dispatchable from the same table"
+        );
+    }
+    assert!(table.get_executor("bash").is_none());
+}
