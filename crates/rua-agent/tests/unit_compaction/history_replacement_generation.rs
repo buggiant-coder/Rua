@@ -263,7 +263,7 @@ async fn summary_preserves_history_roles_and_tool_protocol_without_serializing_i
 
 #[tokio::test]
 async fn checkpoint_publisher_passes_typed_history_through_the_real_summary_manager() {
-    use rua_agent::memory_manager::LlmMemoryManager;
+    use rua_agent::context_manager::SummaryContextManager;
     use rua_agent::summary_checkpoint::{
         SummaryCheckpointPublisher, SummaryCheckpointPublisherInput, SummaryProjectionSlice,
     };
@@ -346,7 +346,7 @@ async fn checkpoint_publisher_passes_typed_history_through_the_real_summary_mana
         response_text: "checkpoint progress".into(),
         finish_reason: FinishReason::Stop,
     }));
-    let manager = Arc::new(LlmMemoryManager::new(Arc::new(generator)));
+    let manager = Arc::new(SummaryContextManager::new(Arc::new(generator)));
     let mut assistant = ModelDialogueItem::text(Role::Assistant, "Read source");
     assistant.content.push(ContentPart::ToolUse {
         call: ToolCall::new("read-1", "read", serde_json::json!({"path":"src/lib.rs"})),

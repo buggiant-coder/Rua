@@ -1,10 +1,10 @@
+use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AgentError;
-use crate::memory_manager::{InMemoryMemoryManager, LlmMemoryManager, NoOpMemoryManager};
 
 /// Timeout applied to a summary publication while recovering from a context
 /// overflow. Shared by the projection pipeline so every recovery path uses the
@@ -105,14 +105,30 @@ pub trait ContextManager: Send + Sync {
     }
 }
 
+/// Context projection runtime.
+///
+/// Owns the summary generator used by Summary Checkpoints and History
+/// Replacement. It is intentionally independent from durable Memory: a Memory
+/// store failure must not disable context compaction, and Memory storage must
+/// not be built around summary generation concerns.
+pub struct SummaryContextManager {
+    summary_generator: Arc<dyn SummaryGenerator>,
+}
+
+impl SummaryContextManager {
+    pub fn new(summary_generator: Arc<dyn SummaryGenerator>) -> Self {
+        Self { summary_generator }
+    }
+}
+
 #[async_trait]
-impl ContextManager for LlmMemoryManager {
+impl ContextManager for SummaryContextManager {
     async fn summarize_context(
         &self,
         req: ContextSummaryRequest,
     ) -> Result<ContextSummaryResult, AgentError> {
-        match self
-            .summary_generator()
+        let summary = self
+            .summary_generator
             .summarize_with_context(
                 &req.messages,
                 req.previous_summary.as_deref(),
@@ -120,43 +136,16 @@ impl ContextManager for LlmMemoryManager {
                 req.model.as_ref(),
                 req.model_call_context.as_ref(),
             )
-            .await
-        {
-            Ok(summary) => Ok(ContextSummaryResult { summary }),
-            Err(e) => Err(e),
-        }
+            .await?;
+        Ok(ContextSummaryResult { summary })
     }
 
     async fn generate_history_replacement(
         &self,
         req: HistoryReplacementGenerationRequest,
     ) -> Result<HistoryReplacementGenerationResult, AgentError> {
-        self.summary_generator()
+        self.summary_generator
             .generate_history_replacement(&req)
             .await
-    }
-}
-
-#[async_trait]
-impl ContextManager for NoOpMemoryManager {
-    async fn summarize_context(
-        &self,
-        _req: ContextSummaryRequest,
-    ) -> Result<ContextSummaryResult, AgentError> {
-        Ok(ContextSummaryResult {
-            summary: String::new(),
-        })
-    }
-}
-
-#[async_trait]
-impl ContextManager for InMemoryMemoryManager {
-    async fn summarize_context(
-        &self,
-        _req: ContextSummaryRequest,
-    ) -> Result<ContextSummaryResult, AgentError> {
-        Ok(ContextSummaryResult {
-            summary: String::new(),
-        })
     }
 }

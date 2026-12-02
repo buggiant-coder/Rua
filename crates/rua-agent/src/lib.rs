@@ -55,7 +55,8 @@ pub use context_checker::{
     EstimationMethod, HeuristicEstimator, TokenEstimate, TokenEstimator, ToolSpec,
 };
 pub use context_manager::{
-    ContextManager, ContextSummaryRequest, ContextSummaryResult, SummaryGenerator,
+    ContextManager, ContextSummaryRequest, ContextSummaryResult, SummaryContextManager,
+    SummaryGenerator,
 };
 pub use error::{AgentError, AgentErrorKind};
 pub use hooks::{

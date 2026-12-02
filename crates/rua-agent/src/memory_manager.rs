@@ -221,7 +221,6 @@ pub trait MemoryManager: Send + Sync {
 pub type EmbedderSlot = Arc<std::sync::RwLock<Option<Arc<dyn rua_memory::Embedder>>>>;
 
 pub struct LlmMemoryManager {
-    summary_generator: Arc<dyn crate::compaction::SummaryGenerator>,
     structured_store: Option<std::sync::Mutex<rua_memory::StructuredMemoryStore>>,
     vec_store: Option<std::sync::Mutex<sqlite_vecstore::VecStore>>,
     embedder: EmbedderSlot,
@@ -230,10 +229,15 @@ pub struct LlmMemoryManager {
     workspace_memory_root: Option<PathBuf>,
 }
 
+impl Default for LlmMemoryManager {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl LlmMemoryManager {
-    pub fn new(summary_generator: Arc<dyn crate::compaction::SummaryGenerator>) -> Self {
+    pub fn new() -> Self {
         Self {
-            summary_generator,
             structured_store: None,
             vec_store: None,
             embedder: Arc::new(std::sync::RwLock::new(None)),
@@ -241,10 +245,6 @@ impl LlmMemoryManager {
             publication_hook_cell: None,
             workspace_memory_root: None,
         }
-    }
-
-    pub(crate) fn summary_generator(&self) -> Arc<dyn crate::compaction::SummaryGenerator> {
-        self.summary_generator.clone()
     }
 
     pub fn with_publication_hook(mut self, hook: Arc<dyn MemoryPublicationHook>) -> Self {

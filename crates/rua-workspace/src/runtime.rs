@@ -1463,11 +1463,16 @@ impl WorkspaceRuntime {
     }
 
     async fn init_memory_manager(&self) {
+        // Context projection and durable Memory are separate owners. Summary
+        // generation must keep working even when Memory storage is unavailable.
         let summary_gen: Arc<dyn rua_agent::context_manager::SummaryGenerator> =
             Arc::new(ProviderSummaryGenerator {
                 provider_manager: Arc::clone(&self.ctx.provider_manager),
                 usage_recorder: self.ctx.usage_recorder.clone(),
             });
+        let context_manager: Arc<dyn ContextManager> = Arc::new(
+            rua_agent::context_manager::SummaryContextManager::new(summary_gen),
+        );
 
         let ws_dir = self.workspace_dir();
         let _ = std::fs::create_dir_all(&ws_dir);
@@ -1520,7 +1525,7 @@ impl WorkspaceRuntime {
             }
         };
 
-        let mut mm = rua_agent::memory_manager::LlmMemoryManager::new(summary_gen)
+        let mut mm = rua_agent::memory_manager::LlmMemoryManager::new()
             .with_workspace_memory_root(self.ctx.rua_root.join("agents"))
             .with_publication_hook_cell(Arc::clone(&self.ctx.memory_publication_hook));
         match rua_memory::StructuredMemoryStore::open(ws_dir.join("memory.db")) {
@@ -1553,16 +1558,15 @@ impl WorkspaceRuntime {
             }
         }
 
-        let manager = Arc::new(mm);
+        let embedder_slot = mm.embedder_slot();
         *self
             .memory_embedder
             .write()
-            .expect("Memory embedder owner poisoned") = Some(manager.embedder_slot());
+            .expect("Memory embedder owner poisoned") = Some(embedder_slot);
         *self.applied_embedding.write().await = agent_cfg
             .as_ref()
             .map(|config| config.running.embedding_config.clone());
-        let memory_manager: Arc<dyn MemoryManager> = manager.clone();
-        let context_manager: Arc<dyn ContextManager> = manager;
+        let memory_manager: Arc<dyn MemoryManager> = Arc::new(mm);
         self.set_memory_manager(Arc::clone(&memory_manager)).await;
         self.set_context_manager(context_manager).await;
         self.service_manager

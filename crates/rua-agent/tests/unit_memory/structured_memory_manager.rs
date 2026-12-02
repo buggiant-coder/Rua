@@ -11,29 +11,6 @@ use rua_agent::memory_manager::{
 use tempfile::TempDir;
 use tokio::sync::Mutex;
 
-struct StubSummaryGenerator;
-
-#[async_trait]
-impl rua_agent::compaction::SummaryGenerator for StubSummaryGenerator {
-    async fn summarize(
-        &self,
-        messages: &[agent_types::ModelDialogueItem],
-        _previous_summary: Option<&str>,
-        _max_tokens: Option<usize>,
-        _model: Option<&rua_session::CheckpointModelIdentity>,
-    ) -> Result<String, AgentError> {
-        Ok(messages
-            .iter()
-            .map(agent_types::ModelDialogueItem::text_content)
-            .collect::<Vec<_>>()
-            .join(" "))
-    }
-}
-
-fn summary_gen() -> Arc<dyn rua_agent::compaction::SummaryGenerator> {
-    Arc::new(StubSummaryGenerator)
-}
-
 #[derive(Default)]
 struct RecordingPublicationHook {
     committed: Mutex<Vec<MemoryRecord>>,
@@ -73,7 +50,7 @@ impl MemoryPublicationHook for RecordingPublicationHook {
 async fn memory_write_creates_active_structured_record_with_evidence() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
-    let manager = LlmMemoryManager::new(summary_gen()).with_structured_memory_store(store);
+    let manager = LlmMemoryManager::new().with_structured_memory_store(store);
 
     let outcome = manager
         .memory_write(MemoryWriteRequest {
@@ -129,7 +106,7 @@ async fn memory_write_creates_active_structured_record_with_evidence() {
 async fn memory_write_rejects_empty_content_without_partial_record() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
-    let manager = LlmMemoryManager::new(summary_gen()).with_structured_memory_store(store);
+    let manager = LlmMemoryManager::new().with_structured_memory_store(store);
 
     let outcome = manager
         .memory_write(MemoryWriteRequest {
@@ -166,7 +143,7 @@ async fn memory_write_publishes_committed_structured_record_after_local_commit()
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
     let hook = Arc::new(RecordingPublicationHook::default());
-    let manager = LlmMemoryManager::new(summary_gen())
+    let manager = LlmMemoryManager::new()
         .with_structured_memory_store(store)
         .with_publication_hook(hook.clone());
 
@@ -207,7 +184,7 @@ async fn publication_failure_does_not_roll_back_local_memory_write() {
         fail_committed: true,
         ..Default::default()
     });
-    let manager = LlmMemoryManager::new(summary_gen())
+    let manager = LlmMemoryManager::new()
         .with_structured_memory_store(store)
         .with_publication_hook(hook);
 
@@ -246,7 +223,7 @@ async fn delete_memory_publishes_structured_memory_tombstone_after_local_commit(
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
     let hook = Arc::new(RecordingPublicationHook::default());
-    let manager = LlmMemoryManager::new(summary_gen())
+    let manager = LlmMemoryManager::new()
         .with_structured_memory_store(store)
         .with_publication_hook(hook.clone());
 
@@ -296,7 +273,7 @@ async fn structured_memory_search_falls_back_to_vector_index_when_text_does_not_
         sqlite_vecstore::VecStore::open_in_memory(sqlite_vecstore::VecStoreConfig::default())
             .expect("vecstore");
     let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::MockEmbedder::new(32));
-    let manager = LlmMemoryManager::new(summary_gen())
+    let manager = LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(vec_store, embedder);
 
@@ -363,7 +340,7 @@ async fn structured_memory_search_falls_back_to_vector_index_when_text_does_not_
 async fn grep_memory_search_matches_expanded_search_terms() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
-    let manager = LlmMemoryManager::new(summary_gen()).with_structured_memory_store(store);
+    let manager = LlmMemoryManager::new().with_structured_memory_store(store);
 
     manager
         .memory_write(MemoryWriteRequest {
@@ -414,7 +391,7 @@ async fn grep_memory_search_does_not_use_vector_fallback() {
         sqlite_vecstore::VecStore::open_in_memory(sqlite_vecstore::VecStoreConfig::default())
             .expect("vecstore");
     let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::MockEmbedder::new(32));
-    let manager = LlmMemoryManager::new(summary_gen())
+    let manager = LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(vec_store, embedder);
 
@@ -461,7 +438,7 @@ async fn manager_search_and_autodream_context_include_visible_foreign_memory_rea
     std::fs::create_dir_all(&agent_a_dir).expect("agent-a dir");
     std::fs::create_dir_all(&agent_b_dir).expect("agent-b dir");
 
-    let manager = LlmMemoryManager::new(summary_gen())
+    let manager = LlmMemoryManager::new()
         .with_structured_memory_store(
             rua_memory::StructuredMemoryStore::open(agent_a_dir.join("memory.db"))
                 .expect("agent-a store"),
@@ -569,7 +546,7 @@ async fn manager_search_and_autodream_context_include_visible_foreign_memory_rea
 async fn maintenance_candidates_and_batch_apply_consolidate_without_deleting_sources() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
-    let manager = LlmMemoryManager::new(summary_gen()).with_structured_memory_store(store);
+    let manager = LlmMemoryManager::new().with_structured_memory_store(store);
 
     let mut old_ids = Vec::new();
     for content in [
@@ -709,7 +686,7 @@ async fn maintenance_candidates_and_batch_apply_consolidate_without_deleting_sou
 async fn batch_apply_rejects_stale_base_revision_without_partial_records() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
-    let manager = LlmMemoryManager::new(summary_gen()).with_structured_memory_store(store);
+    let manager = LlmMemoryManager::new().with_structured_memory_store(store);
 
     let outcome = manager
         .memory_batch_apply(MemoryBatchApplyRequest {
@@ -750,7 +727,7 @@ async fn batch_apply_rejects_stale_base_revision_without_partial_records() {
 async fn batch_apply_adds_relations_sets_status_and_surfaces_conflicts() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
-    let manager = LlmMemoryManager::new(summary_gen()).with_structured_memory_store(store);
+    let manager = LlmMemoryManager::new().with_structured_memory_store(store);
 
     let bun = manager
         .memory_write(MemoryWriteRequest {
@@ -940,7 +917,7 @@ async fn load_context_renders_enabled_pinned_memory_slots() {
             }],
         )
         .expect("slot item");
-    let manager = LlmMemoryManager::new(summary_gen()).with_structured_memory_store(store);
+    let manager = LlmMemoryManager::new().with_structured_memory_store(store);
 
     let context = manager
         .load_context(rua_agent::memory_manager::LoadContextRequest {
@@ -959,7 +936,7 @@ async fn memory_batch_apply_publishes_created_and_superseded_records() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
     let hook = Arc::new(RecordingPublicationHook::default());
-    let manager = LlmMemoryManager::new(summary_gen())
+    let manager = LlmMemoryManager::new()
         .with_structured_memory_store(store)
         .with_publication_hook(hook.clone());
 
@@ -1045,7 +1022,7 @@ async fn memory_batch_apply_publishes_relation_and_status_updates() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
     let hook = Arc::new(RecordingPublicationHook::default());
-    let manager = LlmMemoryManager::new(summary_gen())
+    let manager = LlmMemoryManager::new()
         .with_structured_memory_store(store)
         .with_publication_hook(hook.clone());
 
