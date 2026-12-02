@@ -25,8 +25,8 @@ async fn native_transport_authenticates_dispatches_errors_and_cancels_pending_wo
                 async move {
                     called.fetch_add(1, Ordering::SeqCst);
                     match command {
-                        DesktopControlCommand::LegacyStatus => Ok(json!({"cliInstalled": false})),
-                        DesktopControlCommand::UpdateStatus => Err(RuaError::Runtime {
+                        DesktopControlCommand::UpdateStatus => Ok(json!({"phase": "idle"})),
+                        DesktopControlCommand::CheckUpdate => Err(RuaError::Runtime {
                             message: "host failed".into(),
                         }),
                         _ => std::future::pending::<Result<serde_json::Value>>().await,
@@ -35,22 +35,22 @@ async fn native_transport_authenticates_dispatches_errors_and_cancels_pending_wo
             }),
     );
     assert!(wrong_endpoint
-        .call(DesktopControlCommand::LegacyStatus)
+        .call(DesktopControlCommand::UpdateStatus)
         .await
         .is_err());
     assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert_eq!(
         endpoint
-            .call(DesktopControlCommand::LegacyStatus)
+            .call(DesktopControlCommand::UpdateStatus)
             .await
             .unwrap(),
-        json!({"cliInstalled":false})
+        json!({"phase":"idle"})
     );
     assert!(
-        matches!(endpoint.call(DesktopControlCommand::UpdateStatus).await, Err(RuaError::Runtime {message}) if message == "host failed")
+        matches!(endpoint.call(DesktopControlCommand::CheckUpdate).await, Err(RuaError::Runtime {message}) if message == "host failed")
     );
     let waiting =
-        tokio::spawn(async move { endpoint.call(DesktopControlCommand::CheckUpdate).await });
+        tokio::spawn(async move { endpoint.call(DesktopControlCommand::InstallUpdate).await });
     tokio::time::timeout(std::time::Duration::from_secs(2), async {
         while calls.load(Ordering::SeqCst) != 3 {
             tokio::task::yield_now().await;

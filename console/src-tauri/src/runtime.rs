@@ -11,7 +11,6 @@ use tauri_plugin_shell::ShellExt;
 use tokio::sync::watch;
 use uuid::Uuid;
 
-use crate::desktop_install::{self, DesktopPaths};
 use crate::owner::{self, OwnerRecord, ProcessIdentity, ReconcileDecision, OWNER_RECORD_VERSION};
 use crate::preferences;
 
@@ -33,7 +32,6 @@ pub enum RuntimeOwnership {
     #[default]
     None,
     Owned,
-    Attached,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
@@ -71,17 +69,6 @@ impl RuntimeTracker {
 
     pub fn is_current(&self, generation: u64) -> bool {
         self.generation.load(Ordering::SeqCst) == generation
-    }
-
-    pub fn attach_unowned(&self, port: u16) {
-        let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
-        let mut status = self.status.lock().expect("runtime status poisoned");
-        *status = RuntimeStatus {
-            generation,
-            port: Some(port),
-            ownership: RuntimeOwnership::Attached,
-            ..RuntimeStatus::default()
-        };
     }
 
     pub fn mark_ready_if_current(&self, generation: u64, port: u16) -> bool {
@@ -439,12 +426,6 @@ pub(crate) async fn start_owned(app: &AppHandle) -> Result<(), String> {
     reconcile_orphan(&launch)
         .await
         .map_err(|message| startup_error(&state, generation, message))?;
-
-    let desktop_paths = DesktopPaths::resolve(app)?;
-    if let Some(legacy) = desktop_install::detect_legacy_runtime(&desktop_paths).await? {
-        state.tracker.attach_unowned(legacy.port);
-        return Ok(());
-    }
 
     if !launch.binary.is_file() {
         return Err(startup_error(

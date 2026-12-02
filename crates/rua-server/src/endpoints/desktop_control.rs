@@ -72,23 +72,14 @@ impl DesktopControlService {
         })
     }
 
-    async fn install_status(&self) -> Result<Value, ApiError> {
-        let mut status = if self.has_native_host() {
-            self.native(Command::LegacyStatus)
-                .await
-                .unwrap_or_else(|error| {
-                    tracing::warn!(%error, "legacy app installation status unavailable");
-                    json!({ "legacyRuntime": false, "legacyPort": null })
-                })
-        } else {
-            json!({ "platform": std::env::consts::OS, "legacyRuntime": false, "legacyPort": null })
-        };
-        status["platform"] = json!(std::env::consts::OS);
+    fn install_status(&self) -> Result<Value, ApiError> {
         let cli = self.cli()?.status();
-        status["cliPath"] = json!(cli.path);
-        status["cliInstalled"] = json!(cli.installed);
-        status["cliConflict"] = json!(cli.conflict);
-        Ok(status)
+        Ok(json!({
+            "platform": std::env::consts::OS,
+            "cliPath": cli.path,
+            "cliInstalled": cli.installed,
+            "cliConflict": cli.conflict,
+        }))
     }
 }
 
@@ -96,7 +87,6 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/platform/desktop/install", get(install_status))
         .route("/platform/desktop/cli", post(install_cli))
-        .route("/platform/desktop/legacy/migrate", post(migrate_legacy))
         .route("/platform/desktop/update", get(update_status))
         .route("/platform/desktop/update/check", post(check_update))
         .route("/platform/desktop/update/install", post(install_update))
@@ -111,7 +101,7 @@ pub fn router() -> Router<AppState> {
 async fn install_status(
     Extension(control): Extension<DesktopControlService>,
 ) -> Result<Json<Value>, ApiError> {
-    control.install_status().await.map(Json)
+    control.install_status().map(Json)
 }
 
 async fn install_cli(
@@ -127,7 +117,7 @@ async fn install_cli(
     tokio::task::spawn_blocking(move || cli.install())
         .await
         .map_err(|error| ApiError::Internal(error.to_string()))??;
-    control.install_status().await.map(Json)
+    control.install_status().map(Json)
 }
 
 async fn update_status(
@@ -153,28 +143,6 @@ async fn install_update(
     Extension(control): Extension<DesktopControlService>,
 ) -> Result<Response, ApiError> {
     let result = control.native(Command::InstallUpdate).await?;
-    Ok((StatusCode::ACCEPTED, Json(result)).into_response())
-}
-
-#[derive(Deserialize)]
-struct MigrationRequest {
-    confirmed: bool,
-    #[serde(flatten)]
-    _extra: BTreeMap<String, Value>,
-}
-
-async fn migrate_legacy(
-    Extension(control): Extension<DesktopControlService>,
-    Json(request): Json<MigrationRequest>,
-) -> Result<Response, ApiError> {
-    if !request.confirmed {
-        return Err(ApiError::BadRequest(
-            "Legacy migration requires confirmation".into(),
-        ));
-    }
-    let result = control
-        .native(Command::MigrateLegacy { confirmed: true })
-        .await?;
     Ok((StatusCode::ACCEPTED, Json(result)).into_response())
 }
 

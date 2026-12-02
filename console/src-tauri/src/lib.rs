@@ -1,6 +1,5 @@
 pub mod bundle;
 pub mod control;
-pub mod desktop_install;
 pub mod native;
 pub mod owner;
 pub mod preferences;

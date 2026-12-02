@@ -7,25 +7,18 @@ const desktopMock = vi.hoisted(() => ({
   checkUpdate: vi.fn(),
   installUpdate: vi.fn(),
   installCli: vi.fn(),
-  migrate: vi.fn(),
 }));
 
 vi.mock("react-i18next", () => ({
-  useTranslation: () => ({
-    t: (key: string, values?: { port?: number }) =>
-      key === "desktop.legacyDescription"
-        ? `Legacy Runtime on ${values?.port}`
-        : key,
-  }),
+  useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock("@/api/modules/desktopInstallation", () => ({
+vi.mock("@/api/modules/desktopTools", () => ({
   getDesktopInstallStatus: desktopMock.getStatus,
   getDesktopUpdateStatus: desktopMock.getUpdateStatus,
   checkDesktopUpdate: desktopMock.checkUpdate,
   installDesktopUpdate: desktopMock.installUpdate,
   installDesktopCommandLineTool: desktopMock.installCli,
-  migrateDesktopLegacyRuntime: desktopMock.migrate,
 }));
 
 vi.mock("@/ui/Toast", () => ({
@@ -37,19 +30,17 @@ vi.mock("@/ui/Toast", () => ({
 
 import AboutPage from "./index";
 
-const legacyStatus = {
+const installStatus = {
   platform: "macos",
   cliPath: "/Users/test/.local/bin/rua",
   cliInstalled: false,
   cliConflict: false,
-  legacyRuntime: true,
-  legacyPort: 2026,
 };
 
 describe("AboutPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    desktopMock.getStatus.mockResolvedValue(legacyStatus);
+    desktopMock.getStatus.mockResolvedValue(installStatus);
     desktopMock.getUpdateStatus.mockResolvedValue({
       phase: "idle",
       currentVersion: "0.1.0",
@@ -70,22 +61,20 @@ describe("AboutPage", () => {
     });
     desktopMock.installUpdate.mockResolvedValue(undefined);
     desktopMock.installCli.mockResolvedValue({
-      ...legacyStatus,
+      ...installStatus,
       cliInstalled: true,
-    });
-    desktopMock.migrate.mockResolvedValue({
-      ...legacyStatus,
-      legacyRuntime: false,
-      legacyPort: null,
     });
   });
 
-  it("shows execution-device installation and legacy Runtime status", async () => {
+  it("shows execution-device installation status without legacy migration", async () => {
     render(<AboutPage />);
 
     expect(await screen.findByText("desktop.cliTitle")).toBeVisible();
     expect(screen.getByText("/Users/test/.local/bin/rua")).toBeVisible();
-    expect(screen.getByText("Legacy Runtime on 2026")).toBeVisible();
+    expect(screen.queryByText("desktop.legacyTitle")).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole("button", { name: "desktop.migrate" }),
+    ).not.toBeInTheDocument();
   });
 
   it("installs the packaged command-line tool explicitly", async () => {
@@ -99,26 +88,6 @@ describe("AboutPage", () => {
     expect(
       await screen.findByRole("button", { name: "desktop.installed" }),
     ).toBeDisabled();
-  });
-
-  it("does not migrate the legacy Runtime before confirmation", async () => {
-    render(<AboutPage />);
-
-    fireEvent.click(
-      await screen.findByRole("button", { name: "desktop.migrate" }),
-    );
-    expect(desktopMock.migrate).not.toHaveBeenCalled();
-
-    fireEvent.click(
-      screen.getAllByRole("button", { name: "desktop.migrate" }).at(-1)!,
-    );
-
-    await waitFor(() => expect(desktopMock.migrate).toHaveBeenCalledOnce());
-    await waitFor(() =>
-      expect(
-        screen.queryByText("desktop.migrationConfirmTitle"),
-      ).not.toBeInTheDocument(),
-    );
   });
 
   it("checks and installs a signed Desktop update explicitly", async () => {
