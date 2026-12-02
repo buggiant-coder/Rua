@@ -109,69 +109,6 @@ impl ContextCompactorSeam for MockCompactor {
     }
 }
 
-pub struct MockPromptFiles {
-    files: std::sync::Mutex<Vec<String>>,
-}
-
-impl MockPromptFiles {
-    pub fn new(files: Vec<String>) -> Self {
-        Self {
-            files: std::sync::Mutex::new(files),
-        }
-    }
-}
-
-impl PromptFileSeam for MockPromptFiles {
-    fn get_active_prompt_files(&self) -> Vec<String> {
-        self.files.lock().unwrap().clone()
-    }
-    fn add_prompt_file(&self, file: &str) -> bool {
-        let mut files = self.files.lock().unwrap();
-        if files.iter().any(|f| f == file) {
-            return false;
-        }
-        files.push(file.to_string());
-        true
-    }
-    fn remove_prompt_file(&self, file: &str) -> bool {
-        let mut files = self.files.lock().unwrap();
-        let len_before = files.len();
-        files.retain(|f| f != file);
-        files.len() < len_before
-    }
-    fn reset_prompt_files(&self) {
-        self.files.lock().unwrap().clear();
-    }
-}
-
-pub struct MockPendingAction {
-    pending: std::sync::Mutex<Option<PendingActionInfo>>,
-}
-
-impl MockPendingAction {
-    pub fn with_action(prompt: &str) -> Self {
-        Self {
-            pending: std::sync::Mutex::new(Some(PendingActionInfo {
-                action_type: "test".to_string(),
-                payload: "test_payload".to_string(),
-                prompt: prompt.to_string(),
-            })),
-        }
-    }
-
-    pub fn empty() -> Self {
-        Self {
-            pending: std::sync::Mutex::new(None),
-        }
-    }
-}
-
-impl PendingActionSeam for MockPendingAction {
-    fn resolve_pending_action(&self, _approved: bool) -> Option<PendingActionInfo> {
-        self.pending.lock().unwrap().take()
-    }
-}
-
 pub fn make_message(role: Role, text: &str) -> ModelDialogueItem {
     ModelDialogueItem {
         id: None,

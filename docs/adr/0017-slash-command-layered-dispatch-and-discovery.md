@@ -9,7 +9,7 @@ Slash Command 是以 `/` 开头、绕过普通 LLM 规划的用户控制输入�
 
 - 进程状态与 reload；
 - 当前 session、queue、approval 和 Skill；
-- Conversation history、compaction、prompt 与 Agent internals。
+- Conversation 内的会话重置与上下文压缩等操作。
 
 IM Channel 还需要在入队前识别 `/stop` 等高优先级输入。
 Web Console 需要自动补全 metadata，而不能维护一份与 backend registry
@@ -29,8 +29,8 @@ enter/exit/resume/discovery 走 Chat-scoped HTTP/Conversation Authority，
 - Daemon Command：进程级 status、restart、reload-config、version、logs、
   approval 等；
 - Control Command：当前运行控制，例如 `/stop`、`/skills`；
-- Conversation Command：history、context compaction、prompt 和
-  Agent-internal conversation action。
+- Conversation Command：当前为 context compaction、new conversation
+  与 clear session history（`/compact`、`/new`、`/clear`）。
 
 每层有独立 trait、Context 和 Registry。
 命令归属由所需 authority 与 interception point 决定，不由名称或 UI 分组决定。
@@ -52,8 +52,9 @@ enter/exit/resume/discovery 走 Chat-scoped HTTP/Conversation Authority，
 
 ### 3. Agent-required Conversation Command 使用同一 Registry
 
-部分 Conversation Command 需要 live Agent reference。
-`ConversationCommand::agent_required()` 标记这类命令。
+`ConversationCommand::agent_required()` 标记需要 live Agent reference 的
+Conversation Command。当前注册的 `/compact`、`/new`、`/clear` 均不需要该路径；
+这一能力保留给未来真实接线的命令。
 
 fast path 发现该标记时返回未处理，让请求进入 Agent runtime；
 Agent runtime 再使用同一个 ConversationCommandRegistry 和完整 context 执行。

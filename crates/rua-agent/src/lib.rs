@@ -49,7 +49,6 @@ pub mod acp_chat_controller;
 pub mod toolkit;
 
 pub use cells::{AgentCell, AgentCells, AgentSectionCell};
-pub use command::PendingAction;
 pub use context::{load_workspace_context, WorkspaceContext};
 pub use context_checker::{
     BpeEstimator, ContextCheckReason, ContextCheckResult, ContextChecker, ContextLimit,

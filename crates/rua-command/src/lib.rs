@@ -15,8 +15,7 @@ pub use control::{
 };
 pub use conversation::{
     ContextCompactorSeam, ConversationCommand, ConversationCommandRegistry, ConversationContext,
-    ConversationSessionSeam, PendingActionInfo, PendingActionSeam, PromptFileSeam, SeamError,
-    SeamResult,
+    ConversationSessionSeam, SeamError, SeamResult,
 };
 pub use daemon::{
     build_daemon_registry, ApprovalCommand, ApproveCommand, DaemonCommand, DaemonCommandRegistry,

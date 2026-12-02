@@ -28,23 +28,6 @@ pub trait ContextCompactorSeam: Send + Sync {
     ) -> SeamResult<Option<String>>;
 }
 
-pub trait PromptFileSeam: Send + Sync {
-    fn get_active_prompt_files(&self) -> Vec<String>;
-    fn add_prompt_file(&self, file: &str) -> bool;
-    fn remove_prompt_file(&self, file: &str) -> bool;
-    fn reset_prompt_files(&self);
-}
-
-pub struct PendingActionInfo {
-    pub action_type: String,
-    pub payload: String,
-    pub prompt: String,
-}
-
-pub trait PendingActionSeam: Send + Sync {
-    fn resolve_pending_action(&self, approved: bool) -> Option<PendingActionInfo>;
-}
-
 #[async_trait]
 pub trait ConversationCommand: Send + Sync {
     fn name(&self) -> &str;
@@ -63,8 +46,6 @@ pub struct ConversationContext {
     pub workspace_dir: String,
     pub session: Option<Arc<dyn ConversationSessionSeam>>,
     pub context_compactor: Option<Arc<dyn ContextCompactorSeam>>,
-    pub prompt_files: Option<Arc<dyn PromptFileSeam>>,
-    pub pending_action: Option<Arc<dyn PendingActionSeam>>,
     pub locale: String,
 }
 
@@ -83,8 +64,6 @@ impl ConversationContext {
             workspace_dir: String::new(),
             session: None,
             context_compactor: None,
-            prompt_files: None,
-            pending_action: None,
             locale: "zh".into(),
         }
     }
