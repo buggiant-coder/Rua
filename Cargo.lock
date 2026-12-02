@@ -8646,7 +8646,6 @@ version = "0.8.1"
 dependencies = [
  "futures",
  "mcp-manager",
- "notify",
  "reqwest 0.13.3",
  "rua-core",
  "rua-http",
