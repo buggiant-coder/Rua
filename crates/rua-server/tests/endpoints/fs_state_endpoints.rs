@@ -575,10 +575,12 @@ async fn subagent_template_create_emits_root_config_v4_when_sync_enabled() {
             change.kind == "upsert"
                 && change.payload["templates"]
                     .as_array()
-                    .is_some_and(|templates| templates.iter().any(|template| {
-                        template["name"] == "sync-subagent-v4"
-                            && template["tools"] == json!(["search"])
-                    }))
+                    .is_some_and(|templates| {
+                        templates.iter().any(|template| {
+                            template["name"] == "sync-subagent-v4"
+                                && template["tools"] == json!(["search"])
+                        })
+                    })
         }),
         "subagent-template POST must append a root_config/subagent_templates v4 change; got {changes:#?}"
     );
@@ -813,11 +815,15 @@ async fn scoped_llm_routing_emits_agent_config_v4_when_sync_enabled() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_channels_crud_on_agent_json() {
     let (state, _tmp) = build_state();
-    let app = router_with_agent_ctx(state, config_channels::root_router());
+    let app = router_with_agent_ctx(state, config_channels::agent_scoped_router());
 
     let resp = app
         .clone()
-        .oneshot(req(Method::GET, "/api/config/channels", None))
+        .oneshot(req(
+            Method::GET,
+            "/api/agents/default/config/channels",
+            None,
+        ))
         .await
         .expect("list channels");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -828,7 +834,11 @@ async fn config_channels_crud_on_agent_json() {
 
     let resp = app
         .clone()
-        .oneshot(req(Method::GET, "/api/config/channels/types", None))
+        .oneshot(req(
+            Method::GET,
+            "/api/agents/default/config/channels/types",
+            None,
+        ))
         .await
         .expect("types");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -846,7 +856,7 @@ async fn config_channels_crud_on_agent_json() {
         .clone()
         .oneshot(req(
             Method::PUT,
-            "/api/config/channels/console",
+            "/api/agents/default/config/channels/console",
             Some(json!({ "enabled": false })),
         ))
         .await
@@ -855,7 +865,11 @@ async fn config_channels_crud_on_agent_json() {
 
     let resp = app
         .clone()
-        .oneshot(req(Method::GET, "/api/config/channels/console", None))
+        .oneshot(req(
+            Method::GET,
+            "/api/agents/default/config/channels/console",
+            None,
+        ))
         .await
         .expect("get single channel");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -866,7 +880,7 @@ async fn config_channels_crud_on_agent_json() {
         .clone()
         .oneshot(req(
             Method::GET,
-            "/api/config/channels/console/qrcode",
+            "/api/agents/default/config/channels/console/qrcode",
             None,
         ))
         .await
@@ -877,13 +891,13 @@ async fn config_channels_crud_on_agent_json() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_channels_update_do_not_emit_v4_when_sync_enabled() {
     let (state, _tmp) = build_sync_enabled_state();
-    let app = router_with_agent_ctx(state.clone(), config_channels::root_router());
+    let app = router_with_agent_ctx(state.clone(), config_channels::agent_scoped_router());
 
     let resp = app
         .clone()
         .oneshot(req(
             Method::PUT,
-            "/api/config/channels",
+            "/api/agents/default/config/channels",
             Some(json!({
                 "console": { "enabled": false },
                 "dingtalk": {
@@ -901,7 +915,7 @@ async fn config_channels_update_do_not_emit_v4_when_sync_enabled() {
         .clone()
         .oneshot(req(
             Method::PUT,
-            "/api/config/channels/console",
+            "/api/agents/default/config/channels/console",
             Some(json!({ "enabled": false, "device_note": "local-only" })),
         ))
         .await

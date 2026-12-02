@@ -157,10 +157,13 @@ fn skills_endpoints_use_explicit_encoded_agent_paths() {
 
 #[test]
 fn channels_endpoints_and_send_payload_follow_rust_contract() {
-    assert_eq!(channels_config_endpoint(), "/api/config/channels");
     assert_eq!(
-        channel_config_endpoint("dingtalk"),
-        "/api/config/channels/dingtalk"
+        channels_config_endpoint("agent-1"),
+        "/api/agents/agent-1/config/channels"
+    );
+    assert_eq!(
+        channel_config_endpoint("agent-1", "dingtalk"),
+        "/api/agents/agent-1/config/channels/dingtalk"
     );
     assert_eq!(messages_send_endpoint(), "/api/messages/send");
     assert_eq!(

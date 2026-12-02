@@ -64,13 +64,13 @@ fn req(method: Method, uri: &str, body: Option<Value>) -> Request<Body> {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channels_create_endpoint_persists_then_external_read_sees() {
     let (state, tmp) = build_state();
-    let app = router_with_agent_ctx(state, config_channels::root_router());
+    let app = router_with_agent_ctx(state, config_channels::agent_scoped_router());
 
     let resp = app
         .clone()
         .oneshot(req(
             Method::PUT,
-            "/api/config/channels/dingtalk",
+            "/api/agents/default/config/channels/dingtalk",
             Some(json!({"client_id": "test_id_123", "client_secret": "sec456"})),
         ))
         .await
@@ -84,7 +84,11 @@ async fn channels_create_endpoint_persists_then_external_read_sees() {
 
     let resp = app
         .clone()
-        .oneshot(req(Method::GET, "/api/config/channels/dingtalk", None))
+        .oneshot(req(
+            Method::GET,
+            "/api/agents/default/config/channels/dingtalk",
+            None,
+        ))
         .await
         .expect("get dingtalk");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -95,13 +99,13 @@ async fn channels_create_endpoint_persists_then_external_read_sees() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channels_update_triggers_reload_path() {
     let (state, _tmp) = build_state();
-    let app = router_with_agent_ctx(state.clone(), config_channels::root_router());
+    let app = router_with_agent_ctx(state.clone(), config_channels::agent_scoped_router());
 
     let resp = app
         .clone()
         .oneshot(req(
             Method::PUT,
-            "/api/config/channels/telegram",
+            "/api/agents/default/config/channels/telegram",
             Some(json!({"bot_token": "tok1", "chat_id": "c1"})),
         ))
         .await
@@ -112,7 +116,7 @@ async fn channels_update_triggers_reload_path() {
         .clone()
         .oneshot(req(
             Method::PUT,
-            "/api/config/channels/telegram",
+            "/api/agents/default/config/channels/telegram",
             Some(json!({"bot_token": "tok2", "chat_id": "c2"})),
         ))
         .await
@@ -121,7 +125,11 @@ async fn channels_update_triggers_reload_path() {
 
     let resp = app
         .clone()
-        .oneshot(req(Method::GET, "/api/config/channels/telegram", None))
+        .oneshot(req(
+            Method::GET,
+            "/api/agents/default/config/channels/telegram",
+            None,
+        ))
         .await
         .expect("get telegram");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -142,13 +150,13 @@ async fn channels_update_triggers_reload_path() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channels_simulated_restart_keeps_config() {
     let (state, tmp) = build_state();
-    let app = router_with_agent_ctx(state, config_channels::root_router());
+    let app = router_with_agent_ctx(state, config_channels::agent_scoped_router());
 
     let resp = app
         .clone()
         .oneshot(req(
             Method::PUT,
-            "/api/config/channels/feishu",
+            "/api/agents/default/config/channels/feishu",
             Some(json!({"webhook_url": "https://open.feishu.cn/hook/abc"})),
         ))
         .await
@@ -182,7 +190,7 @@ async fn wait_for_agent(state: &AppState, agent_id: &str, attempts: u32) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channels_write_preserves_workspace_registry_instance() {
     let (state, _tmp) = build_state();
-    let app = router_with_agent_ctx(state.clone(), config_channels::root_router());
+    let app = router_with_agent_ctx(state.clone(), config_channels::agent_scoped_router());
 
     wait_for_agent(&state, "default", 40).await;
 
@@ -196,7 +204,7 @@ async fn channels_write_preserves_workspace_registry_instance() {
         .clone()
         .oneshot(req(
             Method::PUT,
-            "/api/config/channels/slack",
+            "/api/agents/default/config/channels/slack",
             Some(json!({"webhook_url": "https://hooks.slack.com/xxx"})),
         ))
         .await

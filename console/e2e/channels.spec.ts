@@ -20,7 +20,9 @@ async function getConsoleConfig(
   request: APIRequestContext,
   base: string,
 ): Promise<SingleChannelConfig> {
-  const response = await request.get(`${base}/api/config/channels/console`);
+  const response = await request.get(
+    `${base}/api/agents/default/config/channels/console`,
+  );
   expect(response.ok()).toBeTruthy();
   return (await response.json()) as SingleChannelConfig;
 }
@@ -30,9 +32,12 @@ async function putConsoleConfig(
   base: string,
   config: SingleChannelConfig,
 ) {
-  const response = await request.put(`${base}/api/config/channels/console`, {
-    data: { ...config, enabled: true },
-  });
+  const response = await request.put(
+    `${base}/api/agents/default/config/channels/console`,
+    {
+      data: { ...config, enabled: true },
+    },
+  );
   expect(response.ok()).toBeTruthy();
 }
 
@@ -59,7 +64,7 @@ test.describe("channels", () => {
     const base = baseURL ?? "http://127.0.0.1:8090";
 
     const typesResponse = await request.get(
-      `${base}/api/config/channels/types`,
+      `${base}/api/agents/default/config/channels/types`,
     );
     expect(typesResponse.ok()).toBeTruthy();
     const types = (await typesResponse.json()) as string[];
@@ -70,7 +75,9 @@ test.describe("channels", () => {
     expect(types).toContain("yuanbao");
     expect(types).not.toContain("weixin");
 
-    const configResponse = await request.get(`${base}/api/config/channels`);
+    const configResponse = await request.get(
+      `${base}/api/agents/default/config/channels`,
+    );
     expect(configResponse.ok()).toBeTruthy();
     const channels = (await configResponse.json()) as ChannelConfig;
 

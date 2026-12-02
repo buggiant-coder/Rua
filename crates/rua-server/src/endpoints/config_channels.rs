@@ -3,7 +3,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use rua_channel::core::{ChannelHealth, ChannelStatus};
 use rua_config::{merge_with_redaction_safety, redact_secrets};
 use serde_json::{Map, Value};
@@ -15,36 +15,8 @@ use crate::endpoints::dto::config::{
 };
 use crate::errors::ApiError;
 use crate::errors::ValidationError;
-use crate::middleware::AgentExtractorContext;
 use crate::qrcode_auth::QRCodeAuthParams;
 use crate::state::AppState;
-
-pub fn root_router() -> Router<AppState> {
-    Router::new()
-        .route(
-            "/config/channels",
-            get(list_channels).put(update_all_channels),
-        )
-        .route("/config/channels/types", get(get_channel_types))
-        .route("/config/channels/schemas", get(get_channel_schemas))
-        .route(
-            "/config/channels/{channel_name}",
-            get(get_channel).put(update_channel),
-        )
-        .route(
-            "/config/channels/{channel_name}/health",
-            get(get_channel_health),
-        )
-        .route(
-            "/config/channels/{channel_name}/restart",
-            post(restart_channel),
-        )
-        .route("/config/channels/{channel}/qrcode", get(get_qrcode))
-        .route(
-            "/config/channels/{channel}/qrcode/status",
-            get(get_qrcode_status),
-        )
-}
 
 pub fn agent_scoped_router() -> Router<AppState> {
     Router::new()
@@ -127,10 +99,6 @@ struct ChannelRestartResponse {
     channel: String,
     status: &'static str,
     detail: String,
-}
-
-fn resolve_agent_id(agent_id: Option<&str>) -> &str {
-    agent_id.unwrap_or("default")
 }
 
 fn channel_enabled(map: &Map<String, Value>, channel_name: &str) -> bool {
@@ -538,8 +506,8 @@ async fn write_channels_value(
     Ok(())
 }
 
-async fn list_channels_async(state: &AppState, agent_id: Option<&str>) -> Response {
-    let aid = resolve_agent_id(agent_id);
+async fn list_channels_async(state: &AppState, agent_id: &str) -> Response {
+    let aid = agent_id;
     let map = match read_channels_map(state, aid).await {
         Ok(m) => m,
         Err(e) => return e.into_response(),
@@ -555,14 +523,14 @@ async fn channel_schemas_async() -> Response {
 
 async fn update_all_channels_for(
     state: &AppState,
-    agent_id: Option<&str>,
+    agent_id: &str,
     body: Map<String, Value>,
 ) -> Response {
     if let Err(e) = validate_channels_map(&body) {
         return e.into_response();
     }
 
-    let aid = resolve_agent_id(agent_id);
+    let aid = agent_id;
     let channels_value = Value::Object(body);
     if let Err(e) = write_channels_value(state, aid, channels_value.clone()).await {
         return e.into_response();
@@ -570,8 +538,8 @@ async fn update_all_channels_for(
     list_channels_async(state, agent_id).await
 }
 
-async fn get_channel_for(state: &AppState, agent_id: Option<&str>, channel_name: &str) -> Response {
-    let aid = resolve_agent_id(agent_id);
+async fn get_channel_for(state: &AppState, agent_id: &str, channel_name: &str) -> Response {
+    let aid = agent_id;
     let map = match read_channels_map(state, aid).await {
         Ok(m) => m,
         Err(e) => return e.into_response(),
@@ -585,11 +553,11 @@ async fn get_channel_for(state: &AppState, agent_id: Option<&str>, channel_name:
 
 async fn update_channel_for(
     state: &AppState,
-    agent_id: Option<&str>,
+    agent_id: &str,
     channel_name: &str,
     config: Value,
 ) -> Response {
-    let aid = resolve_agent_id(agent_id);
+    let aid = agent_id;
 
     let existing_map = match read_channels_map(state, aid).await {
         Ok(map) => map,
@@ -695,12 +663,8 @@ async fn update_channel_for(
     (StatusCode::OK, Json(redact_secrets(&save_config))).into_response()
 }
 
-async fn get_channel_health_for(
-    state: &AppState,
-    agent_id: Option<&str>,
-    channel_name: &str,
-) -> Response {
-    let aid = resolve_agent_id(agent_id);
+async fn get_channel_health_for(state: &AppState, agent_id: &str, channel_name: &str) -> Response {
+    let aid = agent_id;
     let map = match read_channels_map(state, aid).await {
         Ok(m) => backfill_builtin_defaults(m),
         Err(e) => return e.into_response(),
@@ -770,12 +734,8 @@ async fn get_channel_health_for(
     Json(disabled_health_payload(channel_name)).into_response()
 }
 
-async fn restart_channel_for(
-    state: &AppState,
-    agent_id: Option<&str>,
-    channel_name: &str,
-) -> Response {
-    let aid = resolve_agent_id(agent_id);
+async fn restart_channel_for(state: &AppState, agent_id: &str, channel_name: &str) -> Response {
+    let aid = agent_id;
     let map = match read_channels_map(state, aid).await {
         Ok(m) => backfill_builtin_defaults(m),
         Err(e) => return e.into_response(),
@@ -836,137 +796,11 @@ async fn restart_channel_for(
     .into_response()
 }
 
-async fn list_channels(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-) -> Response {
-    list_channels_async(&state, Some(&ctx.agent_id)).await
-}
-
-async fn update_all_channels(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Json(body): Json<Map<String, Value>>,
-) -> Response {
-    update_all_channels_for(&state, Some(&ctx.agent_id), body).await
-}
-
-async fn get_channel_types(
-    State(_state): State<AppState>,
-    Extension(_ctx): Extension<AgentExtractorContext>,
-) -> Response {
-    (StatusCode::OK, Json(builtin_channel_types())).into_response()
-}
-
-async fn get_channel_schemas(
-    State(_state): State<AppState>,
-    Extension(_ctx): Extension<AgentExtractorContext>,
-) -> Response {
-    channel_schemas_async().await
-}
-
-async fn get_channel(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(channel_name): Path<String>,
-) -> Response {
-    get_channel_for(&state, Some(&ctx.agent_id), &channel_name).await
-}
-
-async fn update_channel(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(channel_name): Path<String>,
-    Json(body): Json<Value>,
-) -> Response {
-    update_channel_for(&state, Some(&ctx.agent_id), &channel_name, body).await
-}
-
-async fn get_channel_health(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(channel_name): Path<String>,
-) -> Response {
-    get_channel_health_for(&state, Some(&ctx.agent_id), &channel_name).await
-}
-
-async fn restart_channel(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(channel_name): Path<String>,
-) -> Response {
-    restart_channel_for(&state, Some(&ctx.agent_id), &channel_name).await
-}
-
-async fn get_qrcode(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(channel): Path<String>,
-    Query(query): Query<QrCodeQuery>,
-) -> Response {
-    let handler = match state.qrcode_registry.get(&channel).await {
-        Some(h) => h,
-        None => {
-            return ApiError::NotFound(format!("QR code not supported for channel: {channel}"))
-                .into_response();
-        }
-    };
-    let params = QRCodeAuthParams {
-        domain: query.domain,
-    };
-    match handler
-        .fetch_qrcode_with_params(&ctx.agent_id, &params)
-        .await
-    {
-        Ok(result) => {
-            let qrcode_img = match crate::qrcode_image::generate_qrcode_image(&result.scan_url) {
-                Ok(img) => img,
-                Err(e) => return e.into_response(),
-            };
-            Json(serde_json::json!({
-                "qrcode_img": qrcode_img,
-                "poll_token": result.poll_token,
-            }))
-            .into_response()
-        }
-        Err(e) => e.into_response(),
-    }
-}
-
-async fn get_qrcode_status(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(channel): Path<String>,
-    Query(query): Query<QrCodeStatusQuery>,
-) -> Response {
-    let handler = match state.qrcode_registry.get(&channel).await {
-        Some(h) => h,
-        None => {
-            return ApiError::NotFound(format!("QR code not supported for channel: {channel}"))
-                .into_response();
-        }
-    };
-    let params = QRCodeAuthParams {
-        domain: query.domain,
-    };
-    match handler
-        .poll_status_with_params(&query.token, &ctx.agent_id, &params)
-        .await
-    {
-        Ok(result) => Json(serde_json::json!({
-            "status": result.status,
-            "credentials": result.credentials,
-        }))
-        .into_response(),
-        Err(e) => e.into_response(),
-    }
-}
-
 async fn list_channels_agent(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
 ) -> Response {
-    list_channels_async(&state, Some(&agent_id)).await
+    list_channels_async(&state, &agent_id).await
 }
 
 async fn update_all_channels_agent(
@@ -974,7 +808,7 @@ async fn update_all_channels_agent(
     Path(agent_id): Path<String>,
     Json(body): Json<Map<String, Value>>,
 ) -> Response {
-    update_all_channels_for(&state, Some(&agent_id), body).await
+    update_all_channels_for(&state, &agent_id, body).await
 }
 
 async fn get_channel_types_agent(
@@ -995,7 +829,7 @@ async fn get_channel_agent(
     State(state): State<AppState>,
     Path((agent_id, channel_name)): Path<(String, String)>,
 ) -> Response {
-    get_channel_for(&state, Some(&agent_id), &channel_name).await
+    get_channel_for(&state, &agent_id, &channel_name).await
 }
 
 async fn update_channel_agent(
@@ -1003,21 +837,21 @@ async fn update_channel_agent(
     Path((agent_id, channel_name)): Path<(String, String)>,
     Json(body): Json<Value>,
 ) -> Response {
-    update_channel_for(&state, Some(&agent_id), &channel_name, body).await
+    update_channel_for(&state, &agent_id, &channel_name, body).await
 }
 
 async fn get_channel_health_agent(
     State(state): State<AppState>,
     Path((agent_id, channel_name)): Path<(String, String)>,
 ) -> Response {
-    get_channel_health_for(&state, Some(&agent_id), &channel_name).await
+    get_channel_health_for(&state, &agent_id, &channel_name).await
 }
 
 async fn restart_channel_agent(
     State(state): State<AppState>,
     Path((agent_id, channel_name)): Path<(String, String)>,
 ) -> Response {
-    restart_channel_for(&state, Some(&agent_id), &channel_name).await
+    restart_channel_for(&state, &agent_id, &channel_name).await
 }
 
 async fn get_qrcode_agent(

@@ -17,14 +17,6 @@ pub struct CompatRouteEntry {
 
 pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
     CompatRouteEntry {
-        surface: "config_channels",
-        status: CompatRouteStatus::Active,
-        compat_routes: &["/api/config/channels/**"],
-        canonical_routes: &["/api/agents/{agentId}/config/channels/**"],
-        retention_reason: "Desktop WebUI and Python-compatible channel configuration still include root-scoped calls that bind to the request's extracted/default agent.",
-        exit_condition: "Remove after channel settings clients send agent-scoped paths only and contract_channels_http has no root route coverage.",
-    },
-    CompatRouteEntry {
         surface: "acp",
         status: CompatRouteStatus::Active,
         compat_routes: &["/api/acp/**"],
@@ -59,14 +51,6 @@ pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
         exit_condition: "Remove after cron clients and contract_cron_http use only /api/agents/{agentId}/cron/**.",
     },
     CompatRouteEntry {
-        surface: "config",
-        status: CompatRouteStatus::Active,
-        compat_routes: &["/api/config"],
-        canonical_routes: &["/api/agents/{agentId}/config"],
-        retention_reason: "Global config get/put is kept for Python-compatible clients while agent-scoped config remains the canonical per-agent route.",
-        exit_condition: "Remove after config clients and contract_config_http use only /api/agents/{agentId}/config or explicit global-only endpoints.",
-    },
-    CompatRouteEntry {
         surface: "security_approvals",
         status: CompatRouteStatus::Active,
         compat_routes: &[
@@ -87,7 +71,7 @@ pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
             "/api/channels/dingtalk/webhook/**",
         ],
         retention_reason: "Existing DingTalk robot callback URLs are hard to rotate immediately and must continue to reach the channel webhook adapter.",
-        exit_condition: "Remove after deployment docs and all configured DingTalk robot callback URLs use the channel- or channels-prefixed webhook route.",
+        exit_condition: "Remove after deployment docs and all DingTalk robot callback URLs use the channel- or channels-prefixed webhook route.",
     },
     CompatRouteEntry {
         surface: "voice_asr",
