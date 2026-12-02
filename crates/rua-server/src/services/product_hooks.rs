@@ -10,6 +10,7 @@ use crate::services::scope_composition::{
 };
 
 pub const CHAT_HOOK_CONFIGURATION_META_KEY: &str = "hook_configuration";
+pub const HOOK_EXECUTION_PLAN_METADATA_KEY: &str = "hook_execution_plan";
 pub const NATIVE_TERMINAL_DEFINITION_ID: &str = "rua:native/turn-terminal-audit";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -248,6 +249,44 @@ impl ChatHookConfiguration {
     }
 }
 
+/// The immutable Hook-facing projection of a claimed Chat configuration.
+///
+/// Conversation Authority captures this once when it claims a Turn. Driver,
+/// Tool and Hook boundaries receive this plan instead of asking Hooks for a
+/// second mutable configuration.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct HookExecutionPlan {
+    pub configuration_epoch: String,
+    pub selected_agent_id: String,
+    pub definition_revisions: Vec<String>,
+    pub effective_hooks: Vec<ResolvedHookBinding>,
+    #[serde(default)]
+    pub execution_requirements: Vec<HookExecutionRequirement>,
+}
+
+impl ChatHookConfiguration {
+    pub fn hook_execution_plan(&self) -> HookExecutionPlan {
+        HookExecutionPlan {
+            configuration_epoch: self.epoch.clone(),
+            selected_agent_id: self.selected_agent_id.clone(),
+            definition_revisions: self.definition_revisions.clone(),
+            effective_hooks: self.effective_hooks.clone(),
+            execution_requirements: self.execution_requirements.clone(),
+        }
+    }
+}
+
+pub fn hook_execution_plan_from_metadata(
+    metadata: &std::collections::HashMap<String, serde_json::Value>,
+) -> Result<Option<HookExecutionPlan>, String> {
+    metadata
+        .get(HOOK_EXECUTION_PLAN_METADATA_KEY)
+        .cloned()
+        .map(serde_json::from_value)
+        .transpose()
+        .map_err(|error| format!("invalid Hook execution plan: {error}"))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChatConfigurationPreview {
     pub current: ChatHookConfiguration,
@@ -342,9 +381,6 @@ pub struct ProductHookService {
     agent_activations: RwLock<HashMap<String, HashSet<String>>>,
     project_bindings: RwLock<HashMap<String, Vec<HookBinding>>>,
     chat_bindings: RwLock<HashMap<ChatAddress, Vec<HookBinding>>>,
-    chat_configurations: RwLock<HashMap<ChatAddress, ChatHookConfiguration>>,
-    configuration_previews: RwLock<HashMap<ChatAddress, ChatConfigurationPreview>>,
-    frozen_turns: RwLock<HashMap<(ChatAddress, String), ChatHookConfiguration>>,
     runs: RwLock<Vec<HookRunView>>,
     contributions: RwLock<Vec<ProductHookContributionView>>,
 }
@@ -380,9 +416,6 @@ impl Default for ProductHookService {
             agent_activations: RwLock::new(HashMap::new()),
             project_bindings: RwLock::new(HashMap::new()),
             chat_bindings: RwLock::new(HashMap::new()),
-            chat_configurations: RwLock::new(HashMap::new()),
-            configuration_previews: RwLock::new(HashMap::new()),
-            frozen_turns: RwLock::new(HashMap::new()),
             runs: RwLock::new(Vec::new()),
             contributions: RwLock::new(Vec::new()),
         }
@@ -1049,83 +1082,14 @@ impl ProductHookService {
             .insert(address.clone(), bindings);
     }
 
-    pub async fn chat_configuration(&self, address: &ChatAddress) -> Option<ChatHookConfiguration> {
-        self.chat_configurations.read().await.get(address).cloned()
-    }
-
-    pub async fn store_configuration_preview(
-        &self,
-        address: &ChatAddress,
-        preview: ChatConfigurationPreview,
-    ) {
-        self.configuration_previews
-            .write()
-            .await
-            .insert(address.clone(), preview);
-    }
-
-    pub async fn configuration_preview(
-        &self,
-        address: &ChatAddress,
-        epoch: &str,
-    ) -> Option<ChatConfigurationPreview> {
-        self.configuration_previews
-            .read()
-            .await
-            .get(address)
-            .filter(|preview| preview.candidate.epoch == epoch)
-            .cloned()
-    }
-
-    pub async fn adopt_chat_configuration(
-        &self,
-        address: &ChatAddress,
-        configuration: ChatHookConfiguration,
-    ) {
-        let mut configurations = self.chat_configurations.write().await;
-        if configurations.get(address) == Some(&configuration) {
-            return;
-        }
-        configurations.insert(address.clone(), configuration);
-        drop(configurations);
-        self.configuration_previews.write().await.remove(address);
-    }
-
-    pub async fn freeze_turn(&self, address: &ChatAddress, turn_id: &str) {
-        let snapshot = self.chat_configurations.read().await.get(address).cloned();
-        if let Some(snapshot) = snapshot {
-            self.frozen_turns
-                .write()
-                .await
-                .insert((address.clone(), turn_id.to_string()), snapshot);
-        }
-    }
-
-    pub async fn frozen_turn_configuration(
-        &self,
-        address: &ChatAddress,
-        turn_id: &str,
-    ) -> Option<ChatHookConfiguration> {
-        self.frozen_turns
-            .read()
-            .await
-            .get(&(address.clone(), turn_id.to_string()))
-            .cloned()
-    }
-
     pub async fn observe_terminal(
         &self,
         address: &ChatAddress,
         turn_id: &str,
+        plan: &HookExecutionPlan,
         completed_at: Option<&str>,
     ) {
-        let frozen = self
-            .frozen_turns
-            .write()
-            .await
-            .remove(&(address.clone(), turn_id.to_string()));
-        let Some(frozen) = frozen else { return };
-        if !frozen
+        if !plan
             .definition_revisions
             .iter()
             .any(|revision| revision == &format!("{NATIVE_TERMINAL_DEFINITION_ID}@v1"))
@@ -1135,7 +1099,7 @@ impl ProductHookService {
         let now = chrono::Utc::now().to_rfc3339();
         self.runs.write().await.push(HookRunView {
             invocation_id: format!("hook-run-{}", uuid::Uuid::new_v4()),
-            agent_id: frozen.selected_agent_id,
+            agent_id: plan.selected_agent_id.clone(),
             chat_id: address.chat_id().as_str().to_string(),
             turn_id: turn_id.to_string(),
             event: "turn.terminal".to_string(),

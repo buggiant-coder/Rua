@@ -29,6 +29,7 @@ pub struct CandidateCompletion {
     pub candidate: serde_json::Value,
     pub cancellation: CancellationToken,
     pub remaining_budget: Duration,
+    pub hook_execution_plan: Option<crate::services::product_hooks::HookExecutionPlan>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -62,7 +63,6 @@ pub trait CandidateCompletionInvoker: Send + Sync {
 }
 
 pub struct CandidateCompletionRuntime {
-    hooks: Arc<ProductHookService>,
     invoker: Arc<dyn CandidateCompletionInvoker>,
 }
 
@@ -233,35 +233,31 @@ impl CandidateCompletionInvoker for HandlerExecutorCandidateCompletionInvoker {
 
 impl CandidateCompletionRuntime {
     pub fn new(
-        hooks: Arc<ProductHookService>,
+        _hooks: Arc<ProductHookService>,
         invoker: Arc<dyn CandidateCompletionInvoker>,
     ) -> Self {
-        Self { hooks, invoker }
+        Self { invoker }
     }
 
-    pub async fn has_before_completion_hooks(&self, address: &ChatAddress, turn_id: &str) -> bool {
-        self.hooks
-            .frozen_turn_configuration(address, turn_id)
-            .await
-            .is_some_and(|frozen| {
-                frozen
-                    .effective_hooks
-                    .iter()
-                    .any(|hook| hook.event == "turn.before_completion")
-            })
-    }
-
-    pub async fn validate_driver_compatibility(
+    pub fn has_before_completion_hooks(
         &self,
-        address: &ChatAddress,
-        turn_id: &str,
+        plan: &crate::services::product_hooks::HookExecutionPlan,
+    ) -> bool {
+        plan.effective_hooks
+            .iter()
+            .any(|hook| hook.event == "turn.before_completion")
+    }
+
+    pub fn validate_driver_compatibility(
+        &self,
+        plan: Option<&crate::services::product_hooks::HookExecutionPlan>,
         driver_capability: DriverCompletionCapability,
     ) -> Result<(), String> {
-        let Some(frozen) = self.hooks.frozen_turn_configuration(address, turn_id).await else {
+        let Some(plan) = plan else {
             return Ok(());
         };
         if driver_capability == DriverCompletionCapability::AcceptOnly
-            && has_continuation_capable_hook(&frozen)
+            && has_continuation_capable_hook(plan)
         {
             return Err(
                 "accept-only Driver is incompatible with continuation-capable turn.before_completion Hooks"
@@ -282,11 +278,7 @@ impl CandidateCompletionRuntime {
                 diagnostics: vec!["shared Turn budget is exhausted".to_string()],
             };
         }
-        let Some(frozen) = self
-            .hooks
-            .frozen_turn_configuration(&completion.address, &completion.turn_id)
-            .await
-        else {
+        let Some(frozen) = completion.hook_execution_plan.as_ref() else {
             return CompletionDisposition::Accept;
         };
         if completion.driver_capability == DriverCompletionCapability::AcceptOnly
@@ -390,7 +382,7 @@ impl CandidateCompletionRuntime {
 }
 
 fn has_continuation_capable_hook(
-    frozen: &crate::services::product_hooks::ChatHookConfiguration,
+    frozen: &crate::services::product_hooks::HookExecutionPlan,
 ) -> bool {
     frozen.execution_requirements.iter().any(|requirement| {
         requirement

@@ -5,8 +5,8 @@ use react_agent::{ToolObservationEvent, ToolObservationInvocation, ToolObserverB
 use rua_core::ChatAddress;
 use rua_server::services::product_hook_execution::HandlerExecutionResult;
 use rua_server::services::product_hooks::{
-    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionRequirement,
-    HookHandlerView, ProductHookService,
+    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionPlan,
+    HookExecutionRequirement, HookHandlerView, ProductHookService,
 };
 use rua_server::services::product_tool_observer::{
     ProductToolObserverBoundaryImpl, ProductToolObserverInvoker,
@@ -54,6 +54,7 @@ async fn boundary_for(
     Arc<ProductHookService>,
     ChatAddress,
     Arc<RecordingInvoker>,
+    HookExecutionPlan,
 ) {
     let hooks = Arc::new(ProductHookService::new());
     let agent_id = "observer-agent";
@@ -109,10 +110,7 @@ async fn boundary_for(
         )
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, configuration)
-        .await;
-    hooks.freeze_turn(&address, "turn-a").await;
+    let plan = configuration.hook_execution_plan();
     let invoker = Arc::new(RecordingInvoker {
         calls: Mutex::new(Vec::new()),
     });
@@ -121,10 +119,15 @@ async fn boundary_for(
         hooks,
         address,
         invoker,
+        plan,
     )
 }
 
-fn invocation(address: &ChatAddress, event: ToolObservationEvent) -> ToolObservationInvocation {
+fn invocation(
+    address: &ChatAddress,
+    plan: &HookExecutionPlan,
+    event: ToolObservationEvent,
+) -> ToolObservationInvocation {
     ToolObservationInvocation {
         event,
         call: agent_types::ToolCall::new("call-a", "echo", serde_json::json!({})),
@@ -142,16 +145,20 @@ fn invocation(address: &ChatAddress, event: ToolObservationEvent) -> ToolObserva
                 serde_json::to_value(address).unwrap(),
             ),
             ("turn_id".to_string(), serde_json::json!("turn-a")),
+            (
+                rua_server::services::product_hooks::HOOK_EXECUTION_PLAN_METADATA_KEY.to_string(),
+                serde_json::to_value(plan).unwrap(),
+            ),
         ]),
     }
 }
 
 #[tokio::test]
 async fn after_observers_all_run_and_store_only_typed_contributions() {
-    let (boundary, hooks, address, invoker) = boundary_for("tool.after").await;
+    let (boundary, hooks, address, invoker, plan) = boundary_for("tool.after").await;
     let contributions = boundary
         .observe(
-            invocation(&address, ToolObservationEvent::After),
+            invocation(&address, &plan, ToolObservationEvent::After),
             CancellationToken::new(),
         )
         .await
@@ -171,10 +178,10 @@ async fn after_observers_all_run_and_store_only_typed_contributions() {
 
 #[tokio::test]
 async fn failed_observers_receive_failure_without_changing_it() {
-    let (boundary, hooks, address, invoker) = boundary_for("tool.failed").await;
+    let (boundary, hooks, address, invoker, plan) = boundary_for("tool.failed").await;
     let contributions = boundary
         .observe(
-            invocation(&address, ToolObservationEvent::Failed),
+            invocation(&address, &plan, ToolObservationEvent::Failed),
             CancellationToken::new(),
         )
         .await

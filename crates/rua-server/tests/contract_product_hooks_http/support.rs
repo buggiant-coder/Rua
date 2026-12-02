@@ -8,7 +8,7 @@ use serde_json::Value;
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use rua_server::endpoints::{agents, chats, plugins, product_hooks};
+use rua_server::endpoints::{agents, chats, plugins, product_hooks, projects};
 use rua_server::middleware::agent_context_middleware;
 use rua_server::{AppState, ServerProfile};
 
@@ -25,7 +25,8 @@ pub fn build_app() -> TestApp {
         .merge(agents::router())
         .merge(chats::router())
         .merge(plugins::router())
-        .merge(product_hooks::router());
+        .merge(product_hooks::router())
+        .merge(projects::router());
     let app = Router::new()
         .nest("/api", api)
         .layer(axum::middleware::from_fn_with_state(
@@ -179,8 +180,8 @@ pub async fn seed_materialized_chat(test: &TestApp, agent_id: &str, name: &str) 
         .await
         .unwrap();
     test.state
-        .product_hooks
-        .adopt_chat_configuration(&address, configuration)
+        .conversation_input_intake
+        .set_chat_configuration(&address, configuration)
         .await;
     draft["meta"] =
         serde_json::to_value(store.load_chat_header(&id).await.unwrap().unwrap().extra).unwrap();

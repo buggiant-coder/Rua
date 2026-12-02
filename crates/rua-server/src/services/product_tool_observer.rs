@@ -93,10 +93,9 @@ impl ToolObserverBoundary for ProductToolObserverBoundaryImpl {
         let Some((address, turn_id)) = observation_identity(&invocation)? else {
             return Ok(Vec::new());
         };
-        let Some(frozen) = self
-            .hooks
-            .frozen_turn_configuration(&address, &turn_id)
-            .await
+        let Some(frozen) =
+            crate::services::product_hooks::hook_execution_plan_from_metadata(&invocation.metadata)
+                .map_err(|diagnostic| ToolObserverFailure { diagnostic })?
         else {
             return Ok(Vec::new());
         };

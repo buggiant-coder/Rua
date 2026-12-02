@@ -58,10 +58,9 @@ impl PermissionRequestBoundary for ProductPermissionRequestBoundary {
         let Some((address, turn_id)) = identity(&invocation)? else {
             return Ok(PermissionHookDecision::NoDecision);
         };
-        let Some(frozen) = self
-            .hooks
-            .frozen_turn_configuration(&address, &turn_id)
-            .await
+        let Some(frozen) =
+            crate::services::product_hooks::hook_execution_plan_from_metadata(&invocation.metadata)
+                .map_err(|diagnostic| PermissionHookFailure { diagnostic })?
         else {
             return Ok(PermissionHookDecision::NoDecision);
         };

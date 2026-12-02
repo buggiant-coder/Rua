@@ -13,8 +13,8 @@ use rua_server::services::console_chat::{
 use rua_server::services::conversation_authority::ConversationDriverKind;
 use rua_server::services::product_hook_execution::HandlerExecutionResult;
 use rua_server::services::product_hooks::{
-    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionRequirement,
-    HookHandlerView, ProductHookService,
+    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionPlan,
+    HookExecutionRequirement, HookHandlerView, ProductHookService,
 };
 use tokio_util::sync::CancellationToken;
 
@@ -49,6 +49,7 @@ async fn frozen_runtime(
     Arc<RecordingInvoker>,
     CandidateCompletionRuntime,
     ChatAddress,
+    HookExecutionPlan,
 ) {
     let hooks = Arc::new(ProductHookService::new());
     let agent_id = "candidate-agent";
@@ -104,20 +105,18 @@ async fn frozen_runtime(
         )
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, configuration)
-        .await;
-    hooks.freeze_turn(&address, "turn-a").await;
+    let plan = configuration.hook_execution_plan();
     let invoker = Arc::new(RecordingInvoker {
         calls: Mutex::new(Vec::new()),
         outcomes,
     });
     let runtime = CandidateCompletionRuntime::new(hooks.clone(), invoker.clone());
-    (hooks, invoker, runtime, address)
+    (hooks, invoker, runtime, address, plan)
 }
 
 fn completion(
     address: &ChatAddress,
+    plan: &HookExecutionPlan,
     driver_capability: DriverCompletionCapability,
 ) -> CandidateCompletion {
     CandidateCompletion {
@@ -127,12 +126,13 @@ fn completion(
         candidate: serde_json::json!({"response": "Done"}),
         cancellation: CancellationToken::new(),
         remaining_budget: Duration::from_secs(30),
+        hook_execution_plan: Some(plan.clone()),
     }
 }
 
 #[tokio::test]
 async fn all_frozen_hooks_run_in_order_and_any_continuation_keeps_the_same_turn() {
-    let (hooks, invoker, runtime, address) = frozen_runtime(vec![
+    let (_hooks, invoker, runtime, address, plan) = frozen_runtime(vec![
         Ok(serde_json::json!({"action": "accept"})),
         Ok(serde_json::json!({
             "action": "continue",
@@ -140,12 +140,12 @@ async fn all_frozen_hooks_run_in_order_and_any_continuation_keeps_the_same_turn(
         })),
     ])
     .await;
-    let chat_before = hooks.chat_configuration(&address).await;
-    let turn_before = hooks.frozen_turn_configuration(&address, "turn-a").await;
+    let plan_before = plan.clone();
 
     let result = runtime
         .evaluate(completion(
             &address,
+            &plan,
             DriverCompletionCapability::Continuable,
         ))
         .await;
@@ -166,23 +166,23 @@ async fn all_frozen_hooks_run_in_order_and_any_continuation_keeps_the_same_turn(
         contexts[0].content,
         serde_json::json!({"instruction": "Verify the final answer."})
     );
-    assert_eq!(hooks.chat_configuration(&address).await, chat_before);
-    assert_eq!(
-        hooks.frozen_turn_configuration(&address, "turn-a").await,
-        turn_before
-    );
+    assert_eq!(plan, plan_before);
 }
 
 #[tokio::test]
 async fn accept_only_driver_rejects_continuation_capable_configuration_before_invocation() {
-    let (_hooks, invoker, runtime, address) = frozen_runtime(vec![
+    let (_hooks, invoker, runtime, address, plan) = frozen_runtime(vec![
         Ok(serde_json::json!({"action": "accept"})),
         Ok(serde_json::json!({"action": "accept"})),
     ])
     .await;
 
     let result = runtime
-        .evaluate(completion(&address, DriverCompletionCapability::AcceptOnly))
+        .evaluate(completion(
+            &address,
+            &plan,
+            DriverCompletionCapability::AcceptOnly,
+        ))
         .await;
 
     let CompletionDisposition::Failed { diagnostics } = result else {
@@ -194,7 +194,7 @@ async fn accept_only_driver_rejects_continuation_capable_configuration_before_in
 
 #[tokio::test]
 async fn hook_failure_is_diagnostic_and_never_accept_or_continuation() {
-    let (_hooks, invoker, runtime, address) = frozen_runtime(vec![
+    let (_hooks, invoker, runtime, address, plan) = frozen_runtime(vec![
         Err("hook crashed".to_string()),
         Ok(serde_json::json!({
             "action": "continue",
@@ -206,6 +206,7 @@ async fn hook_failure_is_diagnostic_and_never_accept_or_continuation() {
     let result = runtime
         .evaluate(completion(
             &address,
+            &plan,
             DriverCompletionCapability::Continuable,
         ))
         .await;
@@ -221,12 +222,12 @@ async fn hook_failure_is_diagnostic_and_never_accept_or_continuation() {
 #[tokio::test]
 async fn cancellation_and_exhausted_budget_override_hooks_without_invocation() {
     for exhausted in [false, true] {
-        let (_hooks, invoker, runtime, address) = frozen_runtime(vec![
+        let (_hooks, invoker, runtime, address, plan) = frozen_runtime(vec![
             Ok(serde_json::json!({"action": "accept"})),
             Ok(serde_json::json!({"action": "accept"})),
         ])
         .await;
-        let mut candidate = completion(&address, DriverCompletionCapability::Continuable);
+        let mut candidate = completion(&address, &plan, DriverCompletionCapability::Continuable);
         if exhausted {
             candidate.remaining_budget = Duration::ZERO;
         } else {
@@ -245,7 +246,7 @@ async fn cancellation_and_exhausted_budget_override_hooks_without_invocation() {
 
 #[tokio::test]
 async fn all_accept_outcomes_accept_candidate_completion() {
-    let (_hooks, invoker, runtime, address) = frozen_runtime(vec![
+    let (_hooks, invoker, runtime, address, plan) = frozen_runtime(vec![
         Ok(serde_json::json!({"action": "accept"})),
         Ok(serde_json::json!({"action": "accept"})),
     ])
@@ -254,6 +255,7 @@ async fn all_accept_outcomes_accept_candidate_completion() {
     let result = runtime
         .evaluate(completion(
             &address,
+            &plan,
             DriverCompletionCapability::Continuable,
         ))
         .await;

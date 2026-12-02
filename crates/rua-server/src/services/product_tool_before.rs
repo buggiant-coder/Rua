@@ -26,7 +26,6 @@ pub trait ProductToolBeforeInvoker: Send + Sync {
 }
 
 pub struct ProductToolBeforeBoundary {
-    hooks: Arc<ProductHookService>,
     invoker: Arc<dyn ProductToolBeforeInvoker>,
 }
 
@@ -198,8 +197,11 @@ impl ProductToolBeforeInvoker for HandlerExecutorProductInvoker {
 }
 
 impl ProductToolBeforeBoundary {
-    pub fn new(hooks: Arc<ProductHookService>, invoker: Arc<dyn ProductToolBeforeInvoker>) -> Self {
-        Self { hooks, invoker }
+    pub fn new(
+        _hooks: Arc<ProductHookService>,
+        invoker: Arc<dyn ProductToolBeforeInvoker>,
+    ) -> Self {
+        Self { invoker }
     }
 }
 
@@ -210,7 +212,7 @@ impl ToolBeforeBoundary for ProductToolBeforeBoundary {
         mut invocation: ToolBeforeInvocation,
         cancellation: CancellationToken,
     ) -> Result<ToolBeforeOutcome, ToolBeforeFailure> {
-        let Some(address) = invocation
+        let Some(_address) = invocation
             .metadata
             .get(rua_agent::hooks::SECURITY_CHAT_ADDRESS_METADATA_KEY)
             .cloned()
@@ -220,18 +222,17 @@ impl ToolBeforeBoundary for ProductToolBeforeBoundary {
         else {
             return Ok(ToolBeforeOutcome::Continue(Box::new(invocation.call)));
         };
-        let Some(turn_id) = invocation
+        if !invocation
             .metadata
             .get("turn_id")
             .and_then(serde_json::Value::as_str)
-            .filter(|value| !value.is_empty())
-        else {
+            .is_some_and(|value| !value.is_empty())
+        {
             return Ok(ToolBeforeOutcome::Continue(Box::new(invocation.call)));
-        };
-        let Some(frozen) = self
-            .hooks
-            .frozen_turn_configuration(&address, turn_id)
-            .await
+        }
+        let Some(frozen) =
+            crate::services::product_hooks::hook_execution_plan_from_metadata(&invocation.metadata)
+                .map_err(failure)?
         else {
             return Ok(ToolBeforeOutcome::Continue(Box::new(invocation.call)));
         };

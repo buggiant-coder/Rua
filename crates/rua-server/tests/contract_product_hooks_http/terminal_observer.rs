@@ -6,8 +6,8 @@ use rua_server::services::conversation_authority::ConversationTurnTerminalFact;
 use rua_server::services::conversation_authority_placement::ConversationAuthorityEpoch;
 use rua_server::services::product_hook_execution::HandlerExecutionResult;
 use rua_server::services::product_hooks::{
-    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionRequirement,
-    HookHandlerView, ProductHookService,
+    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionPlan,
+    HookExecutionRequirement, HookHandlerView, ProductHookService,
 };
 use rua_server::services::terminal_observer::{TerminalObserverInvoker, TerminalObserverRuntime};
 use tokio_util::sync::CancellationToken;
@@ -44,6 +44,7 @@ async fn runtime() -> (
     TerminalObserverRuntime,
     Arc<RecordingInvoker>,
     ConversationTurnTerminalFact,
+    HookExecutionPlan,
 ) {
     let hooks = Arc::new(ProductHookService::new());
     let agent_id = "terminal-agent";
@@ -99,10 +100,7 @@ async fn runtime() -> (
         )
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, configuration)
-        .await;
-    hooks.freeze_turn(&address, "turn-a").await;
+    let plan = configuration.hook_execution_plan();
     let invoker = Arc::new(RecordingInvoker {
         calls: Mutex::new(Vec::new()),
     });
@@ -118,15 +116,18 @@ async fn runtime() -> (
             authority_epoch: ConversationAuthorityEpoch::from_parts(1, 0, [0; 8]),
             device_delivery_id: None,
         },
+        plan,
     )
 }
 
 #[tokio::test]
 async fn all_terminal_observers_run_and_failure_cannot_change_the_fact() {
-    let (runtime, invoker, terminal) = runtime().await;
+    let (runtime, invoker, terminal, plan) = runtime().await;
     let original = terminal.clone();
 
-    let diagnostics = runtime.observe(&terminal, CancellationToken::new()).await;
+    let diagnostics = runtime
+        .observe(&terminal, &plan, CancellationToken::new())
+        .await;
 
     assert_eq!(terminal, original);
     assert_eq!(invoker.calls.lock().unwrap().len(), 2);
@@ -136,12 +137,12 @@ async fn all_terminal_observers_run_and_failure_cannot_change_the_fact() {
 
 #[tokio::test]
 async fn cancellation_cancels_hook_work_without_touching_terminal_fact() {
-    let (runtime, invoker, terminal) = runtime().await;
+    let (runtime, invoker, terminal, plan) = runtime().await;
     let original = terminal.clone();
     let cancellation = CancellationToken::new();
     cancellation.cancel();
 
-    let diagnostics = runtime.observe(&terminal, cancellation).await;
+    let diagnostics = runtime.observe(&terminal, &plan, cancellation).await;
 
     assert_eq!(terminal, original);
     assert!(invoker.calls.lock().unwrap().is_empty());

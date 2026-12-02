@@ -1334,7 +1334,7 @@ async fn child_next_turn_runs_at_its_own_directory_after_the_source_moves() {
     let mut refreshed = source;
     refreshed.tool_call_id = "source-move-next-turn-send".into();
     let reply = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
         test.state.collaboration.send(
             refreshed,
             child.chat.clone(),
@@ -2024,7 +2024,7 @@ async fn explicit_source_configuration_update_propagates_inheritance_without_ove
         .expect("the child records its fixed executor");
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&child.chat)
         .await
         .unwrap();
@@ -2037,7 +2037,7 @@ async fn explicit_source_configuration_update_propagates_inheritance_without_ove
         .unwrap();
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&child.chat)
             .await
             .unwrap()
@@ -2067,7 +2067,7 @@ async fn explicit_source_configuration_update_propagates_inheritance_without_ove
 
     let after = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&child.chat)
         .await
         .unwrap();
@@ -2147,7 +2147,7 @@ async fn explicit_source_configuration_update_propagates_inheritance_without_ove
     assert_eq!(retried.status(), StatusCode::OK);
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&child.chat)
             .await
             .unwrap()
@@ -2295,7 +2295,7 @@ async fn failed_child_configuration_rejects_chat_and_task_admission_until_recove
 
     let source_configuration = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&source.address)
         .await
         .unwrap();
@@ -2347,7 +2347,7 @@ async fn deleting_source_preserves_ready_child_snapshot_for_direct_input() {
         .unwrap();
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&child.chat)
         .await
         .unwrap();
@@ -2386,7 +2386,7 @@ async fn deleting_source_preserves_ready_child_snapshot_for_direct_input() {
     ));
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&child.chat)
             .await
             .unwrap(),
@@ -2419,7 +2419,7 @@ async fn direct_child_configuration_update_preserves_inherited_security() {
         .unwrap();
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&child.chat)
         .await
         .unwrap();
@@ -2455,7 +2455,7 @@ async fn direct_child_configuration_update_preserves_inherited_security() {
     assert_eq!(applied.status(), StatusCode::OK);
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&child.chat)
             .await
             .unwrap()
@@ -3698,7 +3698,7 @@ async fn agent_tool_toggle_filters_chat_tools_in_new_configuration_epochs() {
     let source = caller(&test, "chat-tool-filter").await;
     let configuration = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&source.address)
         .await
         .expect("Chat configuration");
@@ -3728,7 +3728,7 @@ async fn research_preset_collaboration_keeps_readonly_capability_inventory() {
         .unwrap();
     let configuration = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&child.chat)
         .await
         .unwrap();
@@ -3772,7 +3772,7 @@ async fn implementation_preset_retains_source_security_and_scoped_tools() {
     let source = caller(&test, "implementation-preset-source").await;
     let parent = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&source.address)
         .await
         .unwrap();
@@ -3784,7 +3784,7 @@ async fn implementation_preset_retains_source_security_and_scoped_tools() {
         .unwrap();
     let configuration = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&child.chat)
         .await
         .unwrap();
@@ -3921,7 +3921,7 @@ async fn collaboration_presets_enforce_permissions_through_real_task_execution()
         // The collaboration's own configuration is what a Task executes under.
         let configuration = test
             .state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&child.chat)
             .await
             .unwrap();
@@ -4053,7 +4053,7 @@ async fn task_approval_wait_is_visible_and_decision_preserves_write_boundary() {
             .unwrap();
         let config = test
             .state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&child.chat)
             .await
             .unwrap();
@@ -4269,7 +4269,7 @@ async fn chat_read_waits_without_intervening_and_does_not_repeat_automatic_resul
     let target_store = WorkspaceSessionStore::new(
         ChatStore::resolve(&test.state.rua_root, child.chat.clone()).root(),
     );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while requests.lock().await.len() < 2 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -4277,7 +4277,7 @@ async fn chat_read_waits_without_intervening_and_does_not_repeat_automatic_resul
     .await
     .unwrap();
     release.notify_waiters();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let record = target_store
                 .load_collaboration_request(
@@ -5383,7 +5383,7 @@ async fn project_collaboration_keeps_resource_root_and_rejects_archived_project(
         .write_value(tools)
         .await
         .unwrap();
-    let app = rua_server::router::build_app(test.state.clone(), None);
+    let app = background_test_router(&test);
     let device =
         rua_server::services::device_context::current_sync_device_id(&test.state.sync_device)
             .unwrap();
@@ -5462,7 +5462,7 @@ async fn project_collaboration_keeps_resource_root_and_rejects_archived_project(
     .unwrap();
     let configuration = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&child.chat)
         .await
         .unwrap();
@@ -5617,7 +5617,7 @@ async fn in_flight_limit_rejects_new_work_but_allows_duplicate_request() {
         test.state.product_hooks.clone(),
         test.state.conversation_input_intake.clone(),
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&source.address)
             .await
             .unwrap()

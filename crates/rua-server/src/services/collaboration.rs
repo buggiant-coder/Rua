@@ -860,7 +860,7 @@ impl CollaborationService {
                     .and_then(serde_json::Value::as_str)
                     == Some(source_configuration.epoch.as_str())
                 {
-                    self.hooks.adopt_chat_configuration(&target, child).await;
+                    self.intake.set_chat_configuration(&target, child).await;
                     return Ok(());
                 }
                 let previous_epoch = child.epoch.clone();
@@ -889,7 +889,7 @@ impl CollaborationService {
                     )
                     .await
                     .map_err(|error| error.to_string())?;
-                self.hooks.adopt_chat_configuration(&target, child).await;
+                self.intake.set_chat_configuration(&target, child).await;
                 Ok::<(), String>(())
             }
             .await;
@@ -1212,8 +1212,8 @@ impl CollaborationService {
                 .repair_projection(&target)
                 .await
                 .map_err(|e| e.to_string())?;
-            self.hooks
-                .adopt_chat_configuration(&target, configuration)
+            self.intake
+                .set_chat_configuration(&target, configuration)
                 .await;
         }
         if let rua_session::collaboration::CollaborationExecutor::Acp { runner } = &executor {

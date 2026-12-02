@@ -87,6 +87,12 @@ authorization, or replacement of an already captured Tool executor.
 An edit while a Turn is active does not restart, mutate, or interrupt that Turn.
 It applies when a later queued or newly submitted input is claimed.
 
+The Chat configuration module owns the current value, candidate validation, and
+atomic commit result. A claimed Turn carries the complete immutable snapshot for
+its Driver and Tool paths; Product Hooks receive only the resolved execution
+plan derived from that snapshot. Hooks do not maintain a second current,
+preview, or per-Turn configuration store.
+
 The complete Effective Turn Running Config is runtime state. Durable Turn
 history records the compact Agent/model/thinking provenance required by its
 own contracts rather than serializing a second full copy of

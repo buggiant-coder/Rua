@@ -121,6 +121,8 @@ pub struct ConversationInputIntake {
     task_notifications:
         Option<std::sync::Weak<crate::services::task_notification::ServerTaskNotificationSink>>,
     product_hooks: Option<Arc<crate::services::product_hooks::ProductHookService>>,
+    chat_configuration_state:
+        Arc<crate::services::chat_configuration_capture::ChatConfigurationState>,
     candidate_completion_runtime:
         Option<Arc<crate::services::candidate_completion::CandidateCompletionRuntime>>,
     task_watch_wake_receipts: TaskWatchWakeReceipts,
@@ -510,6 +512,7 @@ impl ConversationInputIntake {
             task_runtime: None,
             task_notifications: None,
             product_hooks: None,
+            chat_configuration_state: Arc::new(Default::default()),
             candidate_completion_runtime: None,
             task_watch_wake_receipts: TaskWatchWakeReceipts::default(),
             collaboration: None,
@@ -539,9 +542,29 @@ impl ConversationInputIntake {
 
     pub fn with_conversation_authority(mut self, authority: Arc<ConversationAuthority>) -> Self {
         authority.bind_handoff_admission(self.session_sync.rua_root(), self.sync_device.clone());
+        authority.install_chat_configuration_state(Arc::downgrade(&self.chat_configuration_state));
         self.task_watch_wake_receipts = authority.runtime_observation_receipts();
         self.conversation_authority = Some(authority);
         self
+    }
+
+    /// The current durable Chat configuration as projected by the Chat
+    /// configuration module. Hook code never owns this value.
+    pub async fn chat_configuration(
+        &self,
+        address: &ChatAddress,
+    ) -> Option<crate::services::product_hooks::ChatHookConfiguration> {
+        self.chat_configuration_state.current(address).await
+    }
+
+    pub async fn set_chat_configuration(
+        &self,
+        address: &ChatAddress,
+        configuration: crate::services::product_hooks::ChatHookConfiguration,
+    ) {
+        self.chat_configuration_state
+            .set_current(address, configuration)
+            .await;
     }
 
     pub fn with_history_sync(
@@ -3019,7 +3042,7 @@ impl ConversationInputIntake {
         .await?
         .ok_or("Chat disappeared before Agent selection")?;
         let state = operation.commit(&configuration, source_device_id).await?;
-        hooks.adopt_chat_configuration(address, configuration).await;
+        self.set_chat_configuration(address, configuration).await;
         authority
             .publish_chat_agent_state_snapshot(address, &meta, state.clone())
             .await;
@@ -3361,25 +3384,20 @@ impl ConversationInputIntake {
             crate::services::project_chat::update_project_chat(&scope_root, &address, update)
                 .await?;
         if configuration_changed {
-            if let Some(hooks) = self.product_hooks.as_ref() {
-                if let Some(header) = rua_session::WorkspaceSessionStore::new(&scope_root)
-                    .load_chat_header(chat_id)
-                    .await
-                    .map_err(|error| error.to_string())?
+            if let Some(header) = rua_session::WorkspaceSessionStore::new(&scope_root)
+                .load_chat_header(chat_id)
+                .await
+                .map_err(|error| error.to_string())?
+            {
+                if let Some(value) = header
+                    .extra
+                    .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
                 {
-                    if let Some(value) = header
-                        .extra
-                        .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-                    {
-                        hooks
-                            .adopt_chat_configuration(
-                                &address,
-                                serde_json::from_value(value.clone()).map_err(|error| {
-                                    format!("invalid Chat configuration: {error}")
-                                })?,
-                            )
-                            .await;
-                    }
+                    let configuration =
+                        crate::services::product_hooks::ChatHookConfiguration::from_persisted(
+                            value.clone(),
+                        )?;
+                    self.set_chat_configuration(&address, configuration).await;
                 }
             }
         }
@@ -6334,12 +6352,15 @@ impl ConversationInputIntake {
         if configuration.selected_agent_id != agent_id {
             return Err("Chat configuration belongs to a different Agent".into());
         }
+        self.chat_configuration_state
+            .set_current(address, configuration.clone())
+            .await;
         Ok(Some(configuration))
     }
 
     async fn chat_configuration_materialization(
         &self,
-        assignment: rua_chat::TurnAgentAssignment,
+        mut assignment: rua_chat::TurnAgentAssignment,
         header: &rua_session::ChatSessionHeader,
         running_config: rua_config::ChatRunningConfig,
         current: &crate::services::product_hooks::ChatHookConfiguration,
@@ -6366,6 +6387,11 @@ impl ConversationInputIntake {
                 }
             };
         let cwd = directory.host_path().map_err(|e| e.to_string())?;
+        if let Some(previous) = current.agent_assignment.as_ref() {
+            if previous.agent_id == assignment.agent_id {
+                assignment.assigned_at = previous.assigned_at.clone();
+            }
+        }
         self.capture_chat_configuration(
             assignment,
             running_config,
@@ -6396,97 +6422,56 @@ impl ConversationInputIntake {
         self.conversation_authority
             .as_ref()
             .ok_or("Conversation Authority unavailable")?;
-        let hooks = self
-            .product_hooks
-            .as_ref()
-            .ok_or("Chat configuration service unavailable")?;
         let operation = ChatConfigurationUpdate::begin(self, address, agent_id, scope_root).await?;
         let current = operation.current().cloned().ok_or("Chat not found")?;
         let store = rua_session::WorkspaceSessionStore::new(scope_root);
-        let is_collaboration_child = store
+        let header = store
             .load_chat_header(address.chat_id().as_str())
             .await
             .map_err(|error| error.to_string())?
-            .is_some_and(|header| {
-                header
-                    .extra
-                    .contains_key(rua_session::collaboration::COLLABORATION_META_KEY)
-            });
+            .ok_or("Chat not found")?;
+        let is_collaboration_child = header
+            .extra
+            .contains_key(rua_session::collaboration::COLLABORATION_META_KEY);
         let already_applied_retry = update
             .map(|(_, candidate_epoch)| current.epoch == candidate_epoch)
             .unwrap_or(false);
-        let mut candidate = if let Some((expected_epoch, candidate_epoch)) = update {
-            if already_applied_retry {
-                current.clone()
-            } else {
+        let candidate = if already_applied_retry {
+            current.clone()
+        } else {
+            if let Some((expected_epoch, candidate_epoch)) = update {
                 if current.epoch != expected_epoch {
                     return Err(
                         "Chat configuration changed; reload the preview before updating"
                             .to_string(),
                     );
                 }
-                let preview = hooks
-                    .configuration_preview(address, candidate_epoch)
-                    .await
-                    .ok_or("Configuration preview expired; preview again before updating")?;
-                if preview.current != current {
+                let candidate = self
+                    .configuration_preview_candidate(
+                        address,
+                        agent_id,
+                        &header,
+                        &current,
+                        is_collaboration_child,
+                    )
+                    .await?;
+                if candidate.epoch != candidate_epoch {
                     return Err(
-                        "Chat configuration changed; reload the preview before updating"
-                            .to_string(),
+                        "Configuration preview expired; preview again before updating".to_string(),
                     );
                 }
-                if preview.candidate.selected_agent_id != current.selected_agent_id {
-                    return Err("Configuration preview belongs to a different Agent".to_string());
-                }
-                preview.candidate
-            }
-        } else {
-            let header = store
-                .load_chat_header(address.chat_id().as_str())
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or("Chat not found")?;
-            let defaults = rua_config::ChatRunningConfig::from_agent_defaults(
-                &self
-                    .authority_running_config_typed(agent_id)
-                    .await
-                    .map_err(|error| error.to_string())?,
-            );
-            let materialization = self
-                .chat_configuration_materialization(
-                    self.resolve_agent_turn_assignment(agent_id).await?,
-                    &header,
-                    defaults,
-                    &current,
-                )
-                .await?;
-            let mut candidate = hooks
-                .resolve_complete_chat_configuration(address, materialization)
-                .await?;
-            candidate.extra = current.extra.clone();
-            if is_collaboration_child {
-                candidate.security_config = current.security_config.clone();
-                candidate.collaboration_mode = current.collaboration_mode.clone();
-            }
-            candidate.validate()?;
-            hooks
-                .store_configuration_preview(
+                candidate
+            } else {
+                self.configuration_preview_candidate(
                     address,
-                    ChatConfigurationPreview {
-                        current: current.clone(),
-                        candidate: candidate.clone(),
-                        applied: false,
-                        collaboration: None,
-                    },
+                    agent_id,
+                    &header,
+                    &current,
+                    is_collaboration_child,
                 )
-                .await;
-            candidate
+                .await?
+            }
         };
-        if is_collaboration_child {
-            candidate.security_config = current.security_config.clone();
-            candidate.collaboration_mode = current.collaboration_mode.clone();
-        }
-        candidate.validate()?;
         let committed_header = if update.is_some() {
             Some(operation.replace(&candidate).await?.header)
         } else {
@@ -6517,6 +6502,45 @@ impl ConversationInputIntake {
             collaboration,
         })
         .map_err(|error| error.to_string())
+    }
+
+    async fn configuration_preview_candidate(
+        &self,
+        address: &ChatAddress,
+        agent_id: &str,
+        header: &rua_session::ChatSessionHeader,
+        current: &crate::services::product_hooks::ChatHookConfiguration,
+        is_collaboration_child: bool,
+    ) -> Result<crate::services::product_hooks::ChatHookConfiguration, String> {
+        let hooks = self
+            .product_hooks
+            .as_ref()
+            .ok_or("Chat configuration service unavailable")?;
+        let defaults = rua_config::ChatRunningConfig::from_agent_defaults(
+            &self
+                .authority_running_config_typed(agent_id)
+                .await
+                .map_err(|error| error.to_string())?,
+        );
+        let materialization = self
+            .chat_configuration_materialization(
+                self.resolve_agent_turn_assignment(agent_id).await?,
+                header,
+                defaults,
+                current,
+            )
+            .await?;
+        let mut candidate = hooks
+            .resolve_complete_chat_configuration(address, materialization)
+            .await?;
+        candidate.extra = current.extra.clone();
+        if is_collaboration_child {
+            candidate.security_config = current.security_config.clone();
+            candidate.collaboration_mode = current.collaboration_mode.clone();
+        }
+        candidate.epoch = configuration_preview_epoch(current, &candidate)?;
+        candidate.validate()?;
+        Ok(candidate)
     }
 
     pub async fn update_authority_chat_running_config(
@@ -6921,6 +6945,8 @@ impl ConversationInputIntake {
                 serde_json::to_value(&first.configuration)
                     .expect("Chat Hook Configuration serializes"),
             );
+            self.set_chat_configuration(&address, first.configuration.clone())
+                .await;
             pending = match crate::services::first_chat_submission::input_with_configuration(
                 &pending,
                 &first.configuration,
@@ -8468,4 +8494,19 @@ async fn device_delivery_acceptance_locally(
         }
     }
     Ok(None)
+}
+
+fn configuration_preview_epoch(
+    current: &crate::services::product_hooks::ChatHookConfiguration,
+    candidate: &crate::services::product_hooks::ChatHookConfiguration,
+) -> Result<String, String> {
+    let mut candidate = serde_json::to_value(candidate).map_err(|error| error.to_string())?;
+    candidate["epoch"] = serde_json::Value::String(String::new());
+    let material = serde_json::json!({
+        "current_epoch": current.epoch,
+        "candidate": candidate,
+    });
+    let encoded = serde_json::to_vec(&material).map_err(|error| error.to_string())?;
+    use sha2::{Digest, Sha256};
+    Ok(format!("hook-config-preview-{:x}", Sha256::digest(encoded)))
 }

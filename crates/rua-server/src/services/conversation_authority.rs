@@ -52,7 +52,7 @@ pub enum ConversationInputAcceptanceMode {
     Queued,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConversationControlView {
     #[serde(default)]
     pub background_work: crate::services::background_work::BackgroundWorkView,
@@ -73,6 +73,8 @@ pub struct ConversationControlView {
     pub allowed_controls: ConversationAllowedControls,
 }
 
+impl Eq for ConversationControlView {}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConversationActiveTurnPhase {
@@ -91,7 +93,7 @@ pub enum ConversationDriverKind {
     Acp,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConversationActiveTurn {
     pub turn_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -107,7 +109,14 @@ pub struct ConversationActiveTurn {
     pub queued_count: usize,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver_detail: Option<serde_json::Value>,
+    /// Captured once at Turn claim. Driver, Tool and Hook paths consume this
+    /// immutable value; Hook boundaries receive only its resolved plan through
+    /// invocation metadata and never query a mutable Hook-owned current value.
+    #[serde(skip)]
+    pub configuration_snapshot: Option<Arc<crate::services::product_hooks::ChatHookConfiguration>>,
 }
+
+impl Eq for ConversationActiveTurn {}
 
 impl ConversationActiveTurn {
     pub fn status_hint(&self) -> &'static str {
@@ -252,6 +261,8 @@ pub struct ConversationAuthority {
     history_replacement: crate::services::history_replacement::HistoryReplacementCoordinator,
     foreground_operations: Option<Arc<ForegroundOperationRegistry>>,
     product_hooks: Arc<crate::services::product_hooks::ProductHookService>,
+    chat_configuration_state:
+        StdMutex<Option<Weak<crate::services::chat_configuration_capture::ChatConfigurationState>>>,
     terminal_observer_runtime:
         std::sync::RwLock<Option<Arc<crate::services::terminal_observer::TerminalObserverRuntime>>>,
     terminal_observer_cancellation: tokio_util::sync::CancellationToken,
@@ -531,6 +542,7 @@ impl ConversationAuthority {
                 crate::services::history_replacement::HistoryReplacementCoordinator::new(),
             foreground_operations,
             product_hooks,
+            chat_configuration_state: StdMutex::new(None),
             terminal_observer_runtime: std::sync::RwLock::new(None),
             terminal_observer_cancellation: tokio_util::sync::CancellationToken::new(),
             chat_completion_notifier: std::sync::RwLock::new(None),
@@ -547,6 +559,29 @@ impl ConversationAuthority {
             .terminal_observer_runtime
             .write()
             .expect("terminal observer runtime lock poisoned") = Some(runtime);
+    }
+
+    pub fn install_chat_configuration_state(
+        &self,
+        state: Weak<crate::services::chat_configuration_capture::ChatConfigurationState>,
+    ) {
+        *self
+            .chat_configuration_state
+            .lock()
+            .expect("Chat configuration state lock poisoned") = Some(state);
+    }
+
+    async fn chat_configuration(
+        &self,
+        address: &ChatAddress,
+    ) -> Option<crate::services::product_hooks::ChatHookConfiguration> {
+        let state = self
+            .chat_configuration_state
+            .lock()
+            .expect("Chat configuration state lock poisoned")
+            .as_ref()
+            .and_then(Weak::upgrade)?;
+        state.current(address).await
     }
 
     pub fn set_chat_completion_notifier(
@@ -849,7 +884,8 @@ impl ConversationAuthority {
         start: ConversationActiveTurnStart,
     ) -> ConversationActiveTurn {
         self.paused_queue_drain.write().await.remove(&start.address);
-        self.start_active_turn_with_id_locked(start, None, None)
+        let configuration = self.chat_configuration(&start.address).await;
+        self.start_active_turn_with_id_locked(start, None, None, configuration)
             .await
     }
 
@@ -861,7 +897,7 @@ impl ConversationAuthority {
     ) -> ConversationActiveTurn {
         let configuration_key =
             crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY.to_string();
-        let configuration = match self.product_hooks.chat_configuration(&start.address).await {
+        let configuration = match self.chat_configuration(&start.address).await {
             Some(configuration) => Some(configuration),
             None => pending
                 .extra
@@ -874,7 +910,7 @@ impl ConversationAuthority {
                     .ok()
                 }),
         };
-        if let Some(configuration) = configuration {
+        if let Some(configuration) = configuration.as_ref() {
             if pending.model_override.is_none() {
                 let (model, thinking) = rua_chat::capture_turn_model_and_thinking(
                     configuration.model.as_ref(),
@@ -901,12 +937,9 @@ impl ConversationAuthority {
                     serde_json::to_value(assignment).expect("Agent assignment serializes"),
                 );
             }
-            self.product_hooks
-                .adopt_chat_configuration(&start.address, configuration.clone())
-                .await;
             pending.extra.insert(
                 configuration_key,
-                serde_json::to_value(configuration).expect("Chat configuration serializes"),
+                serde_json::to_value(&configuration).expect("Chat configuration serializes"),
             );
         }
         let turn_id = pending
@@ -924,7 +957,7 @@ impl ConversationAuthority {
         {
             self.paused_queue_drain.write().await.remove(&start.address);
         }
-        self.start_active_turn_with_id_locked(start, turn_id, submit_device_id)
+        self.start_active_turn_with_id_locked(start, turn_id, submit_device_id, configuration)
             .await
     }
 
@@ -933,6 +966,7 @@ impl ConversationAuthority {
         start: ConversationActiveTurnStart,
         turn_id: Option<String>,
         submit_device_id: Option<String>,
+        configuration_snapshot: Option<crate::services::product_hooks::ChatHookConfiguration>,
     ) -> ConversationActiveTurn {
         let address = start.address.clone();
         let placement = self
@@ -953,14 +987,12 @@ impl ConversationAuthority {
             started_at: chrono::Utc::now().to_rfc3339(),
             queued_count: self.user_input_queue_snapshot(&address).await.len(),
             driver_detail: start.driver_detail,
+            configuration_snapshot: configuration_snapshot.map(Arc::new),
         };
         self.active_turns
             .write()
             .await
             .insert(address.clone(), active_turn.clone());
-        self.product_hooks
-            .freeze_turn(&address, &active_turn.turn_id)
-            .await;
         self.sync_execution_residency_at(&address, Some(ConversationActiveTurnPhase::Preparing));
         self.publish_control_snapshot(&address, "active_turn_started", &serde_json::json!({}))
             .await;
@@ -1470,14 +1502,21 @@ impl ConversationAuthority {
             authority_epoch: current.authority_epoch,
             device_delivery_id,
         };
-        // Capture and retire this epoch before a queued regeneration reuses its Turn id.
-        let frozen_configuration = self
-            .product_hooks
-            .frozen_turn_configuration(address, turn_id)
-            .await;
-        self.product_hooks
-            .observe_terminal(address, turn_id, terminal_fact.completed_at.as_deref())
-            .await;
+        // Capture the claimed Turn's plan before a queued regeneration reuses its id.
+        let hook_execution_plan = current
+            .configuration_snapshot
+            .as_deref()
+            .map(crate::services::product_hooks::ChatHookConfiguration::hook_execution_plan);
+        if let Some(plan) = hook_execution_plan.as_ref() {
+            self.product_hooks
+                .observe_terminal(
+                    address,
+                    turn_id,
+                    plan,
+                    terminal_fact.completed_at.as_deref(),
+                )
+                .await;
+        }
         publish_terminal(terminal_fact.clone()).await;
         self.active_turns.write().await.remove(&key);
         self.sync_execution_residency_at(address, None);
@@ -1553,18 +1592,29 @@ impl ConversationAuthority {
                 biased;
                 _ = cancellation.cancelled() => {},
                 _ = async {
-                    if let (Some(runtime), Some(configuration)) =
-                        (terminal_observer_runtime, frozen_configuration.as_ref())
+                    if let (Some(runtime), Some(plan)) =
+                        (terminal_observer_runtime, hook_execution_plan.as_ref())
                     {
                         let diagnostics = runtime
-                            .observe_frozen(&observed_terminal, configuration, cancellation.clone())
+                            .observe_plan(&observed_terminal, plan, cancellation.clone())
                             .await;
                         product_hooks
-                            .record_terminal_observer_diagnostics(&observed_terminal, &configuration.selected_agent_id, &diagnostics)
+                            .record_terminal_observer_diagnostics(
+                                &observed_terminal,
+                                &plan.selected_agent_id,
+                                &diagnostics,
+                            )
                             .await;
                     }
                     if let Some(notifier) = chat_completion_notifier {
-                        notifier.notify(&observed_terminal, frozen_configuration.as_ref().map(|configuration| configuration.selected_agent_id.as_str())).await;
+                        notifier
+                            .notify(
+                                &observed_terminal,
+                                hook_execution_plan
+                                    .as_ref()
+                                    .map(|plan| plan.selected_agent_id.as_str()),
+                            )
+                            .await;
                     }
                 } => {},
             }
@@ -1586,16 +1636,21 @@ impl ConversationAuthority {
             .read()
             .await
             .iter()
-            .map(|(address, turn)| (address.clone(), turn.turn_id.clone()))
+            .map(|(address, turn)| {
+                (
+                    address.clone(),
+                    turn.configuration_snapshot
+                        .as_deref()
+                        .map(|configuration| configuration.selected_agent_id.clone()),
+                )
+            })
             .collect::<Vec<_>>();
         let mut addresses = Vec::new();
-        for (address, turn_id) in turns {
+        for (address, selected_agent_id) in turns {
             if let Some(agent) = agent_id {
-                if self
-                    .product_hooks
-                    .frozen_turn_configuration(&address, &turn_id)
-                    .await
-                    .is_none_or(|config| config.selected_agent_id != agent)
+                if selected_agent_id
+                    .as_deref()
+                    .is_none_or(|selected| selected != agent)
                 {
                     continue;
                 }
@@ -1607,26 +1662,23 @@ impl ConversationAuthority {
     }
 
     async fn queued_work_for_agent(&self, agent_id: &str) -> Vec<(ChatAddress, usize)> {
-        let queued = self
-            .queue
+        self.queue
             .read()
             .await
             .iter()
-            .filter(|(_, entries)| !entries.is_empty())
+            .filter(|(_, entries)| {
+                entries.iter().any(|entry| {
+                    entry
+                        .pending
+                        .extra
+                        .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                        .and_then(|value| value.get("selected_agent_id"))
+                        .and_then(serde_json::Value::as_str)
+                        == Some(agent_id)
+                })
+            })
             .map(|(address, entries)| (address.clone(), entries.len()))
-            .collect::<Vec<_>>();
-        let mut work = Vec::new();
-        for (address, count) in queued {
-            if self
-                .product_hooks
-                .chat_configuration(&address)
-                .await
-                .is_some_and(|configuration| configuration.selected_agent_id == agent_id)
-            {
-                work.push((address, count));
-            }
-        }
-        work
+            .collect()
     }
 
     pub async fn queued_input_addresses(&self, agent_id: &str) -> Vec<ChatAddress> {
@@ -1653,8 +1705,28 @@ impl ConversationAuthority {
     }
 
     async fn selected_agent_draining(&self, address: &ChatAddress) -> bool {
-        match self.product_hooks.chat_configuration(address).await {
-            Some(configuration) => self.is_draining(&configuration.selected_agent_id).await,
+        let active_agent_id = self.active_turn(address).await.and_then(|turn| {
+            turn.configuration_snapshot
+                .as_deref()
+                .map(|configuration| configuration.selected_agent_id.clone())
+        });
+        let queued_agent_id = {
+            let queue = self.queue.read().await;
+            queue
+                .get(address)
+                .and_then(|entries| entries.front())
+                .and_then(|entry| {
+                    entry
+                        .pending
+                        .extra
+                        .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                        .and_then(|value| value.get("selected_agent_id"))
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_string)
+                })
+        };
+        match active_agent_id.or(queued_agent_id) {
+            Some(agent_id) => self.is_draining(&agent_id).await,
             None => false,
         }
     }
@@ -1765,7 +1837,6 @@ impl ConversationAuthority {
             .and_then(serde_json::Value::as_str)
         {
             if self
-                .product_hooks
                 .chat_configuration(&address)
                 .await
                 .is_some_and(|current| current.selected_agent_id != prepared_agent_id)
@@ -1795,14 +1866,23 @@ impl ConversationAuthority {
                     "authority_epoch".to_string(),
                     serde_json::json!(placement.authority_epoch),
                 );
-                if let Some(persisted) = self.product_hooks.chat_configuration(&address).await {
+                if let Some(value) = pending
+                    .extra
+                    .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                    .cloned()
+                {
+                    let configuration =
+                        crate::services::product_hooks::ChatHookConfiguration::from_persisted(
+                            value,
+                        )?;
                     pending = crate::services::first_chat_submission::input_with_configuration(
-                        &pending, &persisted,
+                        &pending,
+                        &configuration,
                     )?;
                     pending.extra.insert(
                         crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY
                             .to_string(),
-                        serde_json::to_value(persisted)
+                        serde_json::to_value(configuration)
                             .expect("Chat Hook Configuration serializes"),
                     );
                 }
@@ -1836,7 +1916,7 @@ impl ConversationAuthority {
             return Ok(ConversationSubmissionAcceptance::Queued { input });
         }
 
-        let configuration = match self.product_hooks.chat_configuration(&address).await {
+        let configuration = match self.chat_configuration(&address).await {
             Some(configuration) => Some(configuration),
             None => pending
                 .extra

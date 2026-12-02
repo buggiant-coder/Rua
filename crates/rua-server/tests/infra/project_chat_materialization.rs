@@ -999,9 +999,6 @@ async fn project_agent_switch_replaces_stale_agent_hook_bindings() {
         .resolve_complete_chat_configuration(&address, materialization("default"))
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, previous.clone())
-        .await;
     let store = rua_session::WorkspaceSessionStore::new(scope.root());
     let mut header = store
         .load_chat_header(address.chat_id().as_str())
@@ -1025,10 +1022,6 @@ async fn project_agent_switch_replaces_stale_agent_hook_bindings() {
         candidate.definition_revisions,
         vec!["project:project-a/project-only@v1"]
     );
-    assert_eq!(
-        hooks.chat_configuration(&address).await,
-        Some(previous.clone())
-    );
 
     ChatAgentSwitch::begin(
         scope.root(),
@@ -1043,9 +1036,6 @@ async fn project_agent_switch_replaces_stale_agent_hook_bindings() {
     .commit(&candidate, "controller")
     .await
     .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, candidate.clone())
-        .await;
 
     let switched = store
         .load_chat_header(address.chat_id().as_str())
@@ -1060,7 +1050,6 @@ async fn project_agent_switch_replaces_stale_agent_hook_bindings() {
         .definition_revisions
         .iter()
         .any(|revision| revision == &format!("{NATIVE_TERMINAL_DEFINITION_ID}@v1")));
-    assert_eq!(hooks.chat_configuration(&address).await, Some(persisted));
 }
 
 #[tokio::test]
@@ -1080,7 +1069,11 @@ async fn agent_switch_serializes_input_prepared_for_the_previous_agent() {
         Arc::clone(&hooks),
     ));
     let old = configuration(Default::default());
-    hooks.adopt_chat_configuration(&address, old.clone()).await;
+    let configuration_state = Arc::new(
+        rua_server::services::chat_configuration_capture::ChatConfigurationState::default(),
+    );
+    configuration_state.set_current(&address, old.clone()).await;
+    authority.install_chat_configuration_state(Arc::downgrade(&configuration_state));
     let mut pending = first_turn_input(&placement);
     pending.extra.insert(
         "hook_configuration".into(),
@@ -1124,7 +1117,7 @@ async fn agent_switch_serializes_input_prepared_for_the_previous_agent() {
         ..configuration(Default::default())
     };
     switch.commit(&candidate, "controller").await.unwrap();
-    hooks.adopt_chat_configuration(&address, candidate).await;
+    configuration_state.set_current(&address, candidate).await;
     drop(switch);
     assert!(input
         .await
