@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { chatApi } from "@/api/modules/chat";
 import { projectChatsApi } from "@/api/modules/projectChats";
-import { Modal } from "@/ui";
+import { Modal, toast } from "@/ui";
 
 import ProjectChatsDrawer from "./ProjectChatsDrawer";
 
@@ -48,6 +48,8 @@ vi.mock("@/pages/Chat/ChatHistoryDrawer", () => ({
     onRename,
     onTogglePin,
     onCycleTag,
+    onDelete,
+    isActionDisabled,
     conversationView,
     onConversationViewChange,
     onCollaborationFiltersChange,
@@ -81,6 +83,8 @@ vi.mock("@/pages/Chat/ChatHistoryDrawer", () => ({
       name: string;
       tag?: "none" | "red" | "yellow" | "green";
     }) => void;
+    onDelete: (chat: { id: string; name: string }) => void | Promise<void>;
+    isActionDisabled?: (chat: { id: string; name: string }) => boolean;
     conversationView: "user" | "collaboration";
     onConversationViewChange: (view: "user" | "collaboration") => void;
     onCollaborationFiltersChange: (filters: {
@@ -133,6 +137,12 @@ vi.mock("@/pages/Chat/ChatHistoryDrawer", () => ({
           <button onClick={() => onTogglePin(chat)}>toggle-{chat.id}</button>
           <button onClick={() => onCycleTag(chat)}>tag-{chat.id}</button>
           <button onClick={() => onRename(chat)}>rename-{chat.id}</button>
+          <button
+            disabled={isActionDisabled?.(chat) ?? false}
+            onClick={() => void onDelete(chat)}
+          >
+            delete-{chat.id}
+          </button>
         </div>
       ))}
     </div>
@@ -499,6 +509,31 @@ describe("ProjectChatsDrawer", () => {
         view: "all",
       }),
     );
+  });
+
+  it("reports deletion failures and keeps the row pending until the request settles", async () => {
+    const deletion = deferred<void>();
+    vi.mocked(Modal.confirm).mockResolvedValue(true);
+    vi.mocked(chatApi.deleteChat).mockReturnValue(deletion.promise);
+
+    renderDrawer();
+    const deleteButton = await screen.findByRole("button", {
+      name: "delete-chat-a",
+    });
+    fireEvent.click(deleteButton);
+
+    await waitFor(() =>
+      expect(chatApi.deleteChat).toHaveBeenCalledWith("chat-a", {
+        force: false,
+      }),
+    );
+    expect(deleteButton).toBeDisabled();
+
+    deletion.reject(new Error("offline"));
+    await waitFor(() =>
+      expect(vi.mocked(toast.error)).toHaveBeenCalledWith("offline"),
+    );
+    expect(deleteButton).not.toBeDisabled();
   });
 });
 

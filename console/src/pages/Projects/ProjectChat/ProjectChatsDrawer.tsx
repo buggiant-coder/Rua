@@ -331,25 +331,24 @@ export default function ProjectChatsDrawer({
       const busy =
         chat.status === "running" ||
         (chat.id === currentChatId && currentChatRunning);
-      const deleted = await confirmAndDeleteChat({
-        chatId: chat.id,
-        busy,
-        labels: {
-          deleteTitle: t("projects.chat.deleteTitle"),
-          deleteConfirm: t("projects.chat.deleteConfirm", { title }),
-          deleteText: t("common.delete"),
-          busyTitle: t("projects.chat.deleteRunningTitle"),
-          busyConfirm: t("projects.chat.busyDeleteConfirm", { title }),
-          stopAndDeleteText: t("projects.chat.stopAndDelete"),
-          becameBusyTitle: t("projects.chat.becameBusy"),
-          becameBusyConfirm: t("projects.chat.busyDeleteConfirm", { title }),
-          cancelText: t("common.cancel"),
-        },
-      });
-      if (!deleted) return;
-
       setChatPending(chat.id, true);
       try {
+        const deleted = await confirmAndDeleteChat({
+          chatId: chat.id,
+          busy,
+          labels: {
+            deleteTitle: t("projects.chat.deleteTitle"),
+            deleteConfirm: t("projects.chat.deleteConfirm", { title }),
+            deleteText: t("common.delete"),
+            busyTitle: t("projects.chat.deleteRunningTitle"),
+            busyConfirm: t("projects.chat.busyDeleteConfirm", { title }),
+            stopAndDeleteText: t("projects.chat.stopAndDelete"),
+            becameBusyTitle: t("projects.chat.becameBusy"),
+            becameBusyConfirm: t("projects.chat.busyDeleteConfirm", { title }),
+            cancelText: t("common.cancel"),
+          },
+        });
+        if (!deleted) return;
         knownChatsRef.current.delete(chat.id);
         let remainingKnownChats = [...knownChatsRef.current.values()].filter(
           (candidate) => !candidate.archived,
