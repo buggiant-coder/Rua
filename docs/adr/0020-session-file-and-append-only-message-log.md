@@ -80,7 +80,10 @@ Turn metadata. They do not mutate an earlier message into a different fact.
 
 Turn Index records Turn lifecycle and sequence relationships, including the
 user message, response variants, selected variant, timing, and terminal status.
-It accelerates Turn-oriented reads but does not contain an alternate transcript.
+Response variants are the only persisted response model: the selected
+response's message sequences are derived from the selected variant, never
+stored as a second sequence list. It accelerates Turn-oriented reads but does
+not contain an alternate transcript.
 
 Message is the append unit. Tool-use/result closure is a derived safe boundary
 for Context Projection, not a requirement to batch multiple messages into one
