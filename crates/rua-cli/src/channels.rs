@@ -53,7 +53,7 @@ async fn run_async(
 
     match args.command {
         ChannelsCommands::List => {
-            let resp = client.get(&channels_config_endpoint()).await?;
+            let resp = client.get(&channels_config_endpoint(agent_id)).await?;
             print_channels_table(&resp);
         }
         ChannelsCommands::Enable { name } => {
@@ -157,7 +157,9 @@ fn print_channels_table(resp: &serde_json::Value) {
 }
 
 async fn set_channel_enabled(client: &ApiClient, name: &str, enabled: bool) -> anyhow::Result<()> {
-    let current = client.get(&channel_config_endpoint(name)).await?;
+    let current = client
+        .get(&channel_config_endpoint(client.agent_id(), name))
+        .await?;
 
     let mut updated = match current {
         serde_json::Value::Object(map) => map,
@@ -175,7 +177,7 @@ async fn set_channel_enabled(client: &ApiClient, name: &str, enabled: bool) -> a
 
     client
         .put(
-            &channel_config_endpoint(name),
+            &channel_config_endpoint(client.agent_id(), name),
             &serde_json::Value::Object(updated),
         )
         .await?;
@@ -183,12 +185,12 @@ async fn set_channel_enabled(client: &ApiClient, name: &str, enabled: bool) -> a
     Ok(())
 }
 
-pub fn channels_config_endpoint() -> String {
-    "/api/config/channels".to_string()
+pub fn channels_config_endpoint(agent_id: &str) -> String {
+    format!("/api/agents/{agent_id}/config/channels")
 }
 
-pub fn channel_config_endpoint(name: &str) -> String {
-    format!("/api/config/channels/{name}")
+pub fn channel_config_endpoint(agent_id: &str, name: &str) -> String {
+    format!("/api/agents/{agent_id}/config/channels/{name}")
 }
 
 pub fn messages_send_endpoint() -> String {

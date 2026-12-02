@@ -50,7 +50,7 @@ fn build_state() -> (AppState, TempDir) {
 }
 
 fn app(state: AppState) -> Router {
-    let sub = config_channels::root_router();
+    let sub = config_channels::agent_scoped_router();
     Router::new()
         .nest("/api", sub)
         .layer(axum::middleware::from_fn_with_state(
@@ -85,7 +85,9 @@ async fn unregistered_channel_returns_404() {
     let router = app(state);
 
     let resp = router
-        .oneshot(get("/api/config/channels/nonexistent/qrcode"))
+        .oneshot(get(
+            "/api/agents/default/config/channels/nonexistent/qrcode",
+        ))
         .await
         .expect("request");
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -101,7 +103,7 @@ async fn registered_handler_qrcode_returns_200() {
     let router = app(state);
 
     let resp = router
-        .oneshot(get("/api/config/channels/test/qrcode"))
+        .oneshot(get("/api/agents/default/config/channels/test/qrcode"))
         .await
         .expect("request");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -122,7 +124,9 @@ async fn registered_handler_poll_status_returns_200() {
     let router = app(state);
 
     let resp = router
-        .oneshot(get("/api/config/channels/test/qrcode/status?token=tok-abc"))
+        .oneshot(get(
+            "/api/agents/default/config/channels/test/qrcode/status?token=tok-abc",
+        ))
         .await
         .expect("request");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -138,7 +142,9 @@ async fn poll_status_unregistered_channel_returns_404() {
     let router = app(state);
 
     let resp = router
-        .oneshot(get("/api/config/channels/ghost/qrcode/status?token=x"))
+        .oneshot(get(
+            "/api/agents/default/config/channels/ghost/qrcode/status?token=x",
+        ))
         .await
         .expect("request");
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);

@@ -222,7 +222,6 @@ fn api_routes(state: &AppState) -> Router<AppState> {
         .merge(endpoints::console::router())
         .merge(endpoints::models::router())
         .merge(endpoints::user_inbox::router())
-        .merge(endpoints::config_channels::root_router())
         .merge(endpoints::config_channels::agent_scoped_router())
         .merge(endpoints::access_control::root_router())
         .merge(endpoints::access_control::agent_scoped_router())
@@ -271,7 +270,6 @@ fn api_routes(state: &AppState) -> Router<AppState> {
         .merge(endpoints::product_hooks::router())
         .merge(endpoints::chat_prompt::router())
         .merge(endpoints::chat_search::root_router())
-        .route("/config", get(get_global_config).put(put_global_config))
         .route(
             "/agents/{agentId}/config",
             get(get_agent_config).put(put_agent_config),
@@ -332,14 +330,6 @@ async fn doctor_version() -> Response {
 async fn doctor_runtime() -> Response {
     let report = rua_doctor::run_diagnostics(&rua_config::dirs::Paths::new(None));
     Json(serde_json::json!(report.runtime())).into_response()
-}
-
-async fn get_global_config(State(state): State<AppState>) -> Response {
-    Json(serde_json::json!(&*state.config)).into_response()
-}
-
-async fn put_global_config(State(state): State<AppState>) -> Response {
-    Json(serde_json::json!(&*state.config)).into_response()
 }
 
 async fn get_agent_config(

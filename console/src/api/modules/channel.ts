@@ -1,9 +1,14 @@
 import { request } from "../request";
+import { getSelectedAgentId } from "../authHeaders";
 import type {
   ChannelConfig,
   ChannelSchemasResponse,
   SingleChannelConfig,
 } from "../types";
+
+function channelBase(agentId: string): string {
+  return `/agents/${encodeURIComponent(agentId)}/config/channels`;
+}
 
 function qrcodeQuery(params?: Record<string, string>): string {
   const search = new URLSearchParams();
@@ -15,50 +20,70 @@ function qrcodeQuery(params?: Record<string, string>): string {
 }
 
 export const channelApi = {
-  listChannelTypes: () => request<string[]>("/config/channels/types"),
+  listChannelTypes: (agentId: string = getSelectedAgentId()) =>
+    request<string[]>(`${channelBase(agentId)}/types`),
 
-  listChannelSchemas: () =>
-    request<ChannelSchemasResponse>("/config/channels/schemas"),
+  listChannelSchemas: (agentId: string = getSelectedAgentId()) =>
+    request<ChannelSchemasResponse>(`${channelBase(agentId)}/schemas`),
 
-  listChannels: () => request<ChannelConfig>("/config/channels"),
+  listChannels: (agentId: string = getSelectedAgentId()) =>
+    request<ChannelConfig>(channelBase(agentId)),
 
-  updateChannels: (body: ChannelConfig) =>
-    request<ChannelConfig>("/config/channels", {
+  updateChannels: (
+    body: ChannelConfig,
+    agentId: string = getSelectedAgentId(),
+  ) =>
+    request<ChannelConfig>(channelBase(agentId), {
       method: "PUT",
       body: JSON.stringify(body),
     }),
 
-  getChannelConfig: (channelName: string) =>
+  getChannelConfig: (
+    channelName: string,
+    agentId: string = getSelectedAgentId(),
+  ) =>
     request<SingleChannelConfig>(
-      `/config/channels/${encodeURIComponent(channelName)}`,
+      `${channelBase(agentId)}/${encodeURIComponent(channelName)}`,
     ),
 
-  updateChannelConfig: (channelName: string, body: Record<string, unknown>) =>
+  updateChannelConfig: (
+    channelName: string,
+    body: Record<string, unknown>,
+    agentId: string = getSelectedAgentId(),
+  ) =>
     request<SingleChannelConfig>(
-      `/config/channels/${encodeURIComponent(channelName)}`,
+      `${channelBase(agentId)}/${encodeURIComponent(channelName)}`,
       {
         method: "PUT",
         body: JSON.stringify(body),
       },
     ),
 
-  reapplyChannel: (channelName: string) =>
+  reapplyChannel: (
+    channelName: string,
+    agentId: string = getSelectedAgentId(),
+  ) =>
     request<{ channel: string; status: string; detail: string }>(
-      `/config/channels/${encodeURIComponent(channelName)}/restart`,
+      `${channelBase(agentId)}/${encodeURIComponent(channelName)}/restart`,
       { method: "POST" },
     ),
 
-  getChannelQrcode: (channel: string, params?: Record<string, string>) =>
+  getChannelQrcode: (
+    channel: string,
+    params?: Record<string, string>,
+    agentId: string = getSelectedAgentId(),
+  ) =>
     request<{ qrcode_img: string; poll_token: string }>(
-      `/config/channels/${encodeURIComponent(channel)}/qrcode${qrcodeQuery(
-        params,
-      )}`,
+      `${channelBase(agentId)}/${encodeURIComponent(
+        channel,
+      )}/qrcode${qrcodeQuery(params)}`,
     ),
 
   getChannelQrcodeStatus: (
     channel: string,
     token: string,
     params?: Record<string, string>,
+    agentId: string = getSelectedAgentId(),
   ) => {
     const search = new URLSearchParams(qrcodeQuery(params).slice(1));
     search.set("token", token);
@@ -66,7 +91,7 @@ export const channelApi = {
       status: string;
       credentials: Record<string, string>;
     }>(
-      `/config/channels/${encodeURIComponent(
+      `${channelBase(agentId)}/${encodeURIComponent(
         channel,
       )}/qrcode/status?${search.toString()}`,
     );

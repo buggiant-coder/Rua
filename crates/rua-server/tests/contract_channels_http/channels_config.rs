@@ -3,6 +3,10 @@ use serde_json::json;
 
 use super::support::{build_app, channels_payload, create_agent, delete_agent, read_json, request};
 
+fn scoped_channels(agent_id: &str, suffix: &str) -> String {
+    format!("/api/agents/{agent_id}/config/channels{suffix}")
+}
+
 fn assert_builtin_channel_types(types: &serde_json::Value) {
     let types = types.as_array().expect("channel types array");
     let actual: Vec<&str> = types
@@ -40,6 +44,27 @@ fn assert_builtin_channel_types(types: &serde_json::Value) {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn root_channel_routes_are_not_registered() {
+    let app = build_app();
+
+    for path in [
+        "/api/config/channels",
+        "/api/config/channels/types",
+        "/api/config/channels/schemas",
+        "/api/config/channels/console",
+        "/api/config/channels/console/health",
+        "/api/config/channels/console/qrcode",
+    ] {
+        let resp = request(&app.app, Method::GET, path, None, Some("default")).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "root channel route {path} must not be registered"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn channel_health_and_restart_match_qwenpaw_contract_shape() {
     let app = build_app();
     let agent_id = "integ_channels_health_restart";
@@ -48,7 +73,7 @@ async fn channel_health_and_restart_match_qwenpaw_contract_shape() {
     let health = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/console/health",
+        &scoped_channels(agent_id, "/console/health"),
         None,
         Some(agent_id),
     )
@@ -96,7 +121,7 @@ async fn sip_channel_health_and_restart_use_real_runtime() {
     let put = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels/sip",
+        &scoped_channels(agent_id, "/sip"),
         Some(json!({
             "enabled": true,
             "bind_addr": "127.0.0.1:0",
@@ -132,7 +157,7 @@ async fn sip_channel_health_and_restart_use_real_runtime() {
     let health = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/sip/health",
+        &scoped_channels(agent_id, "/sip/health"),
         None,
         Some(agent_id),
     )
@@ -312,7 +337,7 @@ async fn channel_schema_endpoint_describes_builtin_fields_and_scope() {
     let schemas = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/schemas",
+        &scoped_channels("default", "/schemas"),
         None,
         Some("default"),
     )
@@ -430,7 +455,7 @@ async fn channel_secret_fields_are_masked_and_masked_updates_preserve_existing_v
     let put = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels/telegram",
+        &scoped_channels(agent_id, "/telegram"),
         Some(json!({
             "enabled": true,
             "bot_token": "real-token-123",
@@ -445,7 +470,7 @@ async fn channel_secret_fields_are_masked_and_masked_updates_preserve_existing_v
     let get = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/telegram",
+        &scoped_channels(agent_id, "/telegram"),
         None,
         Some(agent_id),
     )
@@ -459,7 +484,7 @@ async fn channel_secret_fields_are_masked_and_masked_updates_preserve_existing_v
     let masked_update = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels/telegram",
+        &scoped_channels(agent_id, "/telegram"),
         Some(json!({
             "enabled": true,
             "bot_token": "***",
@@ -494,7 +519,7 @@ async fn enabled_misconfigured_channel_health_reports_degraded_details() {
     let put = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels/telegram",
+        &scoped_channels(agent_id, "/telegram"),
         Some(json!({
             "enabled": true,
             "bot_token": ""
@@ -511,7 +536,7 @@ async fn enabled_misconfigured_channel_health_reports_degraded_details() {
     let health = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/telegram/health",
+        &scoped_channels(agent_id, "/telegram/health"),
         None,
         Some(agent_id),
     )
@@ -551,7 +576,7 @@ async fn channel_health_and_restart_unknown_channels_return_404_detail() {
     let health = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/nonexistent_xyz/health",
+        &scoped_channels(agent_id, "/nonexistent_xyz/health"),
         None,
         Some(agent_id),
     )
@@ -565,7 +590,7 @@ async fn channel_health_and_restart_unknown_channels_return_404_detail() {
     let restart = request(
         &app.app,
         Method::POST,
-        "/api/config/channels/nonexistent_xyz/restart",
+        &scoped_channels(agent_id, "/nonexistent_xyz/restart"),
         None,
         Some(agent_id),
     )
@@ -588,7 +613,7 @@ async fn disabled_channel_health_is_reported_without_restarting_runtime() {
     let put = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels/telegram",
+        &scoped_channels(agent_id, "/telegram"),
         Some(json!({
             "enabled": false,
             "bot_token": "test-token"
@@ -601,7 +626,7 @@ async fn disabled_channel_health_is_reported_without_restarting_runtime() {
     let health = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/telegram/health",
+        &scoped_channels(agent_id, "/telegram/health"),
         None,
         Some(agent_id),
     )
@@ -617,7 +642,7 @@ async fn disabled_channel_health_is_reported_without_restarting_runtime() {
     let restart = request(
         &app.app,
         Method::POST,
-        "/api/config/channels/telegram/restart",
+        &scoped_channels(agent_id, "/telegram/restart"),
         None,
         Some(agent_id),
     )
@@ -644,7 +669,7 @@ async fn agent_scoped_channel_health_and_restart_use_path_agent_over_conflicting
     let header_put = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels/console",
+        &scoped_channels(header_agent, "/console"),
         Some(json!({
             "enabled": false,
             "bot_prefix": "/header-disabled"
@@ -696,7 +721,7 @@ async fn agent_scoped_channel_health_and_restart_use_path_agent_over_conflicting
     let header_after = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/console",
+        &scoped_channels(header_agent, "/console"),
         None,
         Some(header_agent),
     )
@@ -724,15 +749,15 @@ async fn agent_scoped_channel_health_and_restart_use_path_agent_over_conflicting
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_channels_types_and_full_payload_roundtrip() {
+async fn channels_types_and_full_payload_roundtrip() {
     let app = build_app();
-    let agent_id = "integ_channels_root_contract";
-    create_agent(&app.app, agent_id, "Channels root contract").await;
+    let agent_id = "integ_channels_contract";
+    create_agent(&app.app, agent_id, "Channels contract").await;
 
     let types = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/types",
+        &scoped_channels(agent_id, "/types"),
         None,
         Some(agent_id),
     )
@@ -743,7 +768,7 @@ async fn root_channels_types_and_full_payload_roundtrip() {
     let before = request(
         &app.app,
         Method::GET,
-        "/api/config/channels",
+        &scoped_channels(agent_id, ""),
         None,
         Some(agent_id),
     )
@@ -757,7 +782,7 @@ async fn root_channels_types_and_full_payload_roundtrip() {
     let put = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels",
+        &scoped_channels(agent_id, ""),
         Some(payload),
         Some(agent_id),
     )
@@ -773,7 +798,7 @@ async fn root_channels_types_and_full_payload_roundtrip() {
     let console = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/console",
+        &scoped_channels(agent_id, "/console"),
         None,
         Some(agent_id),
     )
@@ -797,7 +822,7 @@ async fn malformed_channel_payloads_are_rejected_without_mutating_config() {
     let seed = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels",
+        &scoped_channels(agent_id, ""),
         Some(channels_payload(true)),
         Some(agent_id),
     )
@@ -807,7 +832,7 @@ async fn malformed_channel_payloads_are_rejected_without_mutating_config() {
     let invalid_full = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels",
+        &scoped_channels(agent_id, ""),
         Some(json!({
             "console": {
                 "enabled": "not-a-bool-and-not-coercible"
@@ -826,7 +851,7 @@ async fn malformed_channel_payloads_are_rejected_without_mutating_config() {
     let after_full = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/console",
+        &scoped_channels(agent_id, "/console"),
         None,
         Some(agent_id),
     )
@@ -840,7 +865,7 @@ async fn malformed_channel_payloads_are_rejected_without_mutating_config() {
     let invalid_single = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels/console",
+        &scoped_channels(agent_id, "/console"),
         Some(json!("not-an-object")),
         Some(agent_id),
     )
@@ -852,7 +877,7 @@ async fn malformed_channel_payloads_are_rejected_without_mutating_config() {
     let after_single = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/console",
+        &scoped_channels(agent_id, "/console"),
         None,
         Some(agent_id),
     )
@@ -875,7 +900,7 @@ async fn builtin_single_channel_get_backfills_default_config_for_fresh_agents() 
     let console = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/console",
+        &scoped_channels(agent_id, "/console"),
         None,
         Some(agent_id),
     )
@@ -906,7 +931,7 @@ async fn single_channel_config_persists_across_restart_reload() {
     let put = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels/console",
+        &scoped_channels(agent_id, "/console"),
         Some(json!({
             "enabled": true,
             "bot_prefix": "/restart-persist"
@@ -919,7 +944,7 @@ async fn single_channel_config_persists_across_restart_reload() {
     let restart = request(
         &app.app,
         Method::POST,
-        "/api/config/channels/console/restart",
+        &scoped_channels(agent_id, "/console/restart"),
         None,
         Some(agent_id),
     )
@@ -930,7 +955,7 @@ async fn single_channel_config_persists_across_restart_reload() {
     let after = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/console",
+        &scoped_channels(agent_id, "/console"),
         None,
         Some(agent_id),
     )
@@ -948,22 +973,10 @@ async fn single_channel_config_persists_across_restart_reload() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_and_agent_scoped_channel_types_share_the_same_canonical_list() {
+async fn agent_scoped_channel_types_are_the_canonical_list() {
     let app = build_app();
     let agent_id = "integ_channels_types_scoped";
     create_agent(&app.app, agent_id, "Channels types scoped").await;
-
-    let root = request(
-        &app.app,
-        Method::GET,
-        "/api/config/channels/types",
-        None,
-        Some(agent_id),
-    )
-    .await;
-    assert_eq!(root.status(), StatusCode::OK);
-    let root_body = read_json(root).await;
-    assert_builtin_channel_types(&root_body);
 
     let scoped = request(
         &app.app,
@@ -974,9 +987,7 @@ async fn root_and_agent_scoped_channel_types_share_the_same_canonical_list() {
     )
     .await;
     assert_eq!(scoped.status(), StatusCode::OK);
-    let scoped_body = read_json(scoped).await;
-
-    assert_eq!(scoped_body, root_body);
+    assert_builtin_channel_types(&read_json(scoped).await);
 
     delete_agent(&app.app, agent_id).await;
 }
@@ -990,7 +1001,7 @@ async fn legacy_weixin_channel_alias_roundtrips_without_public_type_advertising(
     let types = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/types",
+        &scoped_channels(agent_id, "/types"),
         None,
         Some(agent_id),
     )
@@ -1014,7 +1025,7 @@ async fn legacy_weixin_channel_alias_roundtrips_without_public_type_advertising(
     let put = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels/weixin",
+        &scoped_channels(agent_id, "/weixin"),
         Some(payload.clone()),
         Some(agent_id),
     )
@@ -1025,7 +1036,7 @@ async fn legacy_weixin_channel_alias_roundtrips_without_public_type_advertising(
     let list = request(
         &app.app,
         Method::GET,
-        "/api/config/channels",
+        &scoped_channels(agent_id, ""),
         None,
         Some(agent_id),
     )
@@ -1042,7 +1053,7 @@ async fn legacy_weixin_channel_alias_roundtrips_without_public_type_advertising(
     let get = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/weixin",
+        &scoped_channels(agent_id, "/weixin"),
         None,
         Some(agent_id),
     )
@@ -1063,7 +1074,7 @@ async fn custom_channel_config_roundtrips_without_advertising_or_fake_runtime() 
     let types = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/types",
+        &scoped_channels(agent_id, "/types"),
         None,
         Some(agent_id),
     )
@@ -1087,7 +1098,7 @@ async fn custom_channel_config_roundtrips_without_advertising_or_fake_runtime() 
     let put_disabled = request(
         &app.app,
         Method::PUT,
-        &format!("/api/config/channels/{channel}"),
+        &format!("/api/agents/{agent_id}/config/channels/{channel}"),
         Some(disabled_payload.clone()),
         Some(agent_id),
     )
@@ -1098,7 +1109,7 @@ async fn custom_channel_config_roundtrips_without_advertising_or_fake_runtime() 
     let list = request(
         &app.app,
         Method::GET,
-        "/api/config/channels",
+        &scoped_channels(agent_id, ""),
         None,
         Some(agent_id),
     )
@@ -1119,7 +1130,7 @@ async fn custom_channel_config_roundtrips_without_advertising_or_fake_runtime() 
     let disabled_health = request(
         &app.app,
         Method::GET,
-        &format!("/api/config/channels/{channel}/health"),
+        &format!("/api/agents/{agent_id}/config/channels/{channel}/health"),
         None,
         Some(agent_id),
     )
@@ -1138,7 +1149,7 @@ async fn custom_channel_config_roundtrips_without_advertising_or_fake_runtime() 
     let put_enabled = request(
         &app.app,
         Method::PUT,
-        &format!("/api/config/channels/{channel}"),
+        &format!("/api/agents/{agent_id}/config/channels/{channel}"),
         Some(enabled_payload),
         Some(agent_id),
     )
@@ -1148,7 +1159,7 @@ async fn custom_channel_config_roundtrips_without_advertising_or_fake_runtime() 
     let enabled_health = request(
         &app.app,
         Method::GET,
-        &format!("/api/config/channels/{channel}/health"),
+        &format!("/api/agents/{agent_id}/config/channels/{channel}/health"),
         None,
         Some(agent_id),
     )
@@ -1164,7 +1175,7 @@ async fn custom_channel_config_roundtrips_without_advertising_or_fake_runtime() 
     let restart = request(
         &app.app,
         Method::POST,
-        &format!("/api/config/channels/{channel}/restart"),
+        &format!("/api/agents/{agent_id}/config/channels/{channel}/restart"),
         None,
         Some(agent_id),
     )
@@ -1202,20 +1213,20 @@ async fn qrcode_registry_matches_rust_supported_login_channels() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn agent_scoped_channels_full_and_single_channel_roundtrip_are_isolated() {
     let app = build_app();
-    let root_agent = "integ_channels_header_isolated";
+    let first_agent = "integ_channels_header_isolated";
     let scoped_agent = "integ_channels_scoped_contract";
-    create_agent(&app.app, root_agent, "Channels header isolated").await;
+    create_agent(&app.app, first_agent, "Channels header isolated").await;
     create_agent(&app.app, scoped_agent, "Channels scoped contract").await;
 
-    let root_put = request(
+    let first_put = request(
         &app.app,
         Method::PUT,
-        "/api/config/channels",
+        &scoped_channels(first_agent, ""),
         Some(channels_payload(true)),
-        Some(root_agent),
+        Some(first_agent),
     )
     .await;
-    assert_eq!(root_put.status(), StatusCode::OK);
+    assert_eq!(first_put.status(), StatusCode::OK);
 
     let scoped_base = format!("/api/agents/{scoped_agent}/config/channels");
     let scoped_put = request(
@@ -1254,21 +1265,21 @@ async fn agent_scoped_channels_full_and_single_channel_roundtrip_are_isolated() 
         json!({"enabled": true, "bot_prefix": "/scoped"})
     );
 
-    let root_console = request(
+    let first_console = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/console",
+        &scoped_channels(first_agent, "/console"),
         None,
-        Some(root_agent),
+        Some(first_agent),
     )
     .await;
-    assert_eq!(root_console.status(), StatusCode::OK);
+    assert_eq!(first_console.status(), StatusCode::OK);
     assert_eq!(
-        read_json(root_console).await,
+        read_json(first_console).await,
         json!({"enabled": true, "bot_prefix": "@rua"})
     );
 
-    delete_agent(&app.app, root_agent).await;
+    delete_agent(&app.app, first_agent).await;
     delete_agent(&app.app, scoped_agent).await;
 }
 
@@ -1281,7 +1292,7 @@ async fn missing_channel_and_unsupported_qrcode_return_fastapi_detail_errors() {
     let missing = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/not-a-channel",
+        &scoped_channels(agent_id, "/not-a-channel"),
         None,
         Some(agent_id),
     )
@@ -1295,7 +1306,7 @@ async fn missing_channel_and_unsupported_qrcode_return_fastapi_detail_errors() {
     let qrcode = request(
         &app.app,
         Method::GET,
-        "/api/config/channels/console/qrcode",
+        &scoped_channels(agent_id, "/console/qrcode"),
         None,
         Some(agent_id),
     )
