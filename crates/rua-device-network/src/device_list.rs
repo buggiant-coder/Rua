@@ -20,63 +20,24 @@ pub struct DeviceEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceNameRecord {
     pub friendly_name: String,
-    /// Sortable HLC bytes of the explicit name edit, independent of presence.
+    /// Sortable HLC bytes of the current name fact, independent of presence.
     pub revision: [u8; 20],
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceList {
     pub devices: Vec<DeviceEntry>,
-    #[serde(default)]
-    pub name_schema_version: u32,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub name_records: BTreeMap<String, DeviceNameRecord>,
     #[serde(default, flatten)]
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-impl Default for DeviceList {
-    fn default() -> Self {
-        Self {
-            devices: Vec::new(),
-            name_schema_version: 1,
-            name_records: BTreeMap::new(),
-            extra: BTreeMap::new(),
-        }
-    }
-}
-
 impl DeviceList {
     pub fn new() -> Self {
         Self::default()
-    }
-
-    /// Import names already saved before provenance was introduced. A fixed
-    /// baseline preserves the value without pretending export/presence is an edit.
-    pub fn migrate_saved_name_records(&mut self) -> bool {
-        if self.name_schema_version != 0 {
-            return false;
-        }
-        for entry in &self.devices {
-            if entry.friendly_name.is_empty() || is_generated_friendly_name(entry) {
-                continue;
-            }
-            self.name_records
-                .entry(hex::encode(entry.device_id))
-                .or_insert_with(|| {
-                    let mut revision = [0; 20];
-                    revision[12..].copy_from_slice(&entry.device_id);
-                    DeviceNameRecord {
-                        friendly_name: entry.friendly_name.clone(),
-                        revision,
-                        ..Default::default()
-                    }
-                });
-        }
-        self.name_schema_version = 1;
-        true
     }
 
     pub fn contains_device(&self, device_id: &[u8; 8]) -> bool {
@@ -85,7 +46,19 @@ impl DeviceList {
             .any(|device| &device.device_id == device_id)
     }
 
+    /// Membership is written together with the Device's current name fact: a
+    /// newly added entry materializes its initial `DeviceNameRecord`, so there
+    /// is no separate legacy name to import later.
     pub fn add_device(&mut self, entry: DeviceEntry) {
+        if !entry.friendly_name.is_empty() {
+            self.name_records
+                .entry(hex::encode(entry.device_id))
+                .or_insert_with(|| DeviceNameRecord {
+                    friendly_name: entry.friendly_name.clone(),
+                    revision: initial_name_revision(&entry),
+                    ..Default::default()
+                });
+        }
         if !self.contains_device(&entry.device_id) {
             self.devices.push(entry);
         }
@@ -110,7 +83,6 @@ impl DeviceList {
     /// Preserve edits committed while a pairing exchange was in progress.
     /// Pairing decides membership; name facts cannot restore a removed row.
     pub fn merge_name_facts_from(&mut self, current: &Self) {
-        self.name_schema_version = self.name_schema_version.max(current.name_schema_version);
         for entry in &mut self.devices {
             let id = hex::encode(entry.device_id);
             if let Some(record) = current.name_records.get(&id) {
@@ -124,14 +96,6 @@ impl DeviceList {
             }
             if let Some(record) = self.name_records.get(&id) {
                 entry.friendly_name.clone_from(&record.friendly_name);
-            } else if let Some(existing) = current
-                .devices
-                .iter()
-                .find(|d| d.device_id == entry.device_id)
-            {
-                if !existing.friendly_name.is_empty() {
-                    entry.friendly_name.clone_from(&existing.friendly_name);
-                }
             }
         }
         for (key, value) in &current.extra {
@@ -149,25 +113,13 @@ impl DeviceList {
     }
 }
 
-/// Recognize only the exact generated key/id fallback, never arbitrary hostnames.
-pub fn is_generated_friendly_name(entry: &DeviceEntry) -> bool {
-    ["android", "ios", "macos", "windows", "linux"]
-        .iter()
-        .any(|platform| {
-            [&entry.public_key[..4], &entry.device_id[..4]]
-                .iter()
-                .any(|prefix| {
-                    entry
-                        .friendly_name
-                        .eq_ignore_ascii_case(&format!("{platform}-{}", hex::encode(prefix)))
-                })
-        })
-}
-
-impl DeviceNameRecord {
-    pub fn is_saved_baseline(&self, device_id: &[u8; 8]) -> bool {
-        self.revision[..12] == [0; 12] && self.revision[12..] == device_id[..]
-    }
+/// HLC bytes of the name a Device is created with, authored by that Device at
+/// the moment it joined the list. Independent from presence/export timestamps.
+fn initial_name_revision(entry: &DeviceEntry) -> [u8; 20] {
+    let mut revision = [0; 20];
+    revision[..8].copy_from_slice(&entry.added_at_ms.to_be_bytes());
+    revision[12..].copy_from_slice(&entry.device_id);
+    revision
 }
 
 pub fn default_friendly_name(platform: &str, public_key: &[u8; 32]) -> String {

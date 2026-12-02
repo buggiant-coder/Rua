@@ -145,9 +145,7 @@ pub fn write_device_list_file(path: impl AsRef<Path>, device_list: &DeviceList) 
     let _guard = DEVICE_LIST_WRITE_LOCK
         .lock()
         .map_err(|_| SyncError::Store("device list write lock poisoned".into()))?;
-    let mut device_list = device_list.clone();
-    device_list.migrate_saved_name_records();
-    write_json_file(path, &device_list)
+    write_json_file(path, device_list)
 }
 
 pub(crate) fn update_device_list_file<T>(
@@ -158,9 +156,8 @@ pub(crate) fn update_device_list_file<T>(
         .lock()
         .map_err(|_| SyncError::Store("device list write lock poisoned".into()))?;
     let mut list = read_device_list_file_raw(path)?;
-    let migrated = list.migrate_saved_name_records();
     let (result, changed) = update(&mut list)?;
-    if changed || migrated {
+    if changed {
         write_json_file(path, &list)?;
     }
     Ok(result)

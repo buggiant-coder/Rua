@@ -4,7 +4,7 @@ use std::time::UNIX_EPOCH;
 use async_trait::async_trait;
 use rand::RngCore;
 
-use crate::device_list::{is_generated_friendly_name, DeviceEntry, DeviceList, DeviceNameRecord};
+use crate::device_list::{DeviceEntry, DeviceList, DeviceNameRecord};
 use crate::hlc::HlcTimestamp;
 use crate::merge_store::{live_cursor, tombstone_cursor, MergeStore};
 use crate::opaque_replica_log::SyncChange;
@@ -193,9 +193,7 @@ impl DomainSyncAdapter for DeviceListSyncAdapter {
         }
         let device_id = parse_device_id_hex(&change.record_id)?;
         let cursor_id = sync_cursor_record_id(DEVICE_LIST_DOMAIN, &change.record_id);
-        let name_cursor_id = format!("{cursor_id}:name");
         let record_cursor = merge_store.get_record_cursor(&cursor_id)?;
-        let name_cursor = merge_store.get_record_cursor(&name_cursor_id)?;
         let is_remove = change.kind == DEVICE_LIST_KIND_REMOVE;
         if record_cursor.as_ref().is_some_and(|cursor| {
             cursor.state == RecordState::Tombstoned && change.hlc <= cursor.hlc
@@ -246,41 +244,14 @@ impl DomainSyncAdapter for DeviceListSyncAdapter {
                 other => {
                     return Err(SyncError::Store(format!(
                         "unsupported device-list change kind: {other}"
-                    )))
+                    )));
                 }
             };
-            let existing_baseline = device_list
-                .name_records
-                .get(&change.record_id)
-                .is_some_and(|record| record.is_saved_baseline(&device_id));
-            let incoming_baseline = applied_name
-                .as_ref()
-                .is_some_and(|record| record.is_saved_baseline(&device_id));
-            let generated_default = device_list
-                .devices
-                .iter()
-                .find(|entry| entry.device_id == device_id)
-                .is_some_and(is_generated_friendly_name);
-            // Legacy main cursors may include genuine old name edits. Preserve
-            // that frontier until an explicit name fact exists, but do not turn
-            // a generated default's presence timestamp into name authority.
-            let legacy_frontier = match name_cursor.as_ref() {
-                Some(cursor) => (cursor.hlc.to_sortable_bytes() != [0; 20]).then_some(cursor.hlc),
-                None if incoming_baseline && generated_default && existing_name_hlc.is_none() => {
-                    None
-                }
-                None => record_cursor.as_ref().map(|cursor| cursor.hlc),
-            };
-            let name_hlc = if existing_baseline && !incoming_baseline {
-                existing_name_hlc.into_iter().chain(legacy_frontier).max()
-            } else if existing_name_hlc.is_some() {
-                existing_name_hlc
-            } else {
-                legacy_frontier
-            };
+            // Name facts are ordered only by their own revision. Presence
+            // cursors and export time are never name authority.
             let applied_name = applied_name.filter(|record| {
                 let revision = HlcTimestamp::from_sortable_bytes(&record.revision);
-                name_hlc.is_none_or(|old| revision > old)
+                existing_name_hlc.is_none_or(|old| revision > old)
                     && record_cursor.as_ref().is_none_or(|cursor| {
                         cursor.state != RecordState::Tombstoned || revision > cursor.hlc
                     })
@@ -353,29 +324,13 @@ impl DomainSyncAdapter for DeviceListSyncAdapter {
                 }
                 _ => unreachable!(),
             }
-            let mut additional_cursors = Vec::new();
             if let Some(record) = applied_name {
-                let revision = HlcTimestamp::from_sortable_bytes(&record.revision);
                 device_list.rename_device(&device_id, &record.friendly_name);
                 device_list
                     .name_records
                     .insert(change.record_id.clone(), record);
-                additional_cursors.push((name_cursor_id.clone(), live_cursor(revision, None)));
             } else if let Some(record) = device_list.name_records.get(&change.record_id).cloned() {
                 device_list.rename_device(&device_id, &record.friendly_name);
-            }
-            if name_cursor.is_none() && additional_cursors.is_empty() {
-                additional_cursors.push((
-                    name_cursor_id.clone(),
-                    live_cursor(
-                        name_hlc.unwrap_or(HlcTimestamp {
-                            wall_ms: 0,
-                            counter: 0,
-                            device_id: [0; 8],
-                        }),
-                        None,
-                    ),
-                ));
             }
             let record_hlc = record_cursor
                 .as_ref()
@@ -389,9 +344,8 @@ impl DomainSyncAdapter for DeviceListSyncAdapter {
                         }),
                 );
             Ok((
-                ApplyOutcome::AppliedWithCursors {
+                ApplyOutcome::Applied {
                     cursor: live_cursor(record_hlc, None),
-                    additional_cursors,
                 },
                 true,
             ))
