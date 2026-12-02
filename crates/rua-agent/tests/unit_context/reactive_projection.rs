@@ -9,10 +9,7 @@ use llm_multiplex::LlmError;
 use react_agent::{
     AgentContext, ModelCallProjector, ModelCallSection, ModelCallSectionKind, ReactConfig,
 };
-use rua_agent::context_manager::{
-    CompactContextRequest, CompactContextResult, ContextManager, ContextSummaryRequest,
-    ContextSummaryResult,
-};
+use rua_agent::context_manager::{ContextManager, ContextSummaryRequest, ContextSummaryResult};
 use rua_agent::projection_preparation::ContextProjectionProjector;
 use rua_config::AgentsRunningConfig;
 use rua_contract::agent::AgentRequest;
@@ -82,13 +79,6 @@ enum SummaryMode {
 
 #[async_trait]
 impl ContextManager for TestContextManager {
-    async fn compact_context(
-        &self,
-        _request: CompactContextRequest,
-    ) -> Result<CompactContextResult, rua_agent::AgentError> {
-        panic!("overflow recovery must use the checkpoint publisher");
-    }
-
     async fn summarize_context(
         &self,
         request: ContextSummaryRequest,

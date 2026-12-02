@@ -3677,19 +3677,6 @@ impl Drop for SummaryFutureDropProbe {
 
 #[async_trait::async_trait]
 impl rua_agent::context_manager::ContextManager for BlockingContextManager {
-    async fn compact_context(
-        &self,
-        req: rua_agent::context_manager::CompactContextRequest,
-    ) -> Result<rua_agent::context_manager::CompactContextResult, rua_agent::error::AgentError>
-    {
-        Ok(rua_agent::context_manager::CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         req: rua_agent::context_manager::ContextSummaryRequest,
@@ -3734,19 +3721,6 @@ struct StaticHistoryReplacementManager {
 
 #[async_trait::async_trait]
 impl rua_agent::context_manager::ContextManager for StaticHistoryReplacementManager {
-    async fn compact_context(
-        &self,
-        req: rua_agent::context_manager::CompactContextRequest,
-    ) -> Result<rua_agent::context_manager::CompactContextResult, rua_agent::error::AgentError>
-    {
-        Ok(rua_agent::context_manager::CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: rua_agent::context_manager::ContextSummaryRequest,
@@ -3788,19 +3762,6 @@ impl rua_agent::context_manager::ContextManager for StaticHistoryReplacementMana
 
 #[async_trait::async_trait]
 impl rua_agent::context_manager::ContextManager for BlockingHistoryReplacementManager {
-    async fn compact_context(
-        &self,
-        req: rua_agent::context_manager::CompactContextRequest,
-    ) -> Result<rua_agent::context_manager::CompactContextResult, rua_agent::error::AgentError>
-    {
-        Ok(rua_agent::context_manager::CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: rua_agent::context_manager::ContextSummaryRequest,

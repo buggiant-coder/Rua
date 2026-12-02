@@ -542,14 +542,17 @@ impl ContextProjectionProjector {
 
                 let publication = self.publisher.publish(&frontier, summary_source, || true);
                 let result = if reactive_recovery {
-                    tokio::time::timeout(crate::compaction::DEFAULT_SUMMARY_TIMEOUT, publication)
-                        .await
-                        .unwrap_or_else(|_| {
-                            Err(rua_core::RuaError::Runtime {
-                                message: "context summary timed out during overflow recovery"
-                                    .to_string(),
-                            })
+                    tokio::time::timeout(
+                        crate::context_manager::DEFAULT_SUMMARY_TIMEOUT,
+                        publication,
+                    )
+                    .await
+                    .unwrap_or_else(|_| {
+                        Err(rua_core::RuaError::Runtime {
+                            message: "context summary timed out during overflow recovery"
+                                .to_string(),
                         })
+                    })
                 } else {
                     publication.await
                 };

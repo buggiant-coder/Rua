@@ -1,32 +1,15 @@
+use std::time::Duration;
+
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 
 use crate::error::AgentError;
 use crate::memory_manager::{InMemoryMemoryManager, LlmMemoryManager, NoOpMemoryManager};
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompactContextRequest {
-    pub running_config: rua_config::AgentsRunningConfig,
-    pub session_id: String,
-    pub agent_id: String,
-    pub messages: Vec<serde_json::Value>,
-    pub token_budget: usize,
-
-    #[serde(default)]
-    pub existing_summary: Option<String>,
-    #[serde(skip)]
-    pub model_call_context: Option<crate::model_call_context::ModelCallContext>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CompactContextResult {
-    pub compacted_messages: Vec<serde_json::Value>,
-    pub tokens_saved: usize,
-    pub summary_generated: Option<String>,
-
-    #[serde(default)]
-    pub grade: Option<crate::compaction::CompactionGrade>,
-}
+/// Timeout applied to a summary publication while recovering from a context
+/// overflow. Shared by the projection pipeline so every recovery path uses the
+/// same budget.
+pub const DEFAULT_SUMMARY_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ContextSummaryRequest {
@@ -70,13 +53,42 @@ pub struct HistoryReplacementGenerationResult {
     pub usage: Option<agent_types::TokenUsage>,
 }
 
+/// Summary seam used by the Summary Checkpoint and History Replacement paths.
+#[async_trait]
+pub trait SummaryGenerator: Send + Sync {
+    async fn summarize(
+        &self,
+        messages: &[agent_types::ModelDialogueItem],
+        previous_summary: Option<&str>,
+        max_tokens: Option<usize>,
+        model: Option<&rua_session::CheckpointModelIdentity>,
+    ) -> Result<String, AgentError>;
+
+    async fn summarize_with_context(
+        &self,
+        messages: &[agent_types::ModelDialogueItem],
+        previous_summary: Option<&str>,
+        max_tokens: Option<usize>,
+        model: Option<&rua_session::CheckpointModelIdentity>,
+        _model_call_context: Option<&crate::model_call_context::ModelCallContext>,
+    ) -> Result<String, AgentError> {
+        self.summarize(messages, previous_summary, max_tokens, model)
+            .await
+    }
+
+    async fn generate_history_replacement(
+        &self,
+        _request: &HistoryReplacementGenerationRequest,
+    ) -> Result<HistoryReplacementGenerationResult, AgentError> {
+        Err(AgentError::new(
+            crate::error::AgentErrorKind::Provider,
+            "history replacement generation is unavailable",
+        ))
+    }
+}
+
 #[async_trait]
 pub trait ContextManager: Send + Sync {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError>;
-
     async fn summarize_context(
         &self,
         req: ContextSummaryRequest,
@@ -95,93 +107,6 @@ pub trait ContextManager: Send + Sync {
 
 #[async_trait]
 impl ContextManager for LlmMemoryManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError> {
-        use crate::compaction::ConversationCompactor;
-        use agent_types::ModelDialogueItem;
-
-        let messages: Vec<ModelDialogueItem> = req
-            .messages
-            .iter()
-            .filter_map(|v| serde_json::from_value(v.clone()).ok())
-            .collect();
-
-        if messages.len() <= 2 {
-            return Ok(CompactContextResult {
-                compacted_messages: req.messages,
-                tokens_saved: 0,
-                summary_generated: None,
-                grade: None,
-            });
-        }
-
-        let Some(config) =
-            crate::compaction::CompactionConfig::from_running_config(&req.running_config)
-        else {
-            return Ok(CompactContextResult {
-                compacted_messages: req.messages,
-                tokens_saved: 0,
-                summary_generated: None,
-                grade: None,
-            });
-        };
-
-        let compactor = ConversationCompactor::new(config)
-            .with_summary_generator(self.summary_generator())
-            .with_model_call_context(req.model_call_context.clone());
-
-        let result = if req.existing_summary.as_deref().is_some() {
-            compactor
-                .compact_updating_summary(&messages, req.existing_summary.as_deref())
-                .await
-        } else {
-            compactor.compact_graded(&messages, None).await
-        };
-
-        match result {
-            Ok(cr) => {
-                let compacted: Vec<serde_json::Value> = cr
-                    .messages
-                    .iter()
-                    .filter_map(|m| serde_json::to_value(m).ok())
-                    .collect();
-
-                let summary_text = cr.messages.iter().find_map(|m| {
-                    if m.metadata
-                        .get("compaction_summary")
-                        .is_some_and(|v| v.as_bool() == Some(true))
-                    {
-                        let text = m.text_content();
-                        let stripped = text
-                            .strip_prefix("[Conversation Summary]\n")
-                            .unwrap_or(&text);
-                        Some(stripped.to_string())
-                    } else {
-                        None
-                    }
-                });
-
-                Ok(CompactContextResult {
-                    compacted_messages: compacted,
-                    tokens_saved: cr.removed_tokens_estimate,
-                    summary_generated: summary_text,
-                    grade: cr.grade,
-                })
-            }
-            Err(e) => {
-                tracing::warn!("Graded compaction failed: {e}");
-                Ok(CompactContextResult {
-                    compacted_messages: req.messages,
-                    tokens_saved: 0,
-                    summary_generated: None,
-                    grade: None,
-                })
-            }
-        }
-    }
-
     async fn summarize_context(
         &self,
         req: ContextSummaryRequest,
@@ -214,18 +139,6 @@ impl ContextManager for LlmMemoryManager {
 
 #[async_trait]
 impl ContextManager for NoOpMemoryManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: ContextSummaryRequest,
@@ -238,18 +151,6 @@ impl ContextManager for NoOpMemoryManager {
 
 #[async_trait]
 impl ContextManager for InMemoryMemoryManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: ContextSummaryRequest,

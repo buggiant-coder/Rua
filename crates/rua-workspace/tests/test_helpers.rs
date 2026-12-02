@@ -50,9 +50,6 @@ pub fn test_context(working_dir: PathBuf) -> Arc<WorkspaceContext> {
         rua_root: working_dir,
         secret_dir,
         cache_dir,
-        compactor: Arc::new(rua_agent::compaction::ConversationCompactor::new(
-            Default::default(),
-        )),
         usage_recorder: None,
         push_store_dir: None,
         agent_resolver: Arc::new(AgentResolver::new("default")),

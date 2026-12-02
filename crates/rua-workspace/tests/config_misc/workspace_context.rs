@@ -48,9 +48,6 @@ fn workspace_context_has_all_fields() {
         rua_root: dir.path().to_path_buf(),
         secret_dir: secret.clone(),
         cache_dir: cache.clone(),
-        compactor: Arc::new(rua_agent::compaction::ConversationCompactor::new(
-            Default::default(),
-        )),
         usage_recorder: None,
         push_store_dir: Some(dir.path().to_path_buf()),
         agent_resolver: Arc::new(AgentResolver::new("default")),

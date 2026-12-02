@@ -1,7 +1,6 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use rua_agent::compaction::ConversationCompactor;
 use rua_contract::UsageRecorder;
 use rua_plugin_runtime::{ActivePluginRegistry, PluginRegistry};
 use rua_provider::manager::ProviderManager;
@@ -35,7 +34,6 @@ pub struct WorkspaceContext {
     pub secret_dir: PathBuf,
 
     pub cache_dir: PathBuf,
-    pub compactor: Arc<ConversationCompactor>,
     pub usage_recorder: Option<Arc<dyn UsageRecorder>>,
     pub push_store_dir: Option<PathBuf>,
     pub agent_resolver: Arc<AgentResolver>,

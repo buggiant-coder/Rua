@@ -1,8 +1,5 @@
 use axum::http::{Method, StatusCode};
-use rua_agent::context_manager::{
-    CompactContextRequest, CompactContextResult, ContextManager, ContextSummaryRequest,
-    ContextSummaryResult,
-};
+use rua_agent::context_manager::{ContextManager, ContextSummaryRequest, ContextSummaryResult};
 use rua_agent::error::AgentError;
 use rua_session::{
     ChatMetadata, ChatSessionHeader, NewConversationMessage, NewConversationTurn, TurnLifecycle,
@@ -1511,18 +1508,6 @@ struct StaticSummaryContextManager;
 
 #[async_trait::async_trait]
 impl ContextManager for StaticSummaryContextManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: ContextSummaryRequest,
@@ -1537,18 +1522,6 @@ struct FailingSummaryContextManager;
 
 #[async_trait::async_trait]
 impl ContextManager for FailingSummaryContextManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: ContextSummaryRequest,

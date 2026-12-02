@@ -2,10 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use futures::StreamExt;
-use rua_agent::context_manager::{
-    CompactContextRequest, CompactContextResult, ContextManager, ContextSummaryRequest,
-    ContextSummaryResult,
-};
+use rua_agent::context_manager::{ContextManager, ContextSummaryRequest, ContextSummaryResult};
 use rua_agent::runtime::ReactAgentRuntime;
 use rua_contract::agent::{AgentInputMessage, AgentRequest, AgentRuntime};
 use rua_core::event::RuntimeEvent;
@@ -66,18 +63,6 @@ struct WaitingContextManager {
 
 #[async_trait]
 impl ContextManager for WaitingContextManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, rua_agent::AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         req: ContextSummaryRequest,

@@ -4,7 +4,14 @@ pub mod cells;
 pub mod collaboration_mode;
 pub mod command;
 pub mod command_adapters;
-pub mod compaction;
+
+/// Retained summary seam. The legacy whole-conversation compaction algorithm
+/// was removed; only the abstractions used by the current Summary Checkpoint
+/// and History Replacement paths remain.
+pub mod compaction {
+    pub use crate::context_manager::{SummaryGenerator, DEFAULT_SUMMARY_TIMEOUT};
+}
+
 pub mod context;
 pub mod context_checker;
 pub mod context_manager;
@@ -43,19 +50,13 @@ pub mod toolkit;
 
 pub use cells::{AgentCell, AgentCells, AgentSectionCell};
 pub use command::PendingAction;
-pub use compaction::{
-    BoundaryCalculator, BoundaryPlan, CompactionAudit, CompactionConfig, CompactionGrade,
-    CompactionResult, ConversationCompactor, DeviceState, HardTruncator, MobileCompactionPolicy,
-    MockSummaryGenerator, SummaryGenerator,
-};
 pub use context::{load_workspace_context, WorkspaceContext};
 pub use context_checker::{
     BpeEstimator, ContextCheckReason, ContextCheckResult, ContextChecker, ContextLimit,
     EstimationMethod, HeuristicEstimator, TokenEstimate, TokenEstimator, ToolSpec,
 };
 pub use context_manager::{
-    CompactContextRequest, CompactContextResult, ContextManager, ContextSummaryRequest,
-    ContextSummaryResult,
+    ContextManager, ContextSummaryRequest, ContextSummaryResult, SummaryGenerator,
 };
 pub use error::{AgentError, AgentErrorKind};
 pub use hooks::{

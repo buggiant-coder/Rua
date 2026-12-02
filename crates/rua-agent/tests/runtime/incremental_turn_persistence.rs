@@ -14,10 +14,7 @@ use react_agent::{
     AgentError, AgentHook, AgentToolkit, ModelCallProjector, ModelInputTokenEstimate,
     ModelInputTokenEstimateMethod, ToolExecutor, MODEL_INPUT_TOKEN_ESTIMATE_METADATA_KEY,
 };
-use rua_agent::context_manager::{
-    CompactContextRequest, CompactContextResult, ContextManager, ContextSummaryRequest,
-    ContextSummaryResult,
-};
+use rua_agent::context_manager::{ContextManager, ContextSummaryRequest, ContextSummaryResult};
 use rua_agent::projection_preparation::ContextProjectionProjector;
 use rua_agent::runtime::ReactAgentRuntime;
 use rua_agent::turn_persistence::TurnPersistenceHook;
@@ -211,18 +208,6 @@ impl rua_contract::agent::SessionReplicationHook for CountingReplicationHook {
 
 #[async_trait]
 impl ContextManager for SequencedSummaryManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, rua_agent::AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: ContextSummaryRequest,
@@ -240,18 +225,6 @@ impl ContextManager for SequencedSummaryManager {
 
 #[async_trait]
 impl ContextManager for BlockingSummaryManager {
-    async fn compact_context(
-        &self,
-        req: CompactContextRequest,
-    ) -> Result<CompactContextResult, rua_agent::AgentError> {
-        Ok(CompactContextResult {
-            compacted_messages: req.messages,
-            tokens_saved: 0,
-            summary_generated: None,
-            grade: None,
-        })
-    }
-
     async fn summarize_context(
         &self,
         _req: ContextSummaryRequest,
