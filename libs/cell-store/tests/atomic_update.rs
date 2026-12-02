@@ -215,3 +215,80 @@ async fn compare_exchange_has_one_winner_for_concurrent_writers() {
     );
     assert_ne!(first.unwrap(), second.unwrap());
 }
+
+#[tokio::test]
+async fn try_update_commits_value_and_returns_it() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("try.json");
+    let store = FileSystemCellStore::new();
+    store.write(&file, "$.n", 1_u32).await.unwrap();
+
+    let outcome = store
+        .try_update::<u32, _, &'static str>(&file, "$.n", |current| Ok(current.unwrap_or(0) + 41))
+        .await
+        .unwrap();
+    assert_eq!(outcome, Ok(42));
+
+    let on_disk: Option<u32> = store.read(&file, "$.n").await.unwrap();
+    assert_eq!(on_disk, Some(42));
+}
+
+#[tokio::test]
+async fn try_update_rejection_leaves_file_cache_and_mtime_untouched() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("rejected.json");
+    let store = FileSystemCellStore::new();
+    store
+        .write(&file, "$", serde_json::json!({"kept": "v1"}))
+        .await
+        .unwrap();
+    let _: Option<String> = store.read(&file, "$.kept").await.unwrap();
+
+    let before_bytes = std::fs::read(&file).unwrap();
+    let before_mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+    let outcome = store
+        .try_update::<serde_json::Value, _, &'static str>(&file, "$.kept", |current| {
+            assert_eq!(current.as_ref().and_then(|v| v.as_str()), Some("v1"));
+            Err("rejected by mutator")
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome, Err("rejected by mutator"));
+
+    assert_eq!(
+        std::fs::read(&file).unwrap(),
+        before_bytes,
+        "rejected mutation must not rewrite the file"
+    );
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+        before_mtime,
+        "rejected mutation must not touch the file mtime"
+    );
+    let after: Option<String> = store.read(&file, "$.kept").await.unwrap();
+    assert_eq!(after.as_deref(), Some("v1"));
+    assert_eq!(store.cache_len(), 1);
+}
+
+#[tokio::test]
+async fn try_update_with_unchanged_value_skips_rewrite() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("idempotent.json");
+    let store = FileSystemCellStore::new();
+    store.write(&file, "$.k", "same".to_string()).await.unwrap();
+    let before_mtime = std::fs::metadata(&file).unwrap().modified().unwrap();
+
+    let outcome = store
+        .try_update::<String, _, &'static str>(&file, "$.k", |current| {
+            Ok(current.unwrap_or_default())
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome, Ok("same".to_string()));
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+        before_mtime,
+        "logically unchanged updates must not churn the file"
+    );
+}

@@ -198,39 +198,44 @@ impl CellStore for FileSystemCellStore {
         self.store_value(file, current).await
     }
 
-    async fn update<V, F>(
+    async fn try_update<V, F, E>(
         &self,
         file: &Path,
         json_path: &str,
         mutator: F,
-    ) -> Result<V, CellStoreError>
+    ) -> Result<Result<V, E>, CellStoreError>
     where
         V: Serialize + DeserializeOwned + Send + 'static,
-        F: FnOnce(Option<V>) -> V + Send,
+        F: FnOnce(Option<V>) -> Result<V, E> + Send,
+        E: Send + 'static,
     {
         let segments = json_path::parse(json_path)?;
         let lock = self.lock_for(file);
         let _guard = lock.lock().await;
         let arc_opt = self.load_value(file).await?;
-        let current_v: Option<V> = match &arc_opt {
-            Some(arc) => match json_path::get(arc, &segments) {
-                Some(v) => Some(
-                    serde_json::from_value(v.clone())
-                        .map_err(|e| CellStoreError::serde(file, e))?,
-                ),
-                None => None,
-            },
+        let observed = match &arc_opt {
+            Some(arc) => json_path::get(arc, &segments).cloned(),
             None => None,
         };
-        let new_v = mutator(current_v);
+        let current_v: Option<V> = match observed.clone() {
+            Some(v) => Some(serde_json::from_value(v).map_err(|e| CellStoreError::serde(file, e))?),
+            None => None,
+        };
+        let new_v = match mutator(current_v) {
+            Ok(value) => value,
+            Err(rejection) => return Ok(Err(rejection)),
+        };
         let new_json = serde_json::to_value(&new_v).map_err(|e| CellStoreError::serde(file, e))?;
+        if observed.as_ref() == Some(&new_json) {
+            return Ok(Ok(new_v));
+        }
         let mut current = match arc_opt {
             Some(arc) => (*arc).clone(),
             None => Value::Null,
         };
         json_path::set(&mut current, &segments, new_json, json_path)?;
         self.store_value(file, current).await?;
-        Ok(new_v)
+        Ok(Ok(new_v))
     }
 
     async fn delete(&self, file: &Path, json_path: &str) -> Result<(), CellStoreError> {

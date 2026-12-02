@@ -131,72 +131,49 @@ impl<'a> SharedMcpCell<'a> {
 
     pub async fn update<F>(&self, mutator: F) -> McpResult<McpServerConfig>
     where
-        F: FnOnce(Option<McpServerConfig>) -> McpServerConfig + Send,
+        F: FnOnce(Option<McpServerConfig>) -> McpResult<McpServerConfig> + Send,
     {
-        let mut captured_error: Option<McpError> = None;
         let server_id = self.server_id.clone();
         let device_key = self.cells.device_key;
-        let updated_raw = self
+        let scope = format!("shared:mcp:{}", server_id.as_str());
+        let path = SharedMcpCells::json_path_for(&server_id);
+        let committed_raw = self
             .cells
             .store
-            .update::<serde_json::Value, _>(
-                &self.cells.file,
-                &SharedMcpCells::json_path_for(&self.server_id),
-                |current| {
-                    let fallback = current.clone().unwrap_or(serde_json::Value::Null);
-                    let current_config = match current {
-                        Some(ref raw) => match decrypt_shared_value(raw, device_key.as_ref())
-                            .and_then(|decrypted| {
-                                serde_json::from_value::<McpServerConfig>(decrypted).map_err(
-                                    |e| McpError::Internal {
-                                        message: format!(
-                                            "failed to deserialize decrypted shared MCP server '{}': {e}",
-                                            server_id.as_str()
-                                        ),
-                                    },
-                                )
-                            }) {
-                                Ok(config) => Some(config),
-                                Err(e) => {
-                                    captured_error = Some(e);
-                                    return fallback;
-                                }
-                            },
-                        None => None,
-                    };
-
-                    let next = mutator(current_config);
-                    let next_raw = match serde_json::to_value(&next).map_err(|e| {
-                        McpError::Internal {
-                            message: format!(
-                                "failed to serialize shared MCP server '{}': {e}",
-                                server_id.as_str()
-                            ),
-                        }
-                    }) {
-                        Ok(value) => value,
-                        Err(e) => {
-                            captured_error = Some(e);
-                            return fallback;
-                        }
-                    };
-                    let scope = format!("shared:mcp:{}", server_id.as_str());
-                    match encrypt_shared_value(&next_raw, device_key.as_ref(), scope) {
-                        Ok(value) => value,
-                        Err(e) => {
-                            captured_error = Some(e);
-                            fallback
-                        }
-                    }
-                },
-            )
+            .try_update::<serde_json::Value, _, McpError>(&self.cells.file, &path, move |current| {
+                let original = match current.as_ref() {
+                    Some(raw) => decrypt_shared_value(raw, device_key.as_ref())?,
+                    None => serde_json::Value::Null,
+                };
+                let current_config = match &original {
+                    serde_json::Value::Null => None,
+                    value => Some(
+                        serde_json::from_value::<McpServerConfig>(value.clone()).map_err(|e| {
+                            McpError::Internal {
+                                message: format!(
+                                    "failed to deserialize decrypted shared MCP server '{}': {e}",
+                                    server_id.as_str()
+                                ),
+                            }
+                        })?,
+                    ),
+                };
+                let next = mutator(current_config)?;
+                let next_raw = serde_json::to_value(&next).map_err(|e| McpError::Internal {
+                    message: format!(
+                        "failed to serialize shared MCP server '{}': {e}",
+                        server_id.as_str()
+                    ),
+                })?;
+                if next_raw == original {
+                    return Ok(current.unwrap_or(serde_json::Value::Null));
+                }
+                encrypt_shared_value(&next_raw, device_key.as_ref(), &scope)
+            })
             .await
-            .map_err(cell_err_to_mcp)?;
+            .map_err(cell_err_to_mcp)??;
 
-        if let Some(err) = captured_error {
-            return Err(err);
-        }
-        let decrypted = self.cells.decrypt_value(&updated_raw)?;
+        let decrypted = self.cells.decrypt_value(&committed_raw)?;
         serde_json::from_value(decrypted).map_err(|e| McpError::Internal {
             message: format!(
                 "failed to deserialize updated shared MCP server '{}': {e}",
