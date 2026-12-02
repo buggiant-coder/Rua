@@ -44,6 +44,72 @@ pub mod trigger;
 pub mod usage_adapter;
 pub mod wormhole;
 
+/// Shared application path for domains that replicate a whole record with
+/// last-writer-wins semantics.
+///
+/// Adapters keep record-id validation, payload projection/localization and the
+/// canonical commit. Kind validation, version comparison and cursor
+/// advancement live here once, so every whole-record LWW domain advances the
+/// sidecar through the same decision.
+pub(crate) mod lww_record {
+    use std::future::Future;
+    use std::pin::Pin;
+
+    use crate::merge_store::{live_cursor, tombstone_cursor, MergeStore};
+    use crate::opaque_replica_log::SyncChange;
+    use crate::sidecar::LwwDecision;
+    use crate::sync_registry::{sync_cursor_record_id, ApplyOutcome};
+    use crate::{SyncError, SyncResult};
+
+    pub(crate) const KIND_UPSERT: &str = "upsert";
+    pub(crate) const KIND_DELETE: &str = "delete";
+    pub(crate) const KIND_SNAPSHOT: &str = "snapshot";
+
+    type CommitFuture<'a> = Pin<Box<dyn Future<Output = SyncResult<()>> + Send + 'a>>;
+
+    /// Applies one whole-record LWW change.
+    ///
+    /// `commit` runs only after the change wins the version comparison and is
+    /// told whether it is a delete; it must write or remove the canonical local
+    /// state. A commit failure leaves the cursor untouched so the inbound inbox
+    /// retries the same change.
+    pub(crate) async fn apply<'a>(
+        change: &'a SyncChange,
+        merge_store: &'a MergeStore,
+        domain: &'a str,
+        record_id: &'a str,
+        commit: impl FnOnce(bool) -> CommitFuture<'a>,
+    ) -> SyncResult<ApplyOutcome> {
+        if change.domain != domain {
+            return Err(SyncError::Store(format!(
+                "{domain} adapter received wrong domain: {}",
+                change.domain
+            )));
+        }
+
+        let is_delete = change.kind == KIND_DELETE;
+        let cursor_id = sync_cursor_record_id(domain, record_id);
+        if merge_store.resolve_lww(&cursor_id, change.hlc, is_delete)? == LwwDecision::Skip {
+            return Ok(ApplyOutcome::Skipped);
+        }
+        if !is_delete && change.kind != KIND_UPSERT && change.kind != KIND_SNAPSHOT {
+            return Err(SyncError::Store(format!(
+                "unsupported {domain} change kind: {}",
+                change.kind
+            )));
+        }
+
+        commit(is_delete).await?;
+
+        let cursor = if is_delete {
+            tombstone_cursor(change.hlc, None)
+        } else {
+            live_cursor(change.hlc, None)
+        };
+        Ok(ApplyOutcome::Applied { cursor })
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SyncError {
     #[error("io: {0}")]

@@ -160,6 +160,68 @@ async fn inbound_provider_config_uses_lww_and_preserves_device_local_fields() {
 }
 
 #[tokio::test]
+async fn unreadable_local_provider_fails_apply_and_retries_after_repair() {
+    let secret = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+    let (registry, _adapter) = registry_with_adapter(secret.path(), None).await;
+
+    let path = provider_path(secret.path(), "openai");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, "{ not a provider config").unwrap();
+
+    let change = ProviderSecretSyncAdapter::upsert_change(
+        "op-provider-bad-local",
+        "openai",
+        provider_config("openai", "Remote Name", "remote-secret"),
+        "device-a",
+        hlc(120),
+    );
+
+    let err = registry
+        .apply_change(&change, &merge_store)
+        .await
+        .unwrap_err();
+    assert!(
+        err.to_string().contains("read provider openai"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{ not a provider config",
+        "a failed apply must not overwrite the unreadable local config"
+    );
+    assert!(
+        merge_store
+            .get_record_cursor("provider_secret:openai")
+            .unwrap()
+            .is_none(),
+        "a failed apply must not advance the cursor"
+    );
+    assert!(
+        !merge_store
+            .has_applied_op("op-provider-bad-local")
+            .unwrap(),
+        "a failed apply must stay retryable in the inbound inbox"
+    );
+
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&provider_config("openai", "Local Name", "local-secret"))
+            .unwrap(),
+    )
+    .unwrap();
+
+    let result = registry.apply_change(&change, &merge_store).await.unwrap();
+
+    assert_eq!(result.status, RegistryApplyStatus::Applied);
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(stored["name"], "Remote Name");
+    assert_eq!(stored["api_key"], "remote-secret");
+}
+
+#[tokio::test]
 async fn inbound_provider_config_same_field_uses_lww() {
     let secret = tempfile::tempdir().unwrap();
     let merge_dir = tempfile::tempdir().unwrap();

@@ -302,6 +302,82 @@ async fn inbound_shared_mcp_client_delete_removes_client_without_catalog_base() 
     );
 }
 
+#[tokio::test]
+async fn client_delete_with_unreadable_catalog_fails_and_retries_after_repair() {
+    let data = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+    let adapter = Arc::new(SharedMcpSyncAdapter::new(
+        data.path().to_path_buf(),
+        "device-b",
+    ));
+    let mut registry = SyncRegistry::new();
+    registry.register(adapter).unwrap();
+
+    let path = shared_mcp_path(data.path());
+    std::fs::write(&path, "{ not a shared MCP catalog").unwrap();
+    let change = SharedMcpSyncAdapter::client_delete_change(
+        "op-delete-bad-catalog",
+        "delete-me",
+        "device-a",
+        hlc(300),
+    );
+
+    let err = registry
+        .apply_change(&change, &merge_store)
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("json"), "unexpected error: {err}");
+    assert_eq!(
+        std::fs::read_to_string(&path).unwrap(),
+        "{ not a shared MCP catalog",
+        "a failed apply must not replace the unreadable catalog with an empty base"
+    );
+    assert!(
+        !merge_store
+            .has_applied_op("op-delete-bad-catalog")
+            .unwrap(),
+        "a failed apply must stay retryable in the inbound inbox"
+    );
+    assert!(
+        merge_store
+            .get_record_cursor("shared_mcp:client/delete-me")
+            .unwrap()
+            .is_none(),
+        "a failed apply must not advance the cursor"
+    );
+
+    rua_config::atomic_write_json(
+        &path,
+        &serde_json::json!({
+            "clients": {
+                "delete-me": {
+                    "name": "Delete Me",
+                    "transport": "stdio",
+                    "command": "node"
+                },
+                "keep-me": {
+                    "name": "Keep Me",
+                    "transport": "stdio",
+                    "command": "python"
+                }
+            }
+        }),
+    )
+    .unwrap();
+
+    let result = registry.apply_change(&change, &merge_store).await.unwrap();
+
+    assert_eq!(result.status, RegistryApplyStatus::Applied);
+    let stored: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(stored["clients"].get("delete-me").is_none());
+    assert_eq!(
+        stored["clients"]["keep-me"]["command"],
+        serde_json::json!("python")
+    );
+}
+
 #[test]
 fn upsert_change_uses_stable_catalog_record() {
     let change = SharedMcpSyncAdapter::upsert_change(

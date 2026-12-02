@@ -6,16 +6,16 @@ use async_trait::async_trait;
 use rand::RngCore;
 
 use crate::hlc::HlcTimestamp;
-use crate::merge_store::{live_cursor, tombstone_cursor, MergeStore};
+use crate::lww_record;
+use crate::merge_store::MergeStore;
 use crate::opaque_replica_log::SyncChange;
-use crate::sidecar::LwwDecision;
-use crate::sync_registry::{sync_cursor_record_id, ApplyOutcome, DomainSyncAdapter};
+use crate::sync_registry::{ApplyOutcome, DomainSyncAdapter};
 use crate::{SyncError, SyncResult};
 
 pub const PROVIDER_SECRET_DOMAIN: &str = "provider_secret";
-pub const PROVIDER_SECRET_KIND_UPSERT: &str = "upsert";
-pub const PROVIDER_SECRET_KIND_DELETE: &str = "delete";
-pub const PROVIDER_SECRET_KIND_SNAPSHOT: &str = "snapshot";
+pub const PROVIDER_SECRET_KIND_UPSERT: &str = lww_record::KIND_UPSERT;
+pub const PROVIDER_SECRET_KIND_DELETE: &str = lww_record::KIND_DELETE;
+pub const PROVIDER_SECRET_KIND_SNAPSHOT: &str = lww_record::KIND_SNAPSHOT;
 
 const DEVICE_LOCAL_FIELDS: &[&str] = &["workspace_dir"];
 
@@ -237,65 +237,44 @@ impl DomainSyncAdapter for ProviderSecretSyncAdapter {
         change: &SyncChange,
         merge_store: &MergeStore,
     ) -> SyncResult<ApplyOutcome> {
-        if change.domain != PROVIDER_SECRET_DOMAIN {
-            return Err(SyncError::Store(format!(
-                "provider adapter received wrong domain: {}",
-                change.domain
-            )));
-        }
         validate_provider_id(&change.record_id)?;
 
-        let cursor_id = sync_cursor_record_id(PROVIDER_SECRET_DOMAIN, &change.record_id);
-        let is_delete = change.kind == PROVIDER_SECRET_KIND_DELETE;
-        let decision = merge_store.resolve_lww(&cursor_id, change.hlc, is_delete)?;
-        if decision == LwwDecision::Skip {
-            return Ok(ApplyOutcome::Skipped);
-        }
+        lww_record::apply(
+            change,
+            merge_store,
+            PROVIDER_SECRET_DOMAIN,
+            &change.record_id,
+            |is_delete| {
+                Box::pin(async move {
+                    let path = self.provider_path(&change.record_id)?;
+                    if is_delete {
+                        if path.exists() {
+                            std::fs::remove_file(&path)?;
+                        }
+                        self.remove_provider(&change.record_id);
+                        return Ok(());
+                    }
 
-        let path = self.provider_path(&change.record_id)?;
-        if is_delete {
-            if path.exists() {
-                std::fs::remove_file(&path)?;
-            }
-            self.remove_provider(&change.record_id);
-            return Ok(ApplyOutcome::Applied {
-                cursor: tombstone_cursor(change.hlc, None),
-            });
-        }
-        if change.kind != PROVIDER_SECRET_KIND_UPSERT
-            && change.kind != PROVIDER_SECRET_KIND_SNAPSHOT
-        {
-            return Err(SyncError::Store(format!(
-                "unsupported provider change kind: {}",
-                change.kind
-            )));
-        }
+                    // A local record that exists but cannot be read is a real
+                    // failure: merging against an empty base would silently
+                    // overwrite the corrupt config and fake convergence.
+                    let local_value = if path.exists() {
+                        self.read_local_provider_value(&change.record_id).await?
+                    } else {
+                        serde_json::Value::Object(Default::default())
+                    };
+                    let mut merged = change.payload.clone();
+                    preserve_device_local_fields(&mut merged, &local_value);
+                    let localized = Self::localize_provider_config(&change.record_id, merged)?;
 
-        let local_value = if path.exists() {
-            self.read_local_provider_value(&change.record_id)
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(
-                        provider_id = %change.record_id,
-                        error = %e,
-                        "[sync-v4] failed to read local provider for merge; using empty base"
-                    );
-                    serde_json::json!({})
+                    self.write_local_provider_value(&change.record_id, &localized)
+                        .await?;
+                    self.reload_provider(&change.record_id, &localized);
+                    Ok(())
                 })
-        } else {
-            serde_json::json!({})
-        };
-        let mut merged = change.payload.clone();
-        preserve_device_local_fields(&mut merged, &local_value);
-        let localized = Self::localize_provider_config(&change.record_id, merged)?;
-
-        self.write_local_provider_value(&change.record_id, &localized)
-            .await?;
-        self.reload_provider(&change.record_id, &localized);
-
-        Ok(ApplyOutcome::Applied {
-            cursor: live_cursor(change.hlc, None),
-        })
+            },
+        )
+        .await
     }
 }
 
