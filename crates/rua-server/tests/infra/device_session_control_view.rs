@@ -3474,8 +3474,8 @@ async fn collaboration_device_command_is_idempotent_epoch_gated_and_rebuilds_pro
         .await
         .unwrap();
     target_state
-        .product_hooks
-        .adopt_chat_configuration(&address, configuration.clone())
+        .conversation_input_intake
+        .set_chat_configuration(&address, configuration.clone())
         .await;
     let placement =
         rua_server::services::conversation_authority_target::load_chat_authority_placement_target(

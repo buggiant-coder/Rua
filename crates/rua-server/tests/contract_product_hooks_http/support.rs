@@ -179,8 +179,8 @@ pub async fn seed_materialized_chat(test: &TestApp, agent_id: &str, name: &str) 
         .await
         .unwrap();
     test.state
-        .product_hooks
-        .adopt_chat_configuration(&address, configuration)
+        .conversation_input_intake
+        .set_chat_configuration(&address, configuration)
         .await;
     draft["meta"] =
         serde_json::to_value(store.load_chat_header(&id).await.unwrap().unwrap().extra).unwrap();

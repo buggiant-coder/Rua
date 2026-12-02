@@ -3,9 +3,34 @@ use rua_config::ChatRunningConfig;
 use rua_security::SecurityModule;
 use rua_workspace::WorkspaceRuntime;
 use serde_json::Value;
+use std::collections::HashMap;
 use std::path::Path;
 
-use super::product_hooks::ChatConfigurationMaterialization;
+use rua_core::ChatAddress;
+use tokio::sync::RwLock;
+
+use super::product_hooks::{ChatConfigurationMaterialization, ChatHookConfiguration};
+
+/// Chat configuration is owned by the Chat configuration module, not by the
+/// Hook service. This is the single in-process current value used to claim a
+/// Turn; Turn snapshots live on the claimed Turn itself.
+#[derive(Default)]
+pub struct ChatConfigurationState {
+    current: RwLock<HashMap<ChatAddress, ChatHookConfiguration>>,
+}
+
+impl ChatConfigurationState {
+    pub async fn current(&self, address: &ChatAddress) -> Option<ChatHookConfiguration> {
+        self.current.read().await.get(address).cloned()
+    }
+
+    pub async fn set_current(&self, address: &ChatAddress, configuration: ChatHookConfiguration) {
+        self.current
+            .write()
+            .await
+            .insert(address.clone(), configuration);
+    }
+}
 
 /// Chat-owned choices supplied by the operation requesting a new candidate.
 pub(crate) struct ChatConfigurationSelection {

@@ -8,8 +8,8 @@ use react_agent::{
 use rua_core::ChatAddress;
 use rua_server::services::product_hook_execution::HandlerExecutionResult;
 use rua_server::services::product_hooks::{
-    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionRequirement,
-    HookHandlerView, ProductHookService,
+    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionPlan,
+    HookExecutionRequirement, HookHandlerView, ProductHookService,
 };
 use rua_server::services::product_permission_request::{
     ProductPermissionInvoker, ProductPermissionRequestBoundary,
@@ -51,6 +51,7 @@ async fn boundary(
     Arc<ProductHookService>,
     Arc<RecordingInvoker>,
     ChatAddress,
+    HookExecutionPlan,
 ) {
     let hooks = Arc::new(ProductHookService::new());
     let agent_id = "permission-agent";
@@ -106,10 +107,7 @@ async fn boundary(
         )
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, configuration)
-        .await;
-    hooks.freeze_turn(&address, "turn-a").await;
+    let plan = configuration.hook_execution_plan();
     let invoker = Arc::new(RecordingInvoker {
         calls: Mutex::new(Vec::new()),
         outcomes,
@@ -119,10 +117,11 @@ async fn boundary(
         hooks,
         invoker,
         address,
+        plan,
     )
 }
 
-fn invocation(address: &ChatAddress) -> PermissionRequestInvocation {
+fn invocation(address: &ChatAddress, plan: &HookExecutionPlan) -> PermissionRequestInvocation {
     let call = agent_types::ToolCall::new("call-a", "echo", serde_json::json!({"value": "final"}));
     PermissionRequestInvocation {
         request_id: "request-a".to_string(),
@@ -138,22 +137,26 @@ fn invocation(address: &ChatAddress) -> PermissionRequestInvocation {
                 serde_json::to_value(address).unwrap(),
             ),
             ("turn_id".to_string(), serde_json::json!("turn-a")),
+            (
+                rua_server::services::product_hooks::HOOK_EXECUTION_PLAN_METADATA_KEY.to_string(),
+                serde_json::to_value(plan).unwrap(),
+            ),
         ]),
     }
 }
 
 #[tokio::test]
 async fn all_handlers_run_and_deny_outranks_allow_and_failure() {
-    let (boundary, hooks, invoker, address) = boundary(vec![
+    let (boundary, hooks, invoker, address, plan) = boundary(vec![
         Ok(serde_json::json!({"decision": "allow"})),
         Err("handler failed".to_string()),
         Ok(serde_json::json!({"decision": "deny", "reason": "blocked"})),
     ])
     .await;
-    let expected_digest = invocation(&address).argument_digest;
+    let expected_digest = invocation(&address, &plan).argument_digest;
 
     let decision = boundary
-        .decide(invocation(&address), CancellationToken::new())
+        .decide(invocation(&address, &plan), CancellationToken::new())
         .await
         .unwrap();
 
@@ -176,7 +179,7 @@ async fn all_handlers_run_and_deny_outranks_allow_and_failure() {
 
 #[tokio::test]
 async fn failures_and_abstentions_aggregate_to_no_decision() {
-    let (boundary, _, invoker, address) = boundary(vec![
+    let (boundary, _, invoker, address, plan) = boundary(vec![
         Err("first failed".to_string()),
         Ok(serde_json::json!({"decision": "no_decision"})),
         Err("third failed".to_string()),
@@ -184,7 +187,7 @@ async fn failures_and_abstentions_aggregate_to_no_decision() {
     .await;
 
     let decision = boundary
-        .decide(invocation(&address), CancellationToken::new())
+        .decide(invocation(&address, &plan), CancellationToken::new())
         .await
         .unwrap();
 

@@ -5,8 +5,8 @@ use react_agent::{ToolBeforeBoundary, ToolBeforeInvocation, ToolBeforeOutcome};
 use rua_core::ChatAddress;
 use rua_server::services::product_hook_execution::HandlerExecutionResult;
 use rua_server::services::product_hooks::{
-    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionRequirement,
-    HookHandlerView, ProductHookService,
+    ChatConfigurationMaterialization, CreateUserHookDefinition, HookExecutionPlan,
+    HookExecutionRequirement, HookHandlerView, ProductHookService,
 };
 use rua_server::services::product_tool_before::{
     ProductToolBeforeBoundary, ProductToolBeforeInvoker,
@@ -45,6 +45,7 @@ async fn frozen_boundary(
     Arc<RecordingInvoker>,
     ProductToolBeforeBoundary,
     ChatAddress,
+    HookExecutionPlan,
 ) {
     let hooks = Arc::new(ProductHookService::new());
     let agent_id = "tool-before-agent";
@@ -100,19 +101,16 @@ async fn frozen_boundary(
         )
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, configuration)
-        .await;
-    hooks.freeze_turn(&address, "turn-a").await;
+    let plan = configuration.hook_execution_plan();
     let invoker = Arc::new(RecordingInvoker {
         calls: Mutex::new(Vec::new()),
         outcomes,
     });
     let boundary = ProductToolBeforeBoundary::new(hooks, invoker.clone());
-    (invoker, boundary, address)
+    (invoker, boundary, address, plan)
 }
 
-fn invocation(address: &ChatAddress) -> ToolBeforeInvocation {
+fn invocation(address: &ChatAddress, plan: &HookExecutionPlan) -> ToolBeforeInvocation {
     ToolBeforeInvocation {
         call: agent_types::ToolCall::new(
             "call-a",
@@ -134,20 +132,24 @@ fn invocation(address: &ChatAddress) -> ToolBeforeInvocation {
                 serde_json::to_value(address).unwrap(),
             ),
             ("turn_id".to_string(), serde_json::json!("turn-a")),
+            (
+                rua_server::services::product_hooks::HOOK_EXECUTION_PLAN_METADATA_KEY.to_string(),
+                serde_json::to_value(plan).unwrap(),
+            ),
         ]),
     }
 }
 
 #[tokio::test]
 async fn resolved_mutators_run_serially_over_each_validated_candidate() {
-    let (invoker, boundary, address) = frozen_boundary(vec![
+    let (invoker, boundary, address, plan) = frozen_boundary(vec![
         serde_json::json!({"action": "continue", "arguments": {"value": "first"}}),
         serde_json::json!({"action": "continue", "arguments": {"value": "second"}}),
     ])
     .await;
 
     let result = boundary
-        .apply(invocation(&address), CancellationToken::new())
+        .apply(invocation(&address, &plan), CancellationToken::new())
         .await
         .unwrap();
 
@@ -165,14 +167,14 @@ async fn resolved_mutators_run_serially_over_each_validated_candidate() {
 
 #[tokio::test]
 async fn invalid_candidate_stops_before_the_next_mutator() {
-    let (invoker, boundary, address) = frozen_boundary(vec![
+    let (invoker, boundary, address, plan) = frozen_boundary(vec![
         serde_json::json!({"action": "continue", "arguments": {"value": 42}}),
         serde_json::json!({"action": "continue", "arguments": {"value": "second"}}),
     ])
     .await;
 
     let failure = boundary
-        .apply(invocation(&address), CancellationToken::new())
+        .apply(invocation(&address, &plan), CancellationToken::new())
         .await
         .unwrap_err();
 

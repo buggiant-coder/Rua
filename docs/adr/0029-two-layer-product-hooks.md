@@ -126,8 +126,9 @@ The following are implemented foundations as of this decision:
 - deterministic Agent + Project + Chat binding composition, validation of
   dependency/order constraints, and deduplication of a selected definition
   revision;
-- materialized `hook_configuration` persisted in Session File metadata, restored
-  when a Turn is claimed, and frozen for that Turn in process memory;
+- materialized `hook_configuration` persisted in Session File metadata and owned
+  by the Chat configuration module; Turn claim captures the complete immutable
+  value and passes Product Hooks only its resolved execution plan;
 - command and Plugin Handler execution with bounded timeout, cancellation,
   authority-device matching, and declared resource checks;
 - wired events `turn.before_completion`, `turn.terminal`, `tool.before`,
@@ -153,9 +154,9 @@ The following remain proposed until demonstrated end to end:
   existing HLC rules; the current Hook epoch is a generated
   `hook-config-<uuid>` inside the persisted Hook snapshot;
 - durable definition/default storage and durable Hook Activity. Definitions,
-  activations, frozen Turn snapshots, run records, and contribution records are
-  currently held by `ProductHookService` in process memory, while only the
-  materialized Chat Hook configuration is restored from Session File metadata;
+  activations, run records, and contribution records are currently held by
+  `ProductHookService` in process memory, while the materialized Chat
+  configuration is owned and restored by the Chat configuration module;
 - restart/idempotency behavior for synchronous gates and a durable post-terminal
   observer outbox;
 - proof that every legacy/internal Hook path is either behind these boundaries
@@ -170,7 +171,7 @@ The following remain proposed until demonstrated end to end:
 - Canonical user input and committed Tool Results are not rewritten afterward.
 - Hook-produced argument changes are fully revalidated.
 - Hook failure is not silently converted into a business decision.
-- One Active Turn uses one frozen effective Hook set.
+- One Active Turn uses one immutable resolved Hook execution plan.
 - Implemented infrastructure must not be described as full protocol completion.
 
 ## Authority, persistence, concurrency, and failure boundaries
@@ -181,9 +182,9 @@ Product Hooks can contribute only the outcomes granted by a typed event.
 
 **Persistence.** The target design gives definitions, revisions, defaults, Chat
 selection, and material Hook Activity durable owning stores. In the current
-foundation, `hook_configuration` is persisted in the Session File, while
-definitions/default activations, frozen Turn entries, runs, and contributions
-are process-local. Hook output is not automatically Conversation State unless
+foundation, `hook_configuration` is persisted in the Session File and owned by
+the Chat configuration module, while definitions/default activations, run
+records, and contributions are process-local to Hooks. Hook output is not automatically Conversation State unless
 an event defines a typed durable record.
 
 **Concurrency.** Dependency order is deterministic. Mutators run serially over

@@ -77,8 +77,10 @@ async fn plugin_record_registers_qualified_inactive_definition_without_changing_
         project_after.definition_revisions,
         project_before.definition_revisions
     );
-    assert!(hooks.chat_configuration(&agent_address).await.is_none());
-    assert!(hooks.chat_configuration(&project_address).await.is_none());
+    // Resolving a candidate is a pure Hook-composition operation; no current
+    // Chat configuration is adopted by the Hook service.
+    assert_eq!(agent_after, agent_before);
+    assert_eq!(project_after, project_before);
 }
 
 #[tokio::test]
@@ -125,10 +127,6 @@ async fn new_chat_adopts_plugin_default_while_existing_chat_requires_update() {
         .await
         .unwrap();
     hooks
-        .adopt_chat_configuration(&existing_address, existing.clone())
-        .await;
-
-    hooks
         .set_agent_activation("agent-a", "plugin:sample/audit", true)
         .await
         .unwrap();
@@ -141,34 +139,17 @@ async fn new_chat_adopts_plugin_default_while_existing_chat_requires_update() {
         new_chat.definition_revisions,
         vec!["plugin:sample/audit@v1"]
     );
-    assert_eq!(
-        hooks
-            .chat_configuration(&existing_address)
-            .await
-            .unwrap()
-            .definition_revisions,
-        existing.definition_revisions
-    );
+    assert!(existing.definition_revisions.is_empty());
 
     let updated = hooks
         .resolve_chat_configuration(&existing_address, "agent-a", None)
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&existing_address, updated.clone())
-        .await;
-    assert_eq!(
-        hooks
-            .chat_configuration(&existing_address)
-            .await
-            .unwrap()
-            .definition_revisions,
-        vec!["plugin:sample/audit@v1"]
-    );
+    assert_eq!(updated.definition_revisions, vec!["plugin:sample/audit@v1"]);
 }
 
 #[tokio::test]
-async fn plugin_unavailability_preserves_bindings_chat_snapshot_and_frozen_turn() {
+async fn plugin_unavailability_preserves_bindings_and_claimed_turn_plan() {
     let hooks = ProductHookService::new();
     register_from_record(&hooks, &plugin_record(true, json!([audit_declaration()])))
         .await
@@ -182,10 +163,7 @@ async fn plugin_unavailability_preserves_bindings_chat_snapshot_and_frozen_turn(
         .resolve_chat_configuration(&address, "agent-a", None)
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, available.clone())
-        .await;
-    hooks.freeze_turn(&address, "turn-a").await;
+    let claimed_turn_plan = available.hook_execution_plan();
 
     hooks
         .mark_plugin_unavailable("sample", "Plugin disabled")
@@ -195,22 +173,7 @@ async fn plugin_unavailability_preserves_bindings_chat_snapshot_and_frozen_turn(
     assert_eq!(definition.availability.status, "unavailable");
     assert_eq!(definition.diagnostics, vec!["Plugin disabled"]);
     assert!(!definition.active);
-    assert!(
-        hooks
-            .chat_configuration(&address)
-            .await
-            .unwrap()
-            .execution_requirements[0]
-            .available
-    );
-    assert!(
-        hooks
-            .frozen_turn_configuration(&address, "turn-a")
-            .await
-            .unwrap()
-            .execution_requirements[0]
-            .available
-    );
+    assert!(claimed_turn_plan.execution_requirements[0].available);
 
     let refreshed = hooks
         .resolve_chat_configuration(&address, "agent-a", None)
@@ -373,8 +336,8 @@ async fn plugin_http_install_and_uninstall_update_definition_availability_only()
         .await
         .unwrap();
     test.state
-        .product_hooks
-        .adopt_chat_configuration(&address, snapshot.clone())
+        .conversation_input_intake
+        .set_chat_configuration(&address, snapshot.clone())
         .await;
 
     let response = request(
@@ -396,7 +359,7 @@ async fn plugin_http_install_and_uninstall_update_definition_availability_only()
     assert_eq!(definitions[0].availability.status, "unavailable");
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&address)
             .await
             .unwrap(),

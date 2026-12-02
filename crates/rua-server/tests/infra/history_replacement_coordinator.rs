@@ -677,7 +677,7 @@ async fn enabling_feature_backfills_existing_authority_owned_history() {
         .await
         .unwrap();
     let config = state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&rua_core::ChatAddress::new("chat-backfill"))
         .await
         .unwrap();

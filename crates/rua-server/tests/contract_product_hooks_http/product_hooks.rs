@@ -35,11 +35,74 @@ async fn configuration_candidate_is_not_adopted_until_persistence_succeeds() {
         .await
         .unwrap();
 
-    assert!(hooks.chat_configuration(&address).await.is_none());
-    hooks
-        .adopt_chat_configuration(&address, candidate.clone())
-        .await;
-    assert_eq!(hooks.chat_configuration(&address).await, Some(candidate));
+    assert_eq!(candidate.selected_agent_id, "candidate-agent");
+    assert_eq!(
+        candidate.definition_revisions,
+        vec![format!("{DEFINITION_ID}@v1")]
+    );
+}
+
+#[tokio::test]
+async fn turn_claim_captures_complete_configuration_snapshot() {
+    let test = build_app();
+    let agent_id = "turn-snapshot-agent";
+    assert_eq!(
+        request(
+            &test.app,
+            Method::POST,
+            "/api/agents",
+            Some(json!({"id": agent_id, "name": "Snapshot Agent"}))
+        )
+        .await
+        .status(),
+        StatusCode::CREATED
+    );
+    let chat = super::support::seed_materialized_chat(&test, agent_id, "Turn snapshot").await;
+    let chat_id = chat["id"].as_str().unwrap();
+    let address = ChatAddress::new(chat_id);
+    let before = test
+        .state
+        .conversation_input_intake
+        .chat_configuration(&address)
+        .await
+        .unwrap();
+    let active = test
+        .state
+        .conversation_authority
+        .start_active_turn(ConversationActiveTurnStart {
+            address: address.clone(),
+            driver: ConversationDriverKind::Rua,
+            authority_device_id: "device-test".to_string(),
+            authority_epoch: ConversationAuthorityEpoch::from_parts(1, 0, [0; 8]),
+            driver_detail: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(active.configuration_snapshot.as_deref(), Some(&before));
+
+    let response = request(
+        &test.app,
+        Method::PUT,
+        &format!("/api/chats/{chat_id}"),
+        Some(json!({"collaboration_mode": "plan"})),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::OK);
+    let after = test
+        .state
+        .conversation_input_intake
+        .chat_configuration(&address)
+        .await
+        .unwrap();
+    assert_ne!(after.epoch, before.epoch);
+
+    let claimed = test
+        .state
+        .conversation_authority
+        .active_turn(&address)
+        .await
+        .unwrap();
+    assert_eq!(claimed.configuration_snapshot.as_deref(), Some(&before));
 }
 
 #[tokio::test]
@@ -109,7 +172,7 @@ async fn queued_claim_uses_current_epoch_while_active_turn_keeps_frozen_epoch() 
     let address = ChatAddress::new(chat_id);
     let old_configuration = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
@@ -214,13 +277,13 @@ async fn running_configuration_update_preserves_claimed_epoch_and_persists_new_s
     let address = ChatAddress::new(chat_id);
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
     test.state
-        .product_hooks
-        .adopt_chat_configuration(&address, before.clone())
+        .conversation_input_intake
+        .set_chat_configuration(&address, before.clone())
         .await;
     let active = test
         .state
@@ -255,18 +318,14 @@ async fn running_configuration_update_preserves_claimed_epoch_and_persists_new_s
         .unwrap();
     let after = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
     assert_ne!(before.epoch, after.epoch);
     assert_eq!(after.running_config, running);
     assert_eq!(
-        test.state
-            .product_hooks
-            .frozen_turn_configuration(&address, &active.turn_id)
-            .await
-            .unwrap(),
+        active.configuration_snapshot.as_deref().cloned().unwrap(),
         before
     );
     let store = rua_session::WorkspaceSessionStore::new(scope.root());
@@ -298,7 +357,7 @@ async fn invalid_running_configuration_does_not_replace_current_epoch() {
     let scope = ChatStore::resolve(&test.state.rua_root, address.clone());
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
@@ -312,7 +371,7 @@ async fn invalid_running_configuration_does_not_replace_current_epoch() {
         .is_err());
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&address)
             .await
             .unwrap(),
@@ -335,7 +394,7 @@ async fn collaboration_mode_update_changes_only_future_configuration_epoch() {
     let address = ChatAddress::new(chat_id);
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
@@ -361,18 +420,14 @@ async fn collaboration_mode_update_changes_only_future_configuration_epoch() {
     assert_eq!(response.status(), StatusCode::OK);
     let after = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
     assert_ne!(after.epoch, before.epoch);
     assert_eq!(after.collaboration_mode, json!("plan"));
     assert_eq!(
-        test.state
-            .product_hooks
-            .frozen_turn_configuration(&address, &active.turn_id)
-            .await
-            .unwrap(),
+        active.configuration_snapshot.as_deref().cloned().unwrap(),
         before
     );
 }
@@ -403,7 +458,7 @@ async fn chat_security_changes_only_on_explicit_configuration_update() {
     let address = ChatAddress::new(chat_id);
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
@@ -417,7 +472,7 @@ async fn chat_security_changes_only_on_explicit_configuration_update() {
         .unwrap();
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&address)
             .await
             .unwrap()
@@ -440,7 +495,7 @@ async fn chat_security_changes_only_on_explicit_configuration_update() {
     assert_eq!(applied.status(), StatusCode::OK);
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&address)
             .await
             .unwrap()
@@ -474,19 +529,19 @@ async fn complete_configuration_preview_requires_matching_epoch_and_applies_exac
         .unwrap();
     let same_epoch = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
     test.state
-        .product_hooks
-        .adopt_chat_configuration(&address, same_epoch)
+        .conversation_input_intake
+        .set_chat_configuration(&address, same_epoch)
         .await;
     assert_eq!(preview["applied"], false);
     assert_ne!(preview["current"]["epoch"], preview["candidate"]["epoch"]);
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
@@ -501,7 +556,7 @@ async fn complete_configuration_preview_requires_matching_epoch_and_applies_exac
         .is_err());
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&address)
             .await
             .unwrap(),
@@ -558,7 +613,7 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
     let candidate_epoch = preview["candidate"]["epoch"].as_str().unwrap();
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
@@ -592,7 +647,10 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
         .await
         .is_err());
     assert_eq!(
-        test.state.product_hooks.chat_configuration(&address).await,
+        test.state
+            .conversation_input_intake
+            .chat_configuration(&address)
+            .await,
         Some(before)
     );
     assert_eq!(
@@ -632,7 +690,7 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
     assert_eq!(
         serde_json::to_value(
             test.state
-                .product_hooks
+                .conversation_input_intake
                 .chat_configuration(&address)
                 .await
                 .unwrap()
@@ -711,10 +769,11 @@ async fn claimed_input_uses_snapshotted_assignment_instead_of_new_sender_default
         .resolve_complete_chat_configuration(&address, materialization)
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, configuration.clone())
-        .await;
     let mut pending = pending_message("hello");
+    pending.extra.insert(
+        "hook_configuration".to_string(),
+        serde_json::to_value(&configuration).unwrap(),
+    );
     let mut changed = assignment.clone();
     changed.system_prompt = Some("Changed default".to_string());
     changed.disabled_tools.clear();
@@ -960,10 +1019,6 @@ async fn project_materialization_adds_project_hooks_without_agent_scope_leakage(
             "project:scope-project/project-only@v1".to_string()
         ]
     );
-    assert!(hooks
-        .chat_configuration(&ChatAddress::new("project-chat"))
-        .await
-        .is_none());
 }
 
 #[tokio::test]
@@ -987,7 +1042,7 @@ async fn invalid_composition_preserves_persisted_and_runtime_epoch() {
     let address = ChatAddress::new(chat_id);
     let previous = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
@@ -1017,7 +1072,10 @@ async fn invalid_composition_preserves_persisted_and_runtime_epoch() {
     .await;
     assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     assert_eq!(
-        test.state.product_hooks.chat_configuration(&address).await,
+        test.state
+            .conversation_input_intake
+            .chat_configuration(&address)
+            .await,
         Some(previous.clone())
     );
 
@@ -1057,10 +1115,9 @@ async fn restart_restores_persisted_configuration_when_the_turn_is_claimed() {
     let persisted: ChatHookConfiguration =
         serde_json::from_value(header.extra["hook_configuration"].clone()).unwrap();
 
-    let restored_hooks = Arc::new(ProductHookService::new());
     let authority = ConversationAuthority::with_product_hooks(
         Arc::new(ForegroundOperationRegistry::new(false)),
-        Arc::clone(&restored_hooks),
+        Arc::new(ProductHookService::new()),
     );
     let streams = ActiveStreamRegistry::new();
     let key = StreamKey::new(CONSOLE_CHANNEL_ID, address.clone(), Priority::Normal);
@@ -1091,7 +1148,13 @@ async fn restart_restores_persisted_configuration_when_the_turn_is_claimed() {
         rua_server::services::conversation_authority::ConversationSubmissionAcceptance::Started { .. }
     ));
     assert_eq!(
-        restored_hooks.chat_configuration(&address).await,
+        authority
+            .active_turn(&address)
+            .await
+            .unwrap()
+            .configuration_snapshot
+            .as_deref()
+            .cloned(),
         Some(persisted)
     );
 }
@@ -1233,7 +1296,7 @@ async fn first_project_claim_adopts_candidate_only_after_persistence_succeeds() 
         )
         .await;
     assert!(matches!(failed, Err(error) if error == "persistence failed"));
-    assert!(hooks.chat_configuration(&address).await.is_none());
+    assert!(authority.active_turn(&address).await.is_none());
 
     authority
         .accept_submission(
@@ -1246,7 +1309,16 @@ async fn first_project_claim_adopts_candidate_only_after_persistence_succeeds() 
         )
         .await
         .unwrap();
-    assert_eq!(hooks.chat_configuration(&address).await, Some(candidate));
+    assert_eq!(
+        authority
+            .active_turn(&address)
+            .await
+            .unwrap()
+            .configuration_snapshot
+            .as_deref()
+            .cloned(),
+        Some(candidate)
+    );
 }
 
 #[tokio::test]
@@ -1963,7 +2035,7 @@ async fn automation_inventory_is_adopted_only_by_target_chat_and_future_turns() 
     let address = ChatAddress::new(id);
     let before = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
@@ -2005,7 +2077,7 @@ async fn automation_inventory_is_adopted_only_by_target_chat_and_future_turns() 
         .all(|server| server.state == mcp_manager::status::McpConnectionState::NotConnected));
     assert_eq!(
         test.state
-            .product_hooks
+            .conversation_input_intake
             .chat_configuration(&address)
             .await
             .unwrap(),
@@ -2015,17 +2087,12 @@ async fn automation_inventory_is_adopted_only_by_target_chat_and_future_turns() 
     assert_eq!(applied.status(), StatusCode::OK);
     let current = test
         .state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
     assert_eq!(serde_json::to_value(current).unwrap(), preview["candidate"]);
-    let frozen = test
-        .state
-        .product_hooks
-        .frozen_turn_configuration(&address, &active.turn_id)
-        .await
-        .unwrap();
+    let frozen = active.configuration_snapshot.as_deref().cloned().unwrap();
     assert_eq!(frozen.epoch, before.epoch);
     assert_eq!(frozen.security_config, before.security_config);
     assert_eq!(
@@ -2036,7 +2103,7 @@ async fn automation_inventory_is_adopted_only_by_target_chat_and_future_turns() 
     assert_eq!(
         serde_json::to_value(
             test.state
-                .product_hooks
+                .conversation_input_intake
                 .chat_configuration(&other_address)
                 .await
                 .unwrap()

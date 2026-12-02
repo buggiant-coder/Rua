@@ -166,12 +166,10 @@ impl<'a> ChatConfigurationUpdate<'a> {
         publication: Publication<'_>,
         committed: &CommittedChatConfig,
     ) -> rua_core::Result<()> {
+        self.intake
+            .set_chat_configuration(self.address, committed.config.clone())
+            .await;
         if let Some(authority) = self.intake.conversation_authority.as_ref() {
-            if let Some(hooks) = self.intake.product_hooks.as_ref() {
-                hooks
-                    .adopt_chat_configuration(self.address, committed.config.clone())
-                    .await;
-            }
             if let Publication::Complete(candidate) = &publication {
                 if let Some(service) = self
                     .intake

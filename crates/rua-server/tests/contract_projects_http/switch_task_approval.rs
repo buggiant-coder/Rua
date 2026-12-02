@@ -102,7 +102,7 @@ async fn task_retains_original_executor_and_cwd_while_result_and_approval_follow
         .remove(0)
         .turn_id;
     let config = state
-        .product_hooks
+        .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
@@ -403,8 +403,8 @@ async fn watch_arriving_during_switch_uses_the_committed_agent(
         .await
         .unwrap();
     state
-        .product_hooks
-        .adopt_chat_configuration(address, next_config)
+        .conversation_input_intake
+        .set_chat_configuration(address, next_config)
         .await;
     drop(change);
     tokio::time::timeout(Duration::from_secs(10), delivery)

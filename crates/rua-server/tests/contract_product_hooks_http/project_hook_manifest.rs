@@ -229,10 +229,6 @@ async fn executable_change_creates_disabled_revision_without_mutating_chat_snaps
         .resolve_chat_configuration(&address, "agent-a", Some("project-a"))
         .await
         .unwrap();
-    hooks
-        .adopt_chat_configuration(&address, captured.clone())
-        .await;
-
     write_manifest(
         &project_root,
         json!({
@@ -263,7 +259,6 @@ async fn executable_change_creates_disabled_revision_without_mutating_chat_snaps
     assert!(definitions[0].revision_changed);
     assert!(definitions[0].disabled);
     assert!(!definitions[0].active);
-    assert_eq!(hooks.chat_configuration(&address).await.unwrap(), captured);
     assert_eq!(
         captured.definition_revisions,
         vec!["project:project-a/audit@v1"]

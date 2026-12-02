@@ -697,11 +697,16 @@ pub async fn reconcile_agent_config(state: &crate::AppState, agent_id: &str) {
         .into_iter()
         .filter(|header| header.agent_id == agent_id)
     {
-        let address = ChatAddress::new(&header.chat_id);
-        let configuration = match state.product_hooks.chat_configuration(&address).await {
-            Some(configuration) => configuration,
-            None => {
-                warn!(chat_id = %header.chat_id, "could not load Chat configuration for history replacement");
+        let configuration = match header
+            .extra
+            .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+            .cloned()
+            .ok_or_else(|| "Chat configuration snapshot is unavailable".to_string())
+            .and_then(crate::services::product_hooks::ChatHookConfiguration::from_persisted)
+        {
+            Ok(configuration) => configuration,
+            Err(error) => {
+                warn!(chat_id = %header.chat_id, %error, "could not load Chat configuration for history replacement");
                 continue;
             }
         };

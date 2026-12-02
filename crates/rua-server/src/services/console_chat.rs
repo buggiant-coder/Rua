@@ -3285,6 +3285,9 @@ impl ConsoleChatService {
                     );
                 }
             }
+            let hook_execution_plan = captured_configuration
+                .as_ref()
+                .map(crate::services::product_hooks::ChatHookConfiguration::hook_execution_plan);
             if !req
                 .extra
                 .contains_key(rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY)
@@ -4105,6 +4108,12 @@ impl ConsoleChatService {
                     rua_security::models::EFFECTIVE_SECURITY_CONFIG_METADATA_KEY.to_string(),
                     serde_json::to_value(&configuration.security_config)
                         .expect("security configuration serializes"),
+                );
+            }
+            if let Some(plan) = hook_execution_plan.as_ref() {
+                metadata.insert(
+                    crate::services::product_hooks::HOOK_EXECUTION_PLAN_METADATA_KEY.to_string(),
+                    serde_json::to_value(plan).expect("Hook execution plan serializes"),
                 );
             }
             let runtime_tool_configs = load_tool_configs_for_runtime(
@@ -5842,6 +5851,17 @@ pub(crate) async fn drive_conversation_producer(
             .get("turn_id")
             .and_then(serde_json::Value::as_str)
             .map(str::to_string);
+        let hook_execution_plan = dto_req
+            .extra
+            .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+            .cloned()
+            .and_then(|value| {
+                serde_json::from_value::<crate::services::product_hooks::ChatHookConfiguration>(
+                    value,
+                )
+                .ok()
+            })
+            .map(|configuration| configuration.hook_execution_plan());
         if let (Some(error), Some(turn_id)) =
             (acp_start_error.as_deref(), authority_turn_id.as_deref())
         {
@@ -5877,9 +5897,8 @@ pub(crate) async fn drive_conversation_producer(
             candidate_completion_runtime.as_ref(),
             authority_turn_id.as_deref(),
         ) {
-            (Some(runtime), Some(turn_id)) => runtime
-                .validate_driver_compatibility(&address, turn_id, driver_capability)
-                .await
+            (Some(runtime), Some(_turn_id)) => runtime
+                .validate_driver_compatibility(hook_execution_plan.as_ref(), driver_capability)
                 .err(),
             _ => None,
         };
@@ -6160,6 +6179,7 @@ pub(crate) async fn drive_conversation_producer(
                         cancellation,
                         remaining_budget: Duration::from_secs(30)
                             .saturating_sub(candidate_budget_started.elapsed()),
+                        hook_execution_plan: hook_execution_plan.clone(),
                     })
                     .await;
                 cancellation_bridge.abort();

@@ -32,7 +32,6 @@ pub trait TerminalObserverInvoker: Send + Sync {
 }
 
 pub struct TerminalObserverRuntime {
-    hooks: Arc<ProductHookService>,
     invoker: Arc<dyn TerminalObserverInvoker>,
 }
 
@@ -209,29 +208,23 @@ impl TerminalObserverInvoker for HandlerExecutorTerminalObserverInvoker {
 }
 
 impl TerminalObserverRuntime {
-    pub fn new(hooks: Arc<ProductHookService>, invoker: Arc<dyn TerminalObserverInvoker>) -> Self {
-        Self { hooks, invoker }
+    pub fn new(_hooks: Arc<ProductHookService>, invoker: Arc<dyn TerminalObserverInvoker>) -> Self {
+        Self { invoker }
     }
 
     pub async fn observe(
         &self,
         terminal: &ConversationTurnTerminalFact,
+        plan: &crate::services::product_hooks::HookExecutionPlan,
         cancellation: CancellationToken,
     ) -> Vec<TerminalObserverDiagnostic> {
-        let Some(frozen) = self
-            .hooks
-            .frozen_turn_configuration(&terminal.address, &terminal.turn_id)
-            .await
-        else {
-            return Vec::new();
-        };
-        self.observe_frozen(terminal, &frozen, cancellation).await
+        self.observe_plan(terminal, plan, cancellation).await
     }
 
-    pub(crate) async fn observe_frozen(
+    pub(crate) async fn observe_plan(
         &self,
         terminal: &ConversationTurnTerminalFact,
-        frozen: &crate::services::product_hooks::ChatHookConfiguration,
+        frozen: &crate::services::product_hooks::HookExecutionPlan,
         cancellation: CancellationToken,
     ) -> Vec<TerminalObserverDiagnostic> {
         let mut diagnostics = Vec::new();

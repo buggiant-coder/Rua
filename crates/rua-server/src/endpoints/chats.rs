@@ -2977,8 +2977,8 @@ async fn update_chat_core(
         }
         if let Some(configuration) = committed_configuration {
             state
-                .product_hooks
-                .adopt_chat_configuration(&configuration_address, configuration)
+                .conversation_input_intake
+                .set_chat_configuration(&configuration_address, configuration)
                 .await;
         }
     }
