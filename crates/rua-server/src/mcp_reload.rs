@@ -10,12 +10,7 @@ pub struct McpApplication {
 
 pub async fn apply_current(state: &AppState, agent_id: &str) -> McpApplication {
     let Some(runtime) = state.registry.get(agent_id).await else {
-        return McpApplication {
-            changed: false,
-            status: "deferred",
-            saved: true,
-            failed_servers: Vec::new(),
-        };
+        return deferred_application();
     };
     let result = apply_loaded(
         &runtime,
@@ -30,32 +25,52 @@ pub async fn apply_current(state: &AppState, agent_id: &str) -> McpApplication {
     result
 }
 
-pub async fn apply_loaded(
-    runtime: &rua_workspace::WorkspaceRuntime,
-    cells: &rua_mcp::AgentMcpCells,
-    device_key: &[u8; 32],
+/// Applies an already-committed MCP section without re-reading the Agent
+/// profile document.
+pub async fn apply_committed(
+    state: &AppState,
     agent_id: &str,
+    committed_mcp: &serde_json::Value,
 ) -> McpApplication {
-    match runtime
-        .apply_mcp_configuration(|| async {
-            let value = cells.cell(agent_id).read_value().await.map_err(|_| {
-                rua_workspace::WorkspaceError::internal("Saved MCP configuration could not be read")
-            })?;
-            match value {
-                Some(value) => {
-                    rua_mcp::McpClientStore::decrypt_mcp_config(&value, Some(device_key)).map_err(
-                        |_| {
-                            rua_workspace::WorkspaceError::internal(
-                                "Saved MCP configuration could not be decoded",
-                            )
-                        },
-                    )
-                }
-                None => Ok(mcp_manager::types::McpConfig::default()),
+    let Some(runtime) = state.registry.get(agent_id).await else {
+        return deferred_application();
+    };
+    let device_key = *state.device_key.as_bytes();
+    let committed = committed_mcp.clone();
+    let result = runtime
+        .apply_mcp_configuration(|| async move {
+            if committed.is_null() {
+                return Ok(mcp_manager::types::McpConfig::default());
             }
+            rua_mcp::McpClientStore::decrypt_mcp_config(&committed, Some(&device_key)).map_err(
+                |_| {
+                    rua_workspace::WorkspaceError::internal(
+                        "Committed MCP configuration could not be decoded",
+                    )
+                },
+            )
         })
-        .await
-    {
+        .await;
+    let application = application_from_result(result);
+    if application.changed {
+        state.mcp_tools_cache.invalidate_agent(agent_id).await;
+    }
+    application
+}
+
+fn deferred_application() -> McpApplication {
+    McpApplication {
+        changed: false,
+        status: "deferred",
+        saved: true,
+        failed_servers: Vec::new(),
+    }
+}
+
+fn application_from_result(
+    result: Result<mcp_manager::types::McpReloadReport, rua_workspace::WorkspaceError>,
+) -> McpApplication {
+    match result {
         Ok(report) => {
             let changed = !report.added.is_empty()
                 || !report.removed.is_empty()
@@ -79,6 +94,34 @@ pub async fn apply_loaded(
             failed_servers: Vec::new(),
         },
     }
+}
+
+pub async fn apply_loaded(
+    runtime: &rua_workspace::WorkspaceRuntime,
+    cells: &rua_mcp::AgentMcpCells,
+    device_key: &[u8; 32],
+    agent_id: &str,
+) -> McpApplication {
+    let result = runtime
+        .apply_mcp_configuration(|| async {
+            let value = cells.cell(agent_id).read_value().await.map_err(|_| {
+                rua_workspace::WorkspaceError::internal("Saved MCP configuration could not be read")
+            })?;
+            match value {
+                Some(value) => {
+                    rua_mcp::McpClientStore::decrypt_mcp_config(&value, Some(device_key)).map_err(
+                        |_| {
+                            rua_workspace::WorkspaceError::internal(
+                                "Saved MCP configuration could not be decoded",
+                            )
+                        },
+                    )
+                }
+                None => Ok(mcp_manager::types::McpConfig::default()),
+            }
+        })
+        .await;
+    application_from_result(result)
 }
 
 pub async fn reload_from_disk(state: &AppState, agent_id: &str) {

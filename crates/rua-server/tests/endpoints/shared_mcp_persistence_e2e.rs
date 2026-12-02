@@ -444,3 +444,111 @@ async fn shared_catalog_write_does_not_apply_to_the_active_agent() {
         &state.registry.get("default").await.unwrap()
     ));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn broadcast_only_writes_target_mcp_section_without_default_merge() {
+    let tmp = TempDir::new().expect("tempdir");
+    seed_default_agent(&tmp);
+
+    let default_path = tmp.path().join("agents/default/agent.json");
+    let mut default: Value =
+        serde_json::from_slice(&std::fs::read(&default_path).unwrap()).unwrap();
+    default["system_prompt_files"] = json!(["default-prompt.md"]);
+    default["running"] = json!({"max_concurrent_agents": 3});
+    default["channels"] = json!({"telegram": {"enabled": true}});
+    rua_config::atomic_write_json(&default_path, &default).unwrap();
+
+    let coder_dir = tmp.path().join("agents/coder");
+    std::fs::create_dir_all(&coder_dir).unwrap();
+    std::fs::write(
+        coder_dir.join("agent.json"),
+        serde_json::to_vec_pretty(&json!({"id": "coder", "name": "Coder"})).unwrap(),
+    )
+    .unwrap();
+
+    let app = build_app(&tmp);
+
+    let create = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            "/api/shared-mcp",
+            Some(sample_create_body("broadcast-only")),
+        ))
+        .await
+        .expect("create shared client");
+    assert_eq!(create.status(), StatusCode::CREATED);
+
+    let broadcast = app
+        .oneshot(req(
+            "POST",
+            "/api/shared-mcp/broadcast",
+            Some(json!({"agent_ids": ["coder"], "client_keys": ["broadcast-only"]})),
+        ))
+        .await
+        .expect("broadcast");
+    assert_eq!(broadcast.status(), StatusCode::OK);
+    let body = read_json(broadcast).await;
+    assert_eq!(body["results"][0]["success"], json!(true), "body={body}");
+
+    let coder: Value =
+        serde_json::from_slice(&std::fs::read(coder_dir.join("agent.json")).unwrap()).unwrap();
+    assert_eq!(coder["name"].as_str(), Some("Coder"));
+    assert!(
+        coder.get("system_prompt_files").is_none(),
+        "default prompt fields leaked into target: {coder}"
+    );
+    assert!(
+        coder.get("running").is_none(),
+        "default running fields leaked into target: {coder}"
+    );
+    assert!(
+        coder.get("channels").is_none(),
+        "default channels leaked into target: {coder}"
+    );
+    assert_eq!(
+        coder["mcp"]["clients"]["broadcast-only"]["name"].as_str(),
+        Some("broadcast-only-name")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn broadcast_to_missing_agent_reports_failure_without_creating_profile() {
+    let tmp = TempDir::new().expect("tempdir");
+    seed_default_agent(&tmp);
+    let app = build_app(&tmp);
+
+    let create = app
+        .clone()
+        .oneshot(req(
+            "POST",
+            "/api/shared-mcp",
+            Some(sample_create_body("ghost-client")),
+        ))
+        .await
+        .expect("create shared client");
+    assert_eq!(create.status(), StatusCode::CREATED);
+
+    let broadcast = app
+        .oneshot(req(
+            "POST",
+            "/api/shared-mcp/broadcast",
+            Some(json!({"agent_ids": ["ghost"], "client_keys": ["ghost-client"]})),
+        ))
+        .await
+        .expect("broadcast");
+    assert_eq!(broadcast.status(), StatusCode::OK);
+    let body = read_json(broadcast).await;
+    assert_eq!(body["results"][0]["success"], json!(false), "body={body}");
+    assert!(
+        body["results"][0]["error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not found"),
+        "body={body}"
+    );
+    assert!(
+        !tmp.path().join("agents/ghost/agent.json").exists(),
+        "broadcast must not create the missing agent profile"
+    );
+}

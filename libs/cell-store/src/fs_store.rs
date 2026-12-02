@@ -148,6 +148,52 @@ impl FileSystemCellStore {
         Ok(true)
     }
 
+    async fn try_update_inner<V, F, E>(
+        &self,
+        file: &Path,
+        json_path: &str,
+        require_existing: bool,
+        mutator: F,
+    ) -> Result<Result<V, E>, CellStoreError>
+    where
+        V: Serialize + DeserializeOwned + Send + 'static,
+        F: FnOnce(Option<V>) -> Result<V, E> + Send,
+        E: Send + 'static,
+    {
+        let segments = json_path::parse(json_path)?;
+        let lock = self.lock_for(file);
+        let _guard = lock.lock().await;
+        let arc_opt = self.load_value(file).await?;
+        if require_existing && arc_opt.is_none() {
+            return Err(CellStoreError::FileNotFound {
+                path: file.to_path_buf(),
+            });
+        }
+        let observed = match &arc_opt {
+            Some(arc) => json_path::get(arc, &segments).cloned(),
+            None => None,
+        };
+        let current_v: Option<V> = match observed.clone() {
+            Some(v) => Some(serde_json::from_value(v).map_err(|e| CellStoreError::serde(file, e))?),
+            None => None,
+        };
+        let new_v = match mutator(current_v) {
+            Ok(value) => value,
+            Err(rejection) => return Ok(Err(rejection)),
+        };
+        let new_json = serde_json::to_value(&new_v).map_err(|e| CellStoreError::serde(file, e))?;
+        if observed.as_ref() == Some(&new_json) {
+            return Ok(Ok(new_v));
+        }
+        let mut current = match arc_opt {
+            Some(arc) => (*arc).clone(),
+            None => Value::Null,
+        };
+        json_path::set(&mut current, &segments, new_json, json_path)?;
+        self.store_value(file, current).await?;
+        Ok(Ok(new_v))
+    }
+
     pub fn cache_len(&self) -> usize {
         self.cache.len()
     }
@@ -209,33 +255,21 @@ impl CellStore for FileSystemCellStore {
         F: FnOnce(Option<V>) -> Result<V, E> + Send,
         E: Send + 'static,
     {
-        let segments = json_path::parse(json_path)?;
-        let lock = self.lock_for(file);
-        let _guard = lock.lock().await;
-        let arc_opt = self.load_value(file).await?;
-        let observed = match &arc_opt {
-            Some(arc) => json_path::get(arc, &segments).cloned(),
-            None => None,
-        };
-        let current_v: Option<V> = match observed.clone() {
-            Some(v) => Some(serde_json::from_value(v).map_err(|e| CellStoreError::serde(file, e))?),
-            None => None,
-        };
-        let new_v = match mutator(current_v) {
-            Ok(value) => value,
-            Err(rejection) => return Ok(Err(rejection)),
-        };
-        let new_json = serde_json::to_value(&new_v).map_err(|e| CellStoreError::serde(file, e))?;
-        if observed.as_ref() == Some(&new_json) {
-            return Ok(Ok(new_v));
-        }
-        let mut current = match arc_opt {
-            Some(arc) => (*arc).clone(),
-            None => Value::Null,
-        };
-        json_path::set(&mut current, &segments, new_json, json_path)?;
-        self.store_value(file, current).await?;
-        Ok(Ok(new_v))
+        self.try_update_inner(file, json_path, false, mutator).await
+    }
+
+    async fn try_update_existing<V, F, E>(
+        &self,
+        file: &Path,
+        json_path: &str,
+        mutator: F,
+    ) -> Result<Result<V, E>, CellStoreError>
+    where
+        V: Serialize + DeserializeOwned + Send + 'static,
+        F: FnOnce(Option<V>) -> Result<V, E> + Send,
+        E: Send + 'static,
+    {
+        self.try_update_inner(file, json_path, true, mutator).await
     }
 
     async fn delete(&self, file: &Path, json_path: &str) -> Result<(), CellStoreError> {

@@ -31,6 +31,22 @@ pub trait CellStore: Send + Sync {
         F: FnOnce(Option<V>) -> Result<V, E> + Send,
         E: Send + 'static;
 
+    /// Like [`CellStore::try_update`], but refuses to create a missing file.
+    ///
+    /// Section-scoped writes that must not implicitly create the owning
+    /// document use this entry point; a missing file yields
+    /// [`CellStoreError::FileNotFound`] and is never written.
+    async fn try_update_existing<V, F, E>(
+        &self,
+        file: &Path,
+        json_path: &str,
+        mutator: F,
+    ) -> Result<Result<V, E>, CellStoreError>
+    where
+        V: Serialize + DeserializeOwned + Send + 'static,
+        F: FnOnce(Option<V>) -> Result<V, E> + Send,
+        E: Send + 'static;
+
     async fn update<V, F>(
         &self,
         file: &Path,

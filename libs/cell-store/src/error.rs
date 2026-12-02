@@ -25,6 +25,9 @@ pub enum CellStoreError {
     #[error("invalid json path: {0}")]
     InvalidJsonPath(String),
 
+    #[error("file not found: {}", path.display())]
+    FileNotFound { path: PathBuf },
+
     #[error("json path not found: {path} in {file}", file = file.display())]
     JsonPathNotFound { file: PathBuf, path: String },
 }

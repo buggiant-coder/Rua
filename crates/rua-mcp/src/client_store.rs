@@ -126,35 +126,63 @@ impl McpClientStore {
     where
         F: FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()> + Send,
     {
+        self.commit_clients_inner(agent_id, false, mutate).await
+    }
+
+    /// Like [`McpClientStore::commit_clients`], but refuses to create a
+    /// missing Agent profile.
+    async fn commit_clients_requiring_existing_agent<F>(
+        &self,
+        agent_id: &str,
+        mutate: F,
+    ) -> Result<serde_json::Value>
+    where
+        F: FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()> + Send,
+    {
+        self.commit_clients_inner(Some(agent_id), true, mutate)
+            .await
+    }
+
+    async fn commit_clients_inner<F>(
+        &self,
+        agent_id: Option<&str>,
+        require_existing_agent: bool,
+        mutate: F,
+    ) -> Result<serde_json::Value>
+    where
+        F: FnOnce(&mut serde_json::Map<String, serde_json::Value>) -> Result<()> + Send,
+    {
         let agent_id = Self::require_agent_id(agent_id)?.to_string();
         let scope_agent_id = agent_id.clone();
         let device_key = self.device_key;
-        let committed = self
-            .agent_mcp_cells
-            .cell(&agent_id)
-            .try_update_value(move |current| {
-                let original = match current.as_ref() {
-                    Some(raw) => Self::decrypt_mcp_value(raw, device_key.as_ref())?,
-                    None => serde_json::json!({"clients": {}}),
-                };
-                let mut next = original.clone();
-                let mut clients = clients_from_mcp_value(&next);
-                mutate(&mut clients)?;
-                set_clients_in_mcp_value(&mut next, clients);
-                if next == original {
-                    return Ok(current.unwrap_or(serde_json::Value::Null));
-                }
-                Self::encrypt_mcp_value(
-                    &next,
-                    device_key.as_ref(),
-                    format!("agent:{scope_agent_id}:mcp"),
-                )
-            })
-            .await
-            .map_err(|e| RuaError::Mcp {
-                server: agent_id.clone(),
-                message: e.to_string(),
-            })??;
+        let cell = self.agent_mcp_cells.cell(&agent_id);
+        let transaction = move |current: Option<serde_json::Value>| {
+            let original = match current.as_ref() {
+                Some(raw) => Self::decrypt_mcp_value(raw, device_key.as_ref())?,
+                None => serde_json::json!({"clients": {}}),
+            };
+            let mut next = original.clone();
+            let mut clients = clients_from_mcp_value(&next);
+            mutate(&mut clients)?;
+            set_clients_in_mcp_value(&mut next, clients);
+            if next == original {
+                return Ok(current.unwrap_or(serde_json::Value::Null));
+            }
+            Self::encrypt_mcp_value(
+                &next,
+                device_key.as_ref(),
+                format!("agent:{scope_agent_id}:mcp"),
+            )
+        };
+        let outcome = if require_existing_agent {
+            cell.try_update_existing_value(transaction).await
+        } else {
+            cell.try_update_value(transaction).await
+        };
+        let committed = outcome.map_err(|e| RuaError::Mcp {
+            server: agent_id.clone(),
+            message: e.to_string(),
+        })??;
         match committed {
             serde_json::Value::Null => Ok(serde_json::json!({"clients": {}})),
             raw => self.decrypt_for_load(&raw),
@@ -326,6 +354,105 @@ impl McpClientStore {
         .await?;
         Ok(())
     }
+
+    /// Applies shared catalog entries to one Agent's MCP section.
+    ///
+    /// The whole batch for this Agent is one fallible cell transaction: the
+    /// Agent profile must already exist, and only its `mcp` section is
+    /// written. Returns the committed MCP section (decrypted) plus per-batch
+    /// conflict flags for the caller's per-target result.
+    pub async fn apply_shared_clients(
+        &self,
+        agent_id: &str,
+        shared_clients: &serde_json::Map<String, serde_json::Value>,
+        client_keys: &[String],
+        conflict_mode: SharedConflictMode,
+    ) -> Result<SharedClientsApplyOutcome> {
+        if !self
+            .agent_mcp_cells
+            .exists(agent_id)
+            .await
+            .map_err(|e| RuaError::Mcp {
+                server: agent_id.to_string(),
+                message: e.to_string(),
+            })?
+        {
+            return Err(RuaError::NotFound {
+                resource: "agent".into(),
+                id: agent_id.to_string(),
+            });
+        }
+
+        let keys = client_keys.to_vec();
+        let mut changed = false;
+        let mut skipped = false;
+        let mut conflicted = false;
+        let committed = self
+            .commit_clients_requiring_existing_agent(agent_id, {
+                let changed = &mut changed;
+                let skipped = &mut skipped;
+                let conflicted = &mut conflicted;
+                move |clients| {
+                    for key in &keys {
+                        let Some(value) = shared_clients.get(key) else {
+                            continue;
+                        };
+                        match clients.get(key) {
+                            Some(existing) if existing == value => {}
+                            Some(_) => match conflict_mode {
+                                SharedConflictMode::Skip => *skipped = true,
+                                SharedConflictMode::Ask => *conflicted = true,
+                                SharedConflictMode::Overwrite => {
+                                    clients.insert(key.clone(), value.clone());
+                                    *changed = true;
+                                }
+                            },
+                            None => {
+                                clients.insert(key.clone(), value.clone());
+                                *changed = true;
+                            }
+                        }
+                    }
+                    Ok(())
+                }
+            })
+            .await?;
+
+        Ok(SharedClientsApplyOutcome {
+            committed,
+            changed,
+            skipped,
+            conflicted,
+        })
+    }
+}
+
+/// Conflict handling for shared MCP client batches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SharedConflictMode {
+    Ask,
+    Skip,
+    Overwrite,
+}
+
+impl SharedConflictMode {
+    pub fn from_request(value: Option<&str>) -> Self {
+        match value {
+            Some("skip") => Self::Skip,
+            Some("overwrite") => Self::Overwrite,
+            _ => Self::Ask,
+        }
+    }
+}
+
+/// Result of applying shared MCP clients to one Agent.
+#[derive(Debug, Clone)]
+pub struct SharedClientsApplyOutcome {
+    /// Committed Agent MCP section after the transaction (decrypted).
+    pub committed: serde_json::Value,
+    pub changed: bool,
+    pub skipped: bool,
+    pub conflicted: bool,
 }
 
 fn secret_io_error(err: std::io::Error) -> RuaError {

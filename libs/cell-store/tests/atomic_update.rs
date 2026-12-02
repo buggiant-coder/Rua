@@ -292,3 +292,29 @@ async fn try_update_with_unchanged_value_skips_rewrite() {
         "logically unchanged updates must not churn the file"
     );
 }
+
+#[tokio::test]
+async fn try_update_existing_rejects_missing_file_without_creating_it() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("missing.json");
+    let store = FileSystemCellStore::new();
+
+    let outcome = store
+        .try_update_existing::<serde_json::Value, _, &'static str>(&file, "$.kept", |current| {
+            assert!(current.is_none());
+            Ok(json!({"unexpected": true}))
+        })
+        .await;
+
+    assert!(
+        matches!(
+            outcome,
+            Err(cell_store::CellStoreError::FileNotFound { .. })
+        ),
+        "missing files must be rejected, got {outcome:?}"
+    );
+    assert!(
+        !file.exists(),
+        "try_update_existing must never implicitly create the file"
+    );
+}

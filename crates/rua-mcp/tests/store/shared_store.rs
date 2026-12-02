@@ -323,3 +323,183 @@ async fn plaintext_agent_sync_migrates_shared_copy_once_without_churn() {
         "same logical shared MCP sync must not re-encrypt or rewrite unchanged file"
     );
 }
+
+#[tokio::test]
+async fn broadcast_does_not_copy_default_profile_fields_into_target_agent() {
+    let (_tmp, store) = make_store();
+    seed_shared_client(store.data_dir(), &sample_create("broadcast-only"));
+
+    write_agent_json(
+        store.data_dir(),
+        "default",
+        json!({
+            "id": "default",
+            "name": "default",
+            "system_prompt_files": ["default-prompt.md"],
+            "running": {"max_concurrent_agents": 3},
+            "channels": {"telegram": {"enabled": true}},
+            "tools": {"enabled": ["shell"]},
+            "mcp": {
+                "clients": {
+                    "default-only": {
+                        "name": "default-only",
+                        "transport": "stdio",
+                        "command": "/bin/true"
+                    }
+                }
+            }
+        }),
+    );
+    write_agent_json(
+        store.data_dir(),
+        "coder",
+        json!({"id": "coder", "name": "Coder"}),
+    );
+
+    let resp = store
+        .broadcast(SharedMcpBroadcastRequest {
+            agent_ids: vec!["coder".into()],
+            client_keys: vec!["broadcast-only".into()],
+            extra: serde_json::Map::new(),
+        })
+        .await
+        .expect("broadcast");
+
+    assert!(
+        resp.results[0].success,
+        "broadcast should succeed: {:?}",
+        resp.results[0]
+    );
+
+    let raw = read_json(
+        &store
+            .data_dir()
+            .join("agents")
+            .join("coder")
+            .join("agent.json"),
+    );
+    assert_eq!(
+        raw["name"].as_str(),
+        Some("Coder"),
+        "target name must survive"
+    );
+    assert!(
+        raw.get("system_prompt_files").is_none(),
+        "default prompt fields must not be copied: {raw:#}"
+    );
+    assert!(
+        raw.get("running").is_none(),
+        "default running fields must not be copied: {raw:#}"
+    );
+    assert!(
+        raw.get("channels").is_none(),
+        "default channels must not be copied: {raw:#}"
+    );
+    assert!(
+        raw.get("tools").is_none(),
+        "default tools must not be copied: {raw:#}"
+    );
+    assert_eq!(
+        raw["mcp"]["clients"]["broadcast-only"]["name"].as_str(),
+        Some("broadcast-only-name")
+    );
+    assert!(
+        raw["mcp"]["clients"].get("default-only").is_none(),
+        "default's own MCP clients must not be copied: {raw:#}"
+    );
+}
+
+#[tokio::test]
+async fn broadcast_returns_the_committed_mcp_section_without_serializing_it() {
+    let (_tmp, store) = make_store();
+    seed_shared_client(store.data_dir(), &sample_create("broadcast-committed"));
+    write_agent_json(
+        store.data_dir(),
+        "coder",
+        json!({"id": "coder", "name": "Coder"}),
+    );
+
+    let resp = store
+        .broadcast(SharedMcpBroadcastRequest {
+            agent_ids: vec!["coder".into()],
+            client_keys: vec!["broadcast-committed".into()],
+            extra: serde_json::Map::new(),
+        })
+        .await
+        .expect("broadcast");
+
+    let committed = resp.results[0]
+        .committed_value
+        .as_ref()
+        .expect("committed MCP section");
+    assert_eq!(
+        committed["clients"]["broadcast-committed"]["name"].as_str(),
+        Some("broadcast-committed-name"),
+        "committed value must be the just-written MCP section"
+    );
+
+    let wire = serde_json::to_value(&resp).expect("serialize broadcast response");
+    assert!(
+        wire["results"][0].get("committed_value").is_none(),
+        "committed (possibly secret-bearing) values must stay in-process: {wire}"
+    );
+}
+
+#[tokio::test]
+async fn broadcast_to_missing_agent_fails_without_creating_a_profile() {
+    let (_tmp, store) = make_store();
+    seed_shared_client(store.data_dir(), &sample_create("broadcast-missing"));
+
+    let resp = store
+        .broadcast(SharedMcpBroadcastRequest {
+            agent_ids: vec!["ghost".into()],
+            client_keys: vec!["broadcast-missing".into()],
+            extra: serde_json::Map::new(),
+        })
+        .await
+        .expect("broadcast response");
+
+    let result = &resp.results[0];
+    assert!(!result.success);
+    assert!(
+        result
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("not found"),
+        "missing agents must fail explicitly, got {:?}",
+        result.error
+    );
+    assert!(
+        !store
+            .data_dir()
+            .join("agents")
+            .join("ghost")
+            .join("agent.json")
+            .exists(),
+        "broadcast must not implicitly create a missing Agent profile"
+    );
+}
+
+#[tokio::test]
+async fn sync_from_missing_agent_fails_without_creating_shared_clients() {
+    let (_tmp, store) = make_store();
+
+    let error = store
+        .sync_from_agent(SharedMcpSyncRequest {
+            agent_id: "ghost".into(),
+            client_keys: Vec::new(),
+            extra: serde_json::Map::new(),
+        })
+        .await
+        .expect_err("missing source agent must fail");
+
+    assert!(
+        error.to_string().contains("not found"),
+        "expected a not-found error, got {error}"
+    );
+    assert!(
+        !store.data_dir().join("shared_mcp.json").exists(),
+        "failed sync must not create a shared catalog"
+    );
+}
