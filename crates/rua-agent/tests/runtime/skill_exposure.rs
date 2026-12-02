@@ -204,7 +204,12 @@ async fn configuration_selection_is_offline_and_recovers_without_updating_the_ch
     runtime.set_mcp_manager(manager.clone());
     let resolver = runtime.capability_resolver();
     let configuration = resolver
-        .configuration(workspace.path(), None, "console")
+        .configuration(
+            workspace.path(),
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     assert!(configuration.mcp_servers.contains_key("desktop"));
@@ -235,7 +240,12 @@ async fn configuration_selection_is_offline_and_recovers_without_updating_the_ch
     manager.set_available(true);
     assert_eq!(
         resolver
-            .configuration(workspace.path(), None, "console")
+            .configuration(
+                workspace.path(),
+                None,
+                "console",
+                rua_config::types::tools::ToolSelectionPolicy::default_enabled()
+            )
             .await
             .unwrap(),
         configuration
@@ -812,7 +822,12 @@ async fn mcp_runtime_availability_refreshes_between_model_calls_in_one_run() {
         serde_json::to_value(
             runtime
                 .capability_resolver()
-                .configuration(tmp.path(), None, "console")
+                .configuration(
+                    tmp.path(),
+                    None,
+                    "console",
+                    rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+                )
                 .await
                 .unwrap(),
         )
@@ -1374,7 +1389,12 @@ async fn chat_skill_configuration_keeps_references_and_loads_current_body() {
     .await;
     let configuration = runtime
         .capability_resolver()
-        .configuration(workspace.path(), None, "console")
+        .configuration(
+            workspace.path(),
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     let serialized = serde_json::to_string(&configuration).unwrap();
@@ -1427,7 +1447,12 @@ async fn project_skill_configuration_loads_resource_body_without_persisting_it()
     .await;
     let configuration = runtime
         .capability_resolver()
-        .configuration(workspace.path(), Some(project.path()), "console")
+        .configuration(
+            workspace.path(),
+            Some(project.path()),
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     assert!(!serde_json::to_string(&configuration)
@@ -2140,7 +2165,12 @@ async fn selection_policy_keeps_discovery_and_execution_consistent_for_new_produ
         let runtime = runtime.with_toolkit(Arc::new(toolkit));
         let mut configuration = runtime
             .capability_resolver()
-            .configuration(workspace.path(), None, "console")
+            .configuration(
+                workspace.path(),
+                None,
+                "console",
+                rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+            )
             .await
             .unwrap();
         configuration.selection_policy = if restricted {
@@ -2179,6 +2209,73 @@ async fn selection_policy_keeps_discovery_and_execution_consistent_for_new_produ
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn restricted_policy_keeps_skill_pseudo_tool_out_unless_the_policy_allows_it() {
+    use rua_config::types::tools::{ToolIdentity, ToolSelectionPolicy};
+    let _l = SKILL_ENV_LOCK.lock().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let ws = workspace.path();
+    let skills_dir = ws.join("skills");
+    write_skill_md(&skills_dir.join("pdf"), "pdf", "Read PDF files", "pdf body");
+    write_skill_json(ws, &[("pdf", true, &["all"])]);
+
+    let (runtime, captured) = make_runtime(None).await;
+    let runtime = runtime.with_toolkit(rua_agent::toolkit::build_core_toolkit_with_recall(
+        rua_tool::default_command_executor(),
+        rua_tool::ToolProfile::DesktopFull,
+    ));
+
+    // A Restricted policy must also hide the `skill` pseudo-tool.
+    let mut restricted = runtime
+        .capability_resolver()
+        .configuration(ws, None, "console", ToolSelectionPolicy::default_enabled())
+        .await
+        .unwrap();
+    restricted.selection_policy =
+        ToolSelectionPolicy::restricted(vec![ToolIdentity::builtin("read")]);
+    let working_dir = tempfile::tempdir().unwrap();
+    let mut request = base_request(ws.to_path_buf(), "console");
+    request.working_dir = Some(working_dir.path().to_path_buf());
+    request.metadata.insert(
+        rua_agent::runtime::CHAT_CAPABILITY_CONFIGURATION_METADATA_KEY.into(),
+        serde_json::to_value(restricted).unwrap(),
+    );
+    let _: Vec<_> = runtime.stream(request).await.unwrap().collect().await;
+    let names = {
+        let requests = captured.lock().unwrap();
+        tool_names(requests.first().expect("model called"))
+    };
+    assert!(names.contains(&"read".to_string()), "got {names:?}");
+    assert!(
+        !names.contains(&"skill".to_string()),
+        "Restricted policy must not expose the skill pseudo-tool; got {names:?}"
+    );
+
+    // The same single selection exposes it once the skill identity is allowed.
+    let mut allowed = runtime
+        .capability_resolver()
+        .configuration(ws, None, "console", ToolSelectionPolicy::default_enabled())
+        .await
+        .unwrap();
+    allowed.selection_policy = ToolSelectionPolicy::restricted(vec![
+        ToolIdentity::builtin("read"),
+        ToolIdentity::builtin("skill"),
+    ]);
+    let working_dir = tempfile::tempdir().unwrap();
+    let mut request = base_request(ws.to_path_buf(), "console");
+    request.working_dir = Some(working_dir.path().to_path_buf());
+    request.metadata.insert(
+        rua_agent::runtime::CHAT_CAPABILITY_CONFIGURATION_METADATA_KEY.into(),
+        serde_json::to_value(allowed).unwrap(),
+    );
+    let _: Vec<_> = runtime.stream(request).await.unwrap().collect().await;
+    let names = {
+        let requests = captured.lock().unwrap();
+        tool_names(requests.last().expect("second model call"))
+    };
+    assert!(names.contains(&"skill".to_string()), "got {names:?}");
+}
+
 #[test]
 fn product_and_external_sources_keep_stable_identity_and_restriction_boundaries() {
     use react_agent::toolkit::ToolSourceKind;
@@ -2189,15 +2286,15 @@ fn product_and_external_sources_keep_stable_identity_and_restriction_boundaries(
     let mut meta = rua_agent::tool_disclosure::mcp_tool_disclosure(Some("rua_browser".into()));
     meta.original_name = Some("navigate".into());
     // A familiar server name alone never enrolls an external source.
-    assert!(!configuration.selects_tool("mcp__rua_browser__navigate", None, Some(&meta)));
+    assert!(!configuration.selects_tool("mcp__rua_browser__navigate", Some(&meta)));
     meta.product_capability = Some("browser_use".into());
-    assert!(configuration.selects_tool("mcp__rua_browser__navigate", None, Some(&meta)));
+    assert!(configuration.selects_tool("mcp__rua_browser__navigate", Some(&meta)));
     configuration.selection_policy =
         ToolSelectionPolicy::restricted(vec![ToolIdentity::builtin("read")]);
-    assert!(!configuration.selects_tool("mcp__rua_browser__navigate", None, Some(&meta)));
+    assert!(!configuration.selects_tool("mcp__rua_browser__navigate", Some(&meta)));
     configuration.selection_policy =
         ToolSelectionPolicy::restricted(vec![ToolIdentity::mcp("rua_browser", "navigate")]);
-    assert!(configuration.selects_tool("mcp__rua_browser__navigate", None, Some(&meta)));
+    assert!(configuration.selects_tool("mcp__rua_browser__navigate", Some(&meta)));
     let mut policy = ToolSelectionPolicy::default_enabled();
     if let ToolSelectionPolicy::DefaultEnabled {
         disabled_capabilities,
@@ -2207,10 +2304,10 @@ fn product_and_external_sources_keep_stable_identity_and_restriction_boundaries(
         disabled_capabilities.push("browser_use".into());
     }
     configuration.selection_policy = policy;
-    assert!(!configuration.selects_tool("mcp__rua_browser__navigate", None, Some(&meta)));
+    assert!(!configuration.selects_tool("mcp__rua_browser__navigate", Some(&meta)));
     meta.source_kind = ToolSourceKind::Builtin;
     meta.product_capability = Some("phone_use".into());
-    assert!(configuration.selects_tool("phone_observe", None, Some(&meta)));
+    assert!(configuration.selects_tool("phone_observe", Some(&meta)));
 }
 
 #[tokio::test]
@@ -2237,7 +2334,12 @@ async fn disconnected_phone_actions_are_excluded_while_status_stays_discoverable
     let runtime = runtime.with_toolkit(Arc::new(toolkit));
     let configuration = runtime
         .capability_resolver()
-        .configuration(workspace.path(), None, "console")
+        .configuration(
+            workspace.path(),
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     let mut request = base_request(workspace.path().into(), "console");
@@ -2402,7 +2504,12 @@ async fn agent_runtime_requires_explicit_policy_without_overwriting_captured_cha
     assert!(captured.lock().unwrap().is_empty());
     let mut configuration = runtime
         .capability_resolver()
-        .configuration(workspace.path(), None, "console")
+        .configuration(
+            workspace.path(),
+            None,
+            "console",
+            rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+        )
         .await
         .unwrap();
     configuration.selection_policy =
@@ -2450,7 +2557,12 @@ async fn acp_session_sources_require_the_bound_agent_policy_and_preserve_chat_en
         if frozen_chat {
             let configuration = runtime
                 .capability_resolver()
-                .configuration(workspace.path(), None, "acp")
+                .configuration(
+                    workspace.path(),
+                    None,
+                    "acp",
+                    rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+                )
                 .await
                 .unwrap();
             request.metadata.insert(

@@ -302,7 +302,6 @@ struct EffectiveCapabilitySnapshot {
     skills: Vec<SkillInfo>,
     diagnostics: Vec<EffectiveCapabilityDiagnostic>,
     capability_states: Vec<rua_session::CapabilityStateChange>,
-    mcp_tool_sources: HashMap<String, (String, String)>,
 }
 
 #[cfg(test)]
@@ -356,38 +355,37 @@ impl ChatCapabilityConfiguration {
             .map_err(|message| RuaError::Validation { message })
     }
 
+    /// Applies this Chat's enrollment and Tool Selection Policy to one Tool.
+    ///
+    /// Identity comes only from the disclosure metadata the Tool was registered
+    /// with; there is no second name-to-source table that could disagree with
+    /// the executable table.
     pub fn selects_tool(
         &self,
         name: &str,
-        mcp_source: Option<&(String, String)>,
         disclosure: Option<&react_agent::toolkit::ToolDisclosureMeta>,
     ) -> bool {
         use react_agent::toolkit::ToolSourceKind;
         use rua_config::types::tools::{ToolIdentity, ToolIdentityKind};
-        let policy = &self.selection_policy;
-        let capability = disclosure.and_then(|meta| meta.product_capability.as_deref());
-        let identity = if let Some((server, original)) = mcp_source {
-            ToolIdentity::mcp(server, original)
-        } else {
-            let Some(meta) = disclosure else {
-                return false;
-            };
-            match meta.source_kind {
-                ToolSourceKind::Builtin | ToolSourceKind::Skill => ToolIdentity::builtin(name),
-                ToolSourceKind::Mcp | ToolSourceKind::Plugin => {
-                    let (Some(source), Some(original)) =
-                        (meta.source_name.as_ref(), meta.original_name.as_ref())
-                    else {
-                        return false;
-                    };
-                    if meta.source_kind == ToolSourceKind::Mcp {
-                        ToolIdentity::mcp(source, original)
-                    } else {
-                        ToolIdentity::plugin(source, original)
-                    }
+        let Some(meta) = disclosure else {
+            return false;
+        };
+        let capability = meta.product_capability.as_deref();
+        let identity = match meta.source_kind {
+            ToolSourceKind::Builtin | ToolSourceKind::Skill => ToolIdentity::builtin(name),
+            ToolSourceKind::Mcp | ToolSourceKind::Plugin => {
+                let (Some(source), Some(original)) =
+                    (meta.source_name.as_ref(), meta.original_name.as_ref())
+                else {
+                    return false;
+                };
+                if meta.source_kind == ToolSourceKind::Mcp {
+                    ToolIdentity::mcp(source, original)
+                } else {
+                    ToolIdentity::plugin(source, original)
                 }
-                _ => return false,
             }
+            _ => return false,
         };
         let enrolled = match identity.kind {
             ToolIdentityKind::Builtin => true,
@@ -403,7 +401,7 @@ impl ChatCapabilityConfiguration {
                 .as_ref()
                 .is_some_and(|source| self.plugin_ids.contains(source)),
         };
-        enrolled && policy.selects(&identity, capability)
+        enrolled && self.selection_policy.selects(&identity, capability)
     }
 }
 
@@ -788,7 +786,7 @@ impl EffectiveCapabilityResolver {
             disabled_tools: Vec::new(),
             allowed_tools: None,
             configuration: Some(configuration.clone()),
-            skills_snapshot: Some(configuration.skills.clone()),
+            skills: Some(configuration.skills.clone()),
         }
         .capture()
         .await
@@ -800,11 +798,16 @@ impl EffectiveCapabilityResolver {
         })
     }
 
+    /// Captures enrolled sources for a Chat or Agent.
+    ///
+    /// The caller must supply the committed Tool Selection Policy; a policy is
+    /// never fabricated when configuration is missing.
     pub async fn configuration(
         &self,
         workspace_dir: &Path,
         project_root: Option<&Path>,
         channel: &str,
+        selection_policy: rua_config::types::tools::ToolSelectionPolicy,
     ) -> Result<ChatCapabilityConfiguration> {
         let manager = self
             .mcp_manager
@@ -881,7 +884,7 @@ impl EffectiveCapabilityResolver {
             });
         }
         Ok(ChatCapabilityConfiguration {
-            selection_policy: rua_config::types::tools::ToolSelectionPolicy::default_enabled(),
+            selection_policy,
             skills,
             mcp_servers,
             plugin_ids,
@@ -912,7 +915,7 @@ impl EffectiveCapabilityResolver {
             .validate()
             .map_err(|message| RuaError::Config { message })?;
         let mut configuration = self
-            .configuration(workspace_dir, project_root, channel)
+            .configuration(workspace_dir, project_root, channel, policy)
             .await?;
         let mut behaviors = tools.builtin_tools;
         for entry in behaviors.values_mut() {
@@ -942,7 +945,6 @@ impl EffectiveCapabilityResolver {
             "tool_behaviors".into(),
             serde_json::Value::Object(behaviors),
         );
-        configuration.selection_policy = policy;
         Ok(configuration)
     }
 
@@ -1100,7 +1102,6 @@ impl EffectiveCapabilityResolver {
             skills: skill_infos,
             diagnostics: Vec::new(),
             capability_states: Vec::new(),
-            mcp_tool_sources: HashMap::new(),
         })
     }
 
@@ -1127,18 +1128,6 @@ impl EffectiveCapabilityResolver {
             }
             match bridge.discover_catalog_tools().await {
                 Ok(mcp_tools) if !mcp_tools.is_empty() => {
-                    for tool in &mcp_tools {
-                        snapshot.mcp_tool_sources.insert(
-                            rua_mcp::tool_adapter::McpToolAdapter::canonical_name(
-                                tool.server_id(),
-                                tool.original_name(),
-                            ),
-                            (
-                                tool.server_id().to_string(),
-                                tool.original_name().to_string(),
-                            ),
-                        );
-                    }
                     let statuses = manager.list_servers().await.unwrap_or_default();
                     let product_sources = crate::toolkit::product_mcp_sources(&statuses);
                     let count = crate::toolkit::register_discovered_mcp_tools(
@@ -1340,10 +1329,61 @@ struct ModelCallCapabilityProvider {
     disabled_tools: Vec<String>,
     allowed_tools: Option<std::collections::HashSet<String>>,
     configuration: Option<ChatCapabilityConfiguration>,
-    skills_snapshot: Option<Vec<ChatSkillSnapshot>>,
+    skills: Option<Vec<ChatSkillSnapshot>>,
+}
+
+/// The selection inputs for exactly one Model Call.
+///
+/// Constructed once from the claimed Chat configuration and the request
+/// metadata. `select` is the only place a Tool Selection Policy or a legacy
+/// request filter narrows the prepared catalog; the returned `AgentToolkit` is
+/// the single immutable table shared by schema assembly, Disclosure search and
+/// dispatch for that call.
+pub struct ModelCallToolSelection<'a> {
+    configuration: Option<&'a ChatCapabilityConfiguration>,
+    disabled_tools: &'a [String],
+    allowed_tools: Option<&'a std::collections::HashSet<String>>,
+}
+
+const SKILL_PSEUDO_TOOL_NAME: &str = "skill";
+
+impl<'a> ModelCallToolSelection<'a> {
+    pub fn new(
+        configuration: Option<&'a ChatCapabilityConfiguration>,
+        disabled_tools: &'a [String],
+        allowed_tools: Option<&'a std::collections::HashSet<String>>,
+    ) -> Self {
+        Self {
+            configuration,
+            disabled_tools,
+            allowed_tools,
+        }
+    }
+
+    /// Narrows `prepared` once, producing the call's immutable Tool table.
+    pub fn select(&self, prepared: &AgentToolkit) -> AgentToolkit {
+        let disabled: std::collections::HashSet<&str> =
+            self.disabled_tools.iter().map(String::as_str).collect();
+        let excluded = prepared
+            .tool_names()
+            .into_iter()
+            .filter(|name| {
+                disabled.contains(*name)
+                    || self
+                        .allowed_tools
+                        .is_some_and(|allowed| !allowed.contains(*name))
+                    || self.configuration.is_some_and(|configuration| {
+                        !configuration.selects_tool(name, prepared.disclosure_for(name))
+                    })
+            })
+            .map(str::to_string)
+            .collect::<Vec<_>>();
+        prepared.create_filtered(&excluded)
+    }
 }
 
 impl ModelCallCapabilityProvider {
+    /// Captures the one immutable Tool table for this Model Call.
     async fn capture(
         &self,
     ) -> std::result::Result<EffectiveCapabilitySnapshot, react_agent::AgentError> {
@@ -1359,61 +1399,60 @@ impl ModelCallCapabilityProvider {
             )
             .await
             .map_err(|error| react_agent::AgentError::Internal(error.to_string()))?;
-        let mut toolkit = snapshot
+        if let Some(configuration) = self.configuration.as_ref() {
+            configuration
+                .validate_selection_policy()
+                .map_err(|error| react_agent::AgentError::Internal(error.to_string()))?;
+        }
+
+        // Request-scoped enrolled sources join the prepared catalog before the
+        // single selection pass, so policy and readiness observe one inventory.
+        let mut candidate = snapshot
             .toolkit
             .as_deref()
             .or(self.resolver.base_toolkit.as_deref())
             .map(|toolkit| toolkit.create_filtered(&[]))
             .unwrap_or_default();
         if let Some(request_mcp_toolkit) = self.request_mcp_toolkit.as_deref() {
-            toolkit.extend_from(request_mcp_toolkit);
+            candidate.extend_from(request_mcp_toolkit);
         }
-        if let Some(skills) = self.skills_snapshot.as_ref() {
-            let workspace = self.workspace_dir.as_deref().ok_or_else(|| {
-                react_agent::AgentError::Internal("Chat skills require workspace".into())
-            })?;
-            let skills = skills
-                .iter()
-                .map(|skill| skill.resolve(workspace, self.project_root.as_deref()))
-                .collect::<Result<Vec<_>>>()
-                .map_err(|error| react_agent::AgentError::Internal(error.to_string()))?;
-            toolkit = toolkit.create_filtered(&["skill".to_string()]);
+
+        // Resolve captured Chat Skills against their resource roots.
+        let captured_skills = match self.skills.as_ref() {
+            Some(skills) => {
+                let workspace = self.workspace_dir.as_deref().ok_or_else(|| {
+                    react_agent::AgentError::Internal("Chat skills require workspace".into())
+                })?;
+                let resolved = skills
+                    .iter()
+                    .map(|skill| skill.resolve(workspace, self.project_root.as_deref()))
+                    .collect::<Result<Vec<_>>>()
+                    .map_err(|error| react_agent::AgentError::Internal(error.to_string()))?;
+                Some(resolved)
+            }
+            None => None,
+        };
+
+        // Captured Chat Skills replace the prepared channel/Project catalog
+        // before selection, so policy, allowlist and disable filters apply to
+        // the `skill` entry exactly like any other Tool.
+        if let Some(skills) = captured_skills {
             snapshot.skill_prompt_block = build_skills_prompt_block(&skills);
             snapshot.skill_names = skills.iter().map(|skill| skill.name.clone()).collect();
-            register_skill_pseudo_tool(&mut toolkit, skills)
+            candidate = candidate.create_filtered(&[SKILL_PSEUDO_TOOL_NAME.to_string()]);
+            register_skill_pseudo_tool(&mut candidate, skills)
                 .map_err(|error| react_agent::AgentError::Internal(error.to_string()))?;
         }
-        if !self.disabled_tools.is_empty() {
-            toolkit = toolkit.create_filtered(&self.disabled_tools);
-        }
-        if let Some(configuration) = self.configuration.as_ref() {
-            configuration
-                .validate_selection_policy()
-                .map_err(|error| react_agent::AgentError::Internal(error.to_string()))?;
-            let excluded = toolkit
-                .tool_names()
-                .into_iter()
-                .filter(|name| {
-                    !configuration.selects_tool(
-                        name,
-                        snapshot.mcp_tool_sources.get(*name),
-                        toolkit.disclosure_for(name),
-                    )
-                })
-                .map(str::to_string)
-                .collect::<Vec<_>>();
-            toolkit = toolkit.create_filtered(&excluded);
-        }
-        if let Some(allowed) = self.allowed_tools.as_ref() {
-            let excluded = toolkit
-                .tool_names()
-                .into_iter()
-                .filter(|name| !allowed.contains(*name))
-                .map(str::to_string)
-                .collect::<Vec<_>>();
-            toolkit = toolkit.create_filtered(&excluded);
-        }
-        let phone_tools = toolkit
+
+        let mut table = ModelCallToolSelection::new(
+            self.configuration.as_ref(),
+            &self.disabled_tools,
+            self.allowed_tools.as_ref(),
+        )
+        .select(&candidate);
+
+        // Device readiness narrows the same table; it never re-resolves policy.
+        let phone_tools = table
             .disclosure_inventory()
             .into_iter()
             .filter(|entry| entry.disclosure.product_capability.as_deref() == Some("phone_use"))
@@ -1424,9 +1463,9 @@ impl ModelCallCapabilityProvider {
                 Some(bridge) => bridge.status(&self.resolver.cancel).await,
                 None => Err("Phone Use is not connected on this execution device".into()),
             };
-            filter_phone_readiness(&mut toolkit, &mut snapshot, phone_tools, &status);
+            filter_phone_readiness(&mut table, &mut snapshot, phone_tools, &status);
         }
-        snapshot.toolkit = Some(Arc::new(toolkit));
+        snapshot.toolkit = Some(Arc::new(table));
         Ok(snapshot)
     }
 }
@@ -2629,7 +2668,7 @@ impl AgentRuntime for ReactAgentRuntime {
                 .map(str::to_string),
             request_mcp_toolkit,
             disabled_tools,
-            skills_snapshot: req
+            skills: req
                 .metadata
                 .get(CHAT_SKILLS_SNAPSHOT_METADATA_KEY)
                 .cloned()
