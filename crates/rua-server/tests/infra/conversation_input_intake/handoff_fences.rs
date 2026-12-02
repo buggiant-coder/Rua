@@ -138,7 +138,7 @@ async fn recreated_authority_reads_released_fence_from_disk_with_old_header() {
         .release_chat_handoff(CHAT_ID, &record.handoff_id)
         .unwrap();
     let recreated = Arc::new(ConversationAuthority::new());
-    let _intake = intake(&state).with_conversation_authority(recreated.clone());
+    let _intake = intake_with_authority(&state, recreated.clone());
     let failure = recreated
         .start_active_turn(start(&state))
         .await

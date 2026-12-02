@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rua_acp::permissions::{
-    AcpPermissionRelay, AcpPermissionRelayError, AcpPermissionRequest, AcpPermissionSnapshot,
+    AcpPermissionRelay, AcpPermissionRequest, AcpPermissionSnapshot,
 };
 use rua_config::types::acp::{default_builtin_runners, AcpAgentConfig, ToolParseMode};
 use rua_core::{ChatAddress, ChatStore};
@@ -16,7 +16,7 @@ use rua_security::approval_authority::ApprovalReuseMatcher;
 use crate::services::chat_file_read_admission::{
     FileReadAdmission, TargetFileReadContext, TargetReadRejection,
 };
-use crate::services::chat_metadata_store::{AcpBindingMetadata, ChatMetadataRecord};
+use crate::services::chat_metadata_store::ChatMetadataRecord;
 use crate::services::console_chat::CONSOLE_CHANNEL_ID;
 use crate::services::conversation_authority::{
     ConversationAuthority, ConversationControlView, ConversationInputAcceptanceMode,
@@ -2847,365 +2847,34 @@ impl DeviceCommandHandler {
         &self,
         command: ConversationControlDeviceCommand,
     ) -> DeviceCommandResponse {
-        if let Some(intake) = self.conversation_input_intake.as_ref() {
-            return match Box::pin(intake.apply_conversation_control(command)).await {
-                Ok(response) => DeviceCommandResponse::ConversationControl {
-                    response: Box::new(response),
-                },
-                Err(DeviceCommandDeliveryError::AuthorityRedirect(redirect)) => {
-                    DeviceCommandResponse::AuthorityRedirect {
-                        redirect: *redirect,
-                    }
-                }
-                Err(DeviceCommandDeliveryError::Rejected { reason, detail }) => {
-                    DeviceCommandResponse::Rejected { reason, detail }
-                }
-                Err(error) => DeviceCommandResponse::Rejected {
-                    reason: "conversation_control_failed".to_string(),
-                    detail: error.to_string(),
-                },
+        if let Err(error) = command.validate_for_target(&self.local_device_id) {
+            return DeviceCommandResponse::Rejected {
+                reason: "invalid_conversation_control".to_string(),
+                detail: error.to_string(),
             };
         }
-        if matches!(&command.action, ConversationControlDeviceAction::Discover) {
+        let Some(intake) = self.conversation_input_intake.as_ref() else {
             return DeviceCommandResponse::Rejected {
                 reason: "conversation_input_intake_unavailable".to_string(),
-                detail: "target device cannot manage Project Conversation state".to_string(),
-            };
-        }
-        let chat_id = command.chat_id().to_string();
-        let Some(registry) = self.workspace_registry.as_ref() else {
-            return DeviceCommandResponse::Rejected {
-                reason: "workspace_registry_unavailable".to_string(),
-                detail: "target workspace registry is unavailable".to_string(),
+                detail: "target device has no unified conversation intake".to_string(),
             };
         };
-        let runtime = match registry.get_or_create(&command.agent_id).await {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                return DeviceCommandResponse::Rejected {
-                    reason: "workspace_unavailable".to_string(),
-                    detail: error.to_string(),
-                };
-            }
-        };
-        let workspace_dir = runtime.chat_workspace_dir();
-        let placement =
-            match crate::services::conversation_authority_target::load_chat_authority_placement_target(
-                &workspace_dir,
-                chat_id.as_str(),
-            )
-            .await
-            {
-                Ok(placement) => placement,
-                Err(detail) => {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "authority_placement_unavailable".to_string(),
-                        detail,
-                    };
-                }
-            };
-        if placement.device_id != command.target_device_id
-            || placement.authority_epoch != command.authority_epoch
-        {
-            if placement.authority_epoch > command.authority_epoch {
-                return DeviceCommandResponse::AuthorityRedirect {
-                    redirect: ConversationAuthorityRedirect {
-                        address: command.address.clone(),
-                        placement: ConversationAuthorityPlacement {
-                            device_id: placement.device_id,
-                            authority_epoch: placement.authority_epoch,
-                            base_manifest_hash: placement.base_manifest_hash,
-                        },
-                    },
-                };
-            }
-            return DeviceCommandResponse::Rejected {
-                reason: "stale_authority_epoch".to_string(),
-                detail: "conversation control targets a stale authority Epoch".to_string(),
-            };
-        }
-        let Some(authority) = self.conversation_authority.as_ref() else {
-            return DeviceCommandResponse::Rejected {
-                reason: "conversation_authority_unavailable".to_string(),
-                detail: "target conversation authority is unavailable".to_string(),
-            };
-        };
-        let mut meta = crate::services::conversation_authority_target::load_chat_control_meta(
-            &workspace_dir,
-            chat_id.as_str(),
-        )
-        .await
-        .ok()
-        .flatten()
-        .unwrap_or_else(|| serde_json::json!({}));
-        if !meta.is_object() {
-            meta = serde_json::json!({});
-        }
-        if let Some(intake) = self.conversation_input_intake.as_ref() {
-            if let Ok(model) = intake
-                .authority_chat_model(&command.agent_id, chat_id.as_str())
-                .await
-            {
-                meta.as_object_mut()
-                    .expect("control metadata is an object")
-                    .insert(
-                        crate::services::conversation_authority_placement::CHAT_MODEL_META_KEY
-                            .to_string(),
-                        model,
-                    );
-            }
-        }
-
-        let response = match command.action {
-            ConversationControlDeviceAction::ViewConfiguration
-            | ConversationControlDeviceAction::UpdateConfiguration { .. } => {
-                let Some(intake) = self.conversation_input_intake.as_ref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "conversation_input_intake_unavailable".to_string(),
-                        detail: "target conversation input intake is unavailable".to_string(),
-                    };
-                };
-                let update = match &command.action {
-                    ConversationControlDeviceAction::UpdateConfiguration {
-                        expected_epoch,
-                        candidate_epoch,
-                    } => Some((expected_epoch.as_str(), candidate_epoch.as_str())),
-                    _ => None,
-                };
-                match intake
-                    .chat_configuration_control(
-                        &command.address,
-                        &command.agent_id,
-                        &workspace_dir,
-                        update,
-                    )
-                    .await
-                {
-                    Ok(configuration) => {
-                        ConversationControlDeviceResponse::Configuration { configuration }
-                    }
-                    Err(detail) => {
-                        return DeviceCommandResponse::Rejected {
-                            reason: "chat_configuration_invalid".to_string(),
-                            detail,
-                        }
-                    }
+        match Box::pin(intake.apply_conversation_control(command)).await {
+            Ok(response) => DeviceCommandResponse::ConversationControl {
+                response: Box::new(response),
+            },
+            Err(DeviceCommandDeliveryError::AuthorityRedirect(redirect)) => {
+                DeviceCommandResponse::AuthorityRedirect {
+                    redirect: *redirect,
                 }
             }
-            ConversationControlDeviceAction::Discover | ConversationControlDeviceAction::View => {
-                ConversationControlDeviceResponse::View {
-                    control: authority.control_view(&command.address, &meta).await,
-                    execution_agent_id: Some(command.agent_id.clone()),
-                    authority_placement: Some(ConversationAuthorityPlacement {
-                        device_id: placement.device_id.clone(),
-                        authority_epoch: placement.authority_epoch,
-                        base_manifest_hash: placement.base_manifest_hash.clone(),
-                    }),
-                }
+            Err(DeviceCommandDeliveryError::Rejected { reason, detail }) => {
+                DeviceCommandResponse::Rejected { reason, detail }
             }
-            ConversationControlDeviceAction::ViewRunningConfig => {
-                let Some(intake) = self.conversation_input_intake.as_ref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "conversation_input_intake_unavailable".to_string(),
-                        detail: "target conversation input intake is unavailable".to_string(),
-                    };
-                };
-                let running = match intake
-                    .authority_chat_running_config(
-                        &command.address,
-                        &command.agent_id,
-                        &workspace_dir,
-                    )
-                    .await
-                {
-                    Ok(running) => serde_json::to_value(running).unwrap_or_default(),
-                    Err(error) => {
-                        return DeviceCommandResponse::Rejected {
-                            reason: "chat_running_config_unavailable".to_string(),
-                            detail: error.to_string(),
-                        };
-                    }
-                };
-                ConversationControlDeviceResponse::RunningConfig { running }
-            }
-            ConversationControlDeviceAction::UpdateModel { model } => {
-                let Some(intake) = self.conversation_input_intake.as_ref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "conversation_input_intake_unavailable".to_string(),
-                        detail: "target conversation input intake is unavailable".to_string(),
-                    };
-                };
-                let model = match intake
-                    .update_authority_chat_model(&command.agent_id, chat_id.as_str(), model)
-                    .await
-                {
-                    Ok(model) => model,
-                    Err(detail) => {
-                        return DeviceCommandResponse::Rejected {
-                            reason: "chat_model_update_rejected".to_string(),
-                            detail,
-                        };
-                    }
-                };
-                let mut updated_meta = meta.clone();
-                updated_meta
-                    .as_object_mut()
-                    .expect("control metadata is an object")
-                    .insert(
-                        crate::services::conversation_authority_placement::CHAT_MODEL_META_KEY
-                            .to_string(),
-                        model.clone(),
-                    );
-                ConversationControlDeviceResponse::ModelUpdated {
-                    model,
-                    control: authority
-                        .control_view(&command.address, &updated_meta)
-                        .await,
-                    chat: crate::services::chat_index::get(&workspace_dir, chat_id.as_str())
-                        .await
-                        .ok()
-                        .flatten()
-                        .map(crate::endpoints::chats::chat_from_index_entry)
-                        .and_then(|chat| serde_json::to_value(chat).ok()),
-                }
-            }
-            ConversationControlDeviceAction::UpdateRunningConfig { running } => {
-                let Some(intake) = self.conversation_input_intake.as_ref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "conversation_input_intake_unavailable".to_string(),
-                        detail: "target conversation input intake is unavailable".to_string(),
-                    };
-                };
-                let running = match intake
-                    .update_authority_chat_running_config(
-                        &command.address,
-                        &command.agent_id,
-                        &workspace_dir,
-                        running,
-                    )
-                    .await
-                {
-                    Ok(applied) => serde_json::to_value(applied).unwrap_or_default(),
-                    Err(error) => {
-                        return DeviceCommandResponse::Rejected {
-                            reason: "chat_running_config_update_rejected".to_string(),
-                            detail: error.to_string(),
-                        };
-                    }
-                };
-                let mut control = authority.control_view(&command.address, &meta).await;
-                control.running_config = Some(running.clone());
-                ConversationControlDeviceResponse::RunningConfigUpdated { running, control }
-            }
-            ConversationControlDeviceAction::EditQueuedInput { input_id, message } => {
-                let Some(entry) = authority
-                    .edit_queued_input(&command.address, &input_id, &message)
-                    .await
-                else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "queued_input_not_editable".to_string(),
-                        detail: "queued input is not editable".to_string(),
-                    };
-                };
-                ConversationControlDeviceResponse::Edited {
-                    entry,
-                    control: authority.control_view(&command.address, &meta).await,
-                }
-            }
-            ConversationControlDeviceAction::DeleteQueuedInput { input_id } => {
-                let Some(entry) = authority
-                    .delete_queued_input(&command.address, &input_id)
-                    .await
-                else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "queued_input_not_editable".to_string(),
-                        detail: "queued input is not editable".to_string(),
-                    };
-                };
-                ConversationControlDeviceResponse::Deleted {
-                    deleted_input_id: entry.input_id,
-                    control: authority.control_view(&command.address, &meta).await,
-                }
-            }
-            ConversationControlDeviceAction::SendNow {
-                input_id,
-                control_command_id,
-            } => {
-                if matches!(
-                    authority
-                        .active_turn(&command.address)
-                        .await
-                        .map(|turn| turn.driver),
-                    Some(crate::services::conversation_authority::ConversationDriverKind::Acp)
-                ) {
-                    let _ = self
-                        .cancel_acp_passthrough_turn(&RemoteChatControlCommand {
-                            command_id: control_command_id.clone(),
-                            agent_id: command.agent_id.clone(),
-                            address: command.address.clone(),
-                            source_device_id: command.source_device_id.clone(),
-                            target_device_id: command.target_device_id.clone(),
-                            authority_epoch: command.authority_epoch,
-                            device_delivery_id: None,
-                            await_terminal: false,
-                            action: RemoteChatControlAction::InterjectCurrentTurn,
-                        })
-                        .await;
-                }
-                let Some(intake) = self.conversation_input_intake.as_ref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "conversation_input_intake_unavailable".to_string(),
-                        detail: "target conversation input intake is unavailable".to_string(),
-                    };
-                };
-                let entry = match intake
-                    .send_now(
-                        &command.agent_id,
-                        chat_id.as_str(),
-                        &input_id,
-                        command.authority_epoch,
-                        &control_command_id,
-                    )
-                    .await
-                {
-                    Ok(entry) => entry,
-                    Err(detail) => {
-                        return DeviceCommandResponse::Rejected {
-                            reason: "send_now_rejected".to_string(),
-                            detail,
-                        };
-                    }
-                };
-                ConversationControlDeviceResponse::SendNow {
-                    input_id: entry.input_id,
-                    applied: true,
-                    control: authority.control_view(&command.address, &meta).await,
-                }
-            }
-            ConversationControlDeviceAction::ApprovalSnapshot
-            | ConversationControlDeviceAction::ClaimReadApproval { .. }
-            | ConversationControlDeviceAction::ViewAgentSelection
-            | ConversationControlDeviceAction::SetExecutionDirectory { .. }
-            | ConversationControlDeviceAction::SwitchAgent { .. }
-            | ConversationControlDeviceAction::StopTurn { .. }
-            | ConversationControlDeviceAction::PauseQueuedInputs { .. }
-            | ConversationControlDeviceAction::DeliverBackgroundResult { .. }
-            | ConversationControlDeviceAction::DeliverTaskWatchOutput { .. }
-            | ConversationControlDeviceAction::DecideApproval { .. }
-            | ConversationControlDeviceAction::ViewProjectionExclusions
-            | ConversationControlDeviceAction::UpdateProjectionExclusions { .. }
-            | ConversationControlDeviceAction::ViewResourcePolicy
-            | ConversationControlDeviceAction::SelectVariant { .. }
-            | ConversationControlDeviceAction::RollbackBeforeTurn { .. }
-            | ConversationControlDeviceAction::BranchBeforeTurn { .. } => {
-                return DeviceCommandResponse::Rejected {
-                    reason: "conversation_input_intake_unavailable".to_string(),
-                    detail: "target conversation input intake is unavailable".to_string(),
-                };
-            }
-        };
-        DeviceCommandResponse::ConversationControl {
-            response: Box::new(response),
+            Err(error) => DeviceCommandResponse::Rejected {
+                reason: "conversation_control_failed".to_string(),
+                detail: error.to_string(),
+            },
         }
     }
 
@@ -3554,321 +3223,26 @@ impl DeviceCommandHandler {
                 detail: error.to_string(),
             };
         }
-        if let Some(intake) = self.conversation_input_intake.as_ref() {
-            return match intake.apply_acp_control(command).await {
-                Ok(response) => DeviceCommandResponse::AcpChat { response },
-                Err(DeviceCommandDeliveryError::AuthorityRedirect(redirect)) => {
-                    DeviceCommandResponse::AuthorityRedirect {
-                        redirect: *redirect,
-                    }
-                }
-                Err(DeviceCommandDeliveryError::Rejected { reason, detail }) => {
-                    DeviceCommandResponse::Rejected { reason, detail }
-                }
-                Err(error) => DeviceCommandResponse::Rejected {
-                    reason: "acp_chat_control_failed".to_string(),
-                    detail: error.to_string(),
-                },
-            };
-        }
-        let chat_id = command.chat_id().to_string();
-        let Some(registry) = &self.acp_chat_registry else {
+        let Some(intake) = self.conversation_input_intake.as_ref() else {
             return DeviceCommandResponse::Rejected {
-                reason: "acp_runtime_unavailable".to_string(),
-                detail: "target device has no ACP chat runtime registry".to_string(),
+                reason: "conversation_input_intake_unavailable".to_string(),
+                detail: "target device has no unified conversation intake".to_string(),
             };
         };
-        let Some(workspace_registry) = &self.workspace_registry else {
-            return DeviceCommandResponse::Rejected {
-                reason: "workspace_unavailable".to_string(),
-                detail: "target device has no workspace registry".to_string(),
-            };
-        };
-        let runtime = match workspace_registry.get_or_create(&command.agent_id).await {
-            Ok(runtime) => runtime,
-            Err(error) => {
-                return DeviceCommandResponse::Rejected {
-                    reason: "workspace_unavailable".to_string(),
-                    detail: error.to_string(),
-                };
-            }
-        };
-        match crate::services::conversation_authority_target::load_chat_authority_placement_target(
-            &runtime.chat_workspace_dir(),
-            chat_id.as_str(),
-        )
-        .await
-        {
-            Ok(placement)
-                if placement.device_id == command.target_device_id
-                    && placement.authority_epoch == command.authority_epoch => {}
-            Ok(placement) => {
-                if placement.authority_epoch > command.authority_epoch {
-                    return DeviceCommandResponse::AuthorityRedirect {
-                        redirect: ConversationAuthorityRedirect {
-                            address: command.address.clone(),
-                            placement: ConversationAuthorityPlacement {
-                                device_id: placement.device_id,
-                                authority_epoch: placement.authority_epoch,
-                                base_manifest_hash: placement.base_manifest_hash,
-                            },
-                        },
-                    };
+        match intake.apply_acp_control(command).await {
+            Ok(response) => DeviceCommandResponse::AcpChat { response },
+            Err(DeviceCommandDeliveryError::AuthorityRedirect(redirect)) => {
+                DeviceCommandResponse::AuthorityRedirect {
+                    redirect: *redirect,
                 }
-                return DeviceCommandResponse::Rejected {
-                    reason: "stale_authority_epoch".to_string(),
-                    detail: "ACP command targets a stale conversation authority Epoch".to_string(),
-                };
             }
-            Err(error) => {
-                return DeviceCommandResponse::Rejected {
-                    reason: "authority_placement_unavailable".to_string(),
-                    detail: error,
-                };
+            Err(DeviceCommandDeliveryError::Rejected { reason, detail }) => {
+                DeviceCommandResponse::Rejected { reason, detail }
             }
-        }
-        let Some(handle) = registry.get(&command.agent_id) else {
-            return DeviceCommandResponse::Rejected {
-                reason: "acp_runtime_unavailable".to_string(),
-                detail: format!(
-                    "ACP chat runtime for agent '{}' is not registered on target device",
-                    command.agent_id
-                ),
-            };
-        };
-        handle.refresh_config();
-
-        match command.action {
-            AcpChatDeviceAction::ListRunners => DeviceCommandResponse::AcpChat {
-                response: AcpChatDeviceResponse::Runners {
-                    runners: acp_runner_infos_from_service(&handle.service),
-                },
+            Err(error) => DeviceCommandResponse::Rejected {
+                reason: "acp_chat_control_failed".to_string(),
+                detail: error.to_string(),
             },
-            AcpChatDeviceAction::Enter {
-                runner,
-                cwd,
-                resume_session_id,
-            } => {
-                let Some(intake) = self.conversation_input_intake.as_ref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "conversation_input_intake_unavailable".to_string(),
-                        detail: "target conversation input intake is unavailable".to_string(),
-                    };
-                };
-                if handle.manager.get(chat_id.as_str()).await.is_some() {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "acp_already_active".to_string(),
-                        detail: "chat is already in ACP passthrough mode".to_string(),
-                    };
-                }
-                if let Some(authority) = self.conversation_authority.as_ref() {
-                    if authority.active_turn(&command.address).await.is_some() {
-                        return DeviceCommandResponse::Rejected {
-                            reason: "chat_active_turn".to_string(),
-                            detail: "cannot enter ACP mode while the chat has an active turn"
-                                .to_string(),
-                        };
-                    }
-                }
-                let expanded_cwd = cwd
-                    .as_deref()
-                    .map(str::trim)
-                    .filter(|s| !s.is_empty())
-                    .map(expand_tilde);
-                let cwd_arg = expanded_cwd.as_deref();
-                let (message, history_preview) = match resume_session_id.as_deref() {
-                    Some(session_id) if !session_id.trim().is_empty() => {
-                        let resumed = handle
-                            .controller
-                            .resume_with_history_preview(
-                                chat_id.as_str(),
-                                &runner,
-                                session_id.trim(),
-                                cwd_arg,
-                            )
-                            .await;
-                        (resumed.message, resumed.history_preview)
-                    }
-                    _ => {
-                        let message = handle
-                            .controller
-                            .enter(chat_id.as_str(), &runner, cwd_arg)
-                            .await;
-                        (message, None)
-                    }
-                };
-                let status =
-                    build_acp_device_status(&handle, chat_id.as_str(), &self.local_device_id).await;
-                if status.active {
-                    let binding = AcpBindingMetadata {
-                        target_device_id: Some(self.local_device_id.clone()),
-                        runner: status.runner.clone().unwrap_or(runner),
-                        cwd: status.cwd.clone(),
-                        runner_session_id: status.session_id.clone(),
-                    };
-                    if let Err(detail) = intake
-                        .enter_authority_acp(&command.agent_id, chat_id.as_str(), binding)
-                        .await
-                    {
-                        let _ = handle.controller.exit(chat_id.as_str()).await;
-                        return DeviceCommandResponse::Rejected {
-                            reason: "acp_binding_update_rejected".to_string(),
-                            detail,
-                        };
-                    }
-                }
-                DeviceCommandResponse::AcpChat {
-                    response: AcpChatDeviceResponse::Entered {
-                        ok: status.active,
-                        message,
-                        status,
-                        history_preview,
-                    },
-                }
-            }
-            AcpChatDeviceAction::Exit => {
-                let Some(intake) = self.conversation_input_intake.as_ref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "conversation_input_intake_unavailable".to_string(),
-                        detail: "target conversation input intake is unavailable".to_string(),
-                    };
-                };
-                let message = handle.controller.exit(chat_id.as_str()).await;
-                if let Err(detail) = intake
-                    .exit_authority_acp(&command.agent_id, chat_id.as_str())
-                    .await
-                {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "acp_binding_update_rejected".to_string(),
-                        detail,
-                    };
-                }
-                DeviceCommandResponse::AcpChat {
-                    response: AcpChatDeviceResponse::Exited { ok: true, message },
-                }
-            }
-            AcpChatDeviceAction::Status => {
-                let status =
-                    build_acp_device_status(&handle, chat_id.as_str(), &self.local_device_id).await;
-                DeviceCommandResponse::AcpChat {
-                    response: AcpChatDeviceResponse::Status { status },
-                }
-            }
-            AcpChatDeviceAction::ListSessions { runner, cwd } => {
-                let Some(config) = handle.service.agent_config(&runner) else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "acp_runner_not_found".to_string(),
-                        detail: format!("ACP runner `{runner}` not configured on target device"),
-                    };
-                };
-                if !config.enabled {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "acp_runner_disabled".to_string(),
-                        detail: format!("ACP runner `{runner}` is disabled on target device"),
-                    };
-                }
-                let cwd_filter = match cwd.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-                    Some("all") => None,
-                    Some(path) => Some(expand_tilde(path)),
-                    None => Some(expand_tilde(&handle.workspace_dir.to_string_lossy())),
-                };
-                let Some(data_dir) = self.data_dir.as_deref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "workspace_unavailable".to_string(),
-                        detail: "target has no workspace data root".to_string(),
-                    };
-                };
-                let cache_dir = rua_config::dirs::resolve_cache_dir(data_dir);
-                match rua_acp::client::AcpClientAdapter::list_sessions_for_runtime(
-                    &config, cwd_filter, &cache_dir,
-                )
-                .await
-                {
-                    Ok(sessions) => {
-                        let sessions = sessions
-                            .into_iter()
-                            .map(|session| AcpChatDeviceSessionEntry {
-                                session_id: session.session_id.to_string(),
-                                title: session.title,
-                                cwd: session.cwd.to_string_lossy().to_string(),
-                                updated_at: session.updated_at,
-                            })
-                            .collect();
-                        DeviceCommandResponse::AcpChat {
-                            response: AcpChatDeviceResponse::Sessions { sessions },
-                        }
-                    }
-                    Err(error) => DeviceCommandResponse::Rejected {
-                        reason: "acp_list_sessions_failed".to_string(),
-                        detail: error.to_string(),
-                    },
-                }
-            }
-            AcpChatDeviceAction::PermissionSnapshot => {
-                let Some(relay) = self.acp_permission_relay.as_ref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "acp_permission_relay_unavailable".to_string(),
-                        detail: "target ACP permission relay is unavailable".to_string(),
-                    };
-                };
-                DeviceCommandResponse::AcpChat {
-                    response: AcpChatDeviceResponse::PermissionSnapshot {
-                        snapshot: relay.snapshot(chat_id.as_str()).await,
-                    },
-                }
-            }
-            AcpChatDeviceAction::DecidePermission {
-                request_id,
-                option_id,
-            } => {
-                let Some(relay) = self.acp_permission_relay.as_ref() else {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "acp_permission_relay_unavailable".to_string(),
-                        detail: "target ACP permission relay is unavailable".to_string(),
-                    };
-                };
-                if let Some(request) = relay.request(&request_id).await {
-                    if request.agent_id == command.agent_id
-                        && request.chat_id == chat_id.as_str()
-                        && request
-                            .options
-                            .iter()
-                            .any(|option| option.option_id == option_id)
-                    {
-                        if let Some(authority) = self.conversation_authority.as_ref() {
-                            let _ = authority
-                                .transition_active_turn_phase(
-                                    &command.address,
-                                    None,
-                                    crate::services::conversation_authority::ConversationActiveTurnPhase::RunningTool,
-                                )
-                                .await;
-                        }
-                    }
-                }
-                match relay
-                    .decide(chat_id.as_str(), &request_id, &option_id)
-                    .await
-                {
-                    Ok(request) => DeviceCommandResponse::AcpChat {
-                        response: AcpChatDeviceResponse::PermissionDecided { request },
-                    },
-                    Err(AcpPermissionRelayError::NotFound(_)) => DeviceCommandResponse::Rejected {
-                        reason: "acp_permission_not_found".to_string(),
-                        detail: request_id,
-                    },
-                    Err(AcpPermissionRelayError::WrongScope) => DeviceCommandResponse::Rejected {
-                        reason: "acp_permission_wrong_scope".to_string(),
-                        detail: request_id,
-                    },
-                    Err(AcpPermissionRelayError::UnknownOption(_)) => {
-                        DeviceCommandResponse::Rejected {
-                            reason: "acp_permission_unknown_option".to_string(),
-                            detail: option_id,
-                        }
-                    }
-                }
-            }
         }
     }
 
@@ -3882,42 +3256,40 @@ impl DeviceCommandHandler {
                 detail: error.to_string(),
             };
         }
-        if let Some(intake) = self.conversation_input_intake.as_ref() {
-            let validation = ConversationControlDeviceCommand {
-                command_id: command.command_id.clone(),
-                agent_id: command.agent_id.clone(),
-                address: command.address.clone(),
-                source_device_id: command.source_device_id.clone(),
-                target_device_id: command.target_device_id.clone(),
-                authority_epoch: command.authority_epoch,
-                action: ConversationControlDeviceAction::View,
+        let Some(intake) = self.conversation_input_intake.as_ref() else {
+            return DeviceCommandResponse::Rejected {
+                reason: "conversation_input_intake_unavailable".to_string(),
+                detail: "target device has no unified conversation intake".to_string(),
             };
-            match intake
-                .resolve_conversation_control_target(&validation)
-                .await
-            {
-                Ok(_) => {}
-                Err(DeviceCommandDeliveryError::AuthorityRedirect(redirect)) => {
-                    return DeviceCommandResponse::AuthorityRedirect {
-                        redirect: *redirect,
-                    };
-                }
-                Err(DeviceCommandDeliveryError::Rejected { reason, detail }) => {
-                    return DeviceCommandResponse::Rejected { reason, detail };
-                }
-                Err(error) => {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "remote_chat_control_failed".to_string(),
-                        detail: error.to_string(),
-                    };
-                }
-            }
-        }
-        if let Some(redirect) = self
-            .authority_redirect_for(&command.address, command.authority_epoch)
+        };
+        let validation = ConversationControlDeviceCommand {
+            command_id: command.command_id.clone(),
+            agent_id: command.agent_id.clone(),
+            address: command.address.clone(),
+            source_device_id: command.source_device_id.clone(),
+            target_device_id: command.target_device_id.clone(),
+            authority_epoch: command.authority_epoch,
+            action: ConversationControlDeviceAction::View,
+        };
+        match intake
+            .resolve_conversation_control_target(&validation)
             .await
         {
-            return DeviceCommandResponse::AuthorityRedirect { redirect };
+            Ok(_) => {}
+            Err(DeviceCommandDeliveryError::AuthorityRedirect(redirect)) => {
+                return DeviceCommandResponse::AuthorityRedirect {
+                    redirect: *redirect,
+                };
+            }
+            Err(DeviceCommandDeliveryError::Rejected { reason, detail }) => {
+                return DeviceCommandResponse::Rejected { reason, detail };
+            }
+            Err(error) => {
+                return DeviceCommandResponse::Rejected {
+                    reason: "remote_chat_control_failed".to_string(),
+                    detail: error.to_string(),
+                };
+            }
         }
         let Some(authority) = self.conversation_authority.as_ref() else {
             return DeviceCommandResponse::Rejected {
@@ -3948,9 +3320,7 @@ impl DeviceCommandHandler {
 
         match command.action {
             RemoteChatControlAction::StopCurrentTurn => {
-                if let Some(intake) = self.conversation_input_intake.as_ref() {
-                    intake.clear_approvals_for_address(&command.address).await;
-                }
+                intake.clear_approvals_for_address(&command.address).await;
                 let target_turn_id = active_turn.turn_id.clone();
                 let mut control_events = authority.subscribe_control_events(&command.address).await;
                 let acp_applied = self.cancel_acp_passthrough_turn(&command).await;
@@ -4020,9 +3390,7 @@ impl DeviceCommandHandler {
                 };
                 let applied = acp_applied || stream_interjected;
                 if applied {
-                    if let Some(authority) = self.conversation_authority.as_ref() {
-                        let _ = authority.request_interjection(&command.address).await;
-                    }
+                    let _ = authority.request_interjection(&command.address).await;
                 }
                 DeviceCommandResponse::RemoteChatControl {
                     response: RemoteChatControlResponse {
@@ -5684,34 +5052,6 @@ fn invalid_terminal_transfer(detail: impl Into<String>) -> DeviceCommandDelivery
     DeviceCommandDeliveryError::Rejected {
         reason: "invalid_terminal_attachment_transfer".to_string(),
         detail: detail.into(),
-    }
-}
-
-async fn build_acp_device_status(
-    handle: &crate::services::acp_chat_registry::AcpChatRuntimeHandle,
-    chat_id: &str,
-    target_device_id: &str,
-) -> AcpChatDeviceStatus {
-    let workspace_dir = expand_tilde(&handle.workspace_dir.to_string_lossy());
-    match handle.manager.get(chat_id).await {
-        Some(session) => AcpChatDeviceStatus {
-            active: true,
-            runner: Some(session.runner),
-            session_id: session.runner_session_id,
-            cwd: Some(expand_tilde(&session.cwd.to_string_lossy())),
-            chat_id: chat_id.to_string(),
-            workspace_dir,
-            target_device_id: target_device_id.to_string(),
-        },
-        None => AcpChatDeviceStatus {
-            active: false,
-            runner: None,
-            session_id: None,
-            cwd: None,
-            chat_id: chat_id.to_string(),
-            workspace_dir,
-            target_device_id: target_device_id.to_string(),
-        },
     }
 }
 

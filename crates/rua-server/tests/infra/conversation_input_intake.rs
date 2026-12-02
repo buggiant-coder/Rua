@@ -14,8 +14,8 @@ use rua_server::services::chat_metadata_store::{persist_acp_binding, AcpBindingM
 use rua_server::services::console_chat::materialize_targeted_chat;
 use rua_server::services::console_chat::{SessionSyncEmitter, CONSOLE_CHANNEL_ID};
 use rua_server::services::conversation_authority::{
-    ConversationActiveTurnPhase, ConversationActiveTurnStart, ConversationDriverKind,
-    ConversationInputAcceptanceMode,
+    ConversationActiveTurnPhase, ConversationActiveTurnStart, ConversationAuthority,
+    ConversationDriverKind, ConversationInputAcceptanceMode,
 };
 use rua_server::services::conversation_authority_placement::{
     ConversationAuthorityEpoch, ConversationAuthorityPlacement,
@@ -558,6 +558,13 @@ fn remote_request_to(
 }
 
 fn intake(state: &AppState) -> ConversationInputIntake {
+    intake_with_authority(state, Arc::clone(&state.conversation_authority))
+}
+
+fn intake_with_authority(
+    state: &AppState,
+    conversation_authority: Arc<ConversationAuthority>,
+) -> ConversationInputIntake {
     let session_sync = SessionSyncEmitter::new(
         state.rua_root.clone(),
         Arc::clone(&state.sync_enabled),
@@ -580,14 +587,13 @@ fn intake(state: &AppState) -> ConversationInputIntake {
             Arc::clone(&state.device_network),
             state.rua_root.clone(),
         ),
+        Arc::clone(&state.agent_service),
+        conversation_authority,
     )
-    .with_agent_service(Arc::clone(&state.agent_service))
     .with_provider_manager(Arc::clone(&state.provider_manager))
     .with_provider_cells(Arc::clone(&state.provider_cells))
-    .with_conversation_authority(Arc::clone(&state.conversation_authority))
     .with_security(Arc::clone(&state.security))
     .with_product_hooks(Arc::clone(&state.product_hooks))
-    .with_agent_service(Arc::clone(&state.agent_service))
 }
 
 #[tokio::test]
@@ -2864,7 +2870,7 @@ async fn panicked_producer_persists_failed_terminal_fact_and_drains_stream() {
         panic_streams: Arc::clone(&state.streams),
         panic_workspace_registry: Arc::clone(&state.registry),
         session_sync: session_sync(&state),
-        panic_conversation_authority: Some(Arc::clone(&state.conversation_authority)),
+        panic_conversation_authority: Arc::clone(&state.conversation_authority),
         panic_agent_id: "default".to_string(),
         panic_chat_id: CHAT_ID.to_string(),
         panic_scope_root: temp.path().join("chats"),
@@ -3208,4 +3214,37 @@ async fn task_activity_captures_persistent_target_evidence_for_approval_and_term
             < terminal.last_target_evidence.unwrap().revision
     );
     tasks.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn device_bus_rejects_conversation_control_without_intake() {
+    use rua_device_network::DeviceSessionCommandHandler;
+    use rua_server::services::device_command_bus::DeviceCommandHandler;
+
+    let dir = TempDir::new().unwrap();
+    let handler = DeviceCommandHandler::new(dir.path().join("commands"), "target-device".into());
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "command": "conversation_control",
+        "payload": {
+            "command_id": "control-without-intake",
+            "agent_id": "default",
+            "address": {"chat_id": CHAT_ID},
+            "source_device_id": "source-device",
+            "target_device_id": "target-device",
+            "authority_epoch": epoch(1).to_string(),
+            "action": {"action": "view"}
+        }
+    }))
+    .unwrap();
+    let response: serde_json::Value = serde_json::from_slice(
+        &handler
+            .handle_command_from("source-device", &payload)
+            .await
+            .expect("device command response"),
+    )
+    .unwrap();
+    assert_eq!(
+        response["reason"], "conversation_input_intake_unavailable",
+        "a Device Bus without Conversation Intake must reject instead of executing local fallback: {response}"
+    );
 }
