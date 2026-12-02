@@ -15,11 +15,12 @@ fn zip_err_to_skill(err: ZipError) -> SkillError {
 
 use crate::android_runtime::scan_android_skill_runtime_value;
 use crate::atomic::write_manifest_atomic;
+use crate::bundle::{BundleCommit, PublishOutcome};
 use crate::channels::{workspace_skills_dir, ALL_SKILL_ROUTING_CHANNELS};
-use crate::copy::{collect_skill_files, copy_skill_dir};
+use crate::copy::collect_skill_files;
 use crate::error::SkillError;
 use crate::frontmatter::{parse_skill_md, parse_skill_md_safe, ParsedSkillMd};
-use crate::install_meta::{write_install_meta, InstallMeta};
+use crate::install_meta::InstallMeta;
 use crate::lock::{lock_path_for, ManifestLock};
 use crate::manifest::WorkspaceManifest;
 use crate::reconcile::reconcile_workspace_manifest;
@@ -149,53 +150,19 @@ impl SkillService {
         config: Option<Map<String, Value>>,
         enable: bool,
     ) -> Result<Option<String>, SkillError> {
-        validate_skill_content(content)?;
-        let skill_name = normalize_skill_dir_name(name)?;
-        let skills_root = workspace_skills_dir(&self.workspace_dir);
-        std::fs::create_dir_all(&skills_root)?;
-        let skill_dir = skills_root.join(&skill_name);
-        if skill_dir.exists() {
-            return Ok(None);
-        }
-
-        let stage = stage_skill_dir(&skill_name)?;
-        write_skill_md(&stage.skill_path, content)?;
-        maybe_scan_skill(self.scanner.as_ref(), &stage.skill_path, &skill_name)?;
-        copy_skill_dir(&stage.skill_path, &skill_dir)?;
-
-        let workspace_dir = self.workspace_dir.clone();
-        let final_name = skill_name.clone();
-        mutate_workspace_manifest(&workspace_dir, |payload| {
-            let skills = ensure_skills_map(payload);
-            let prev = match skills.get(&final_name) {
-                Some(Value::Object(o)) => Some(o.clone()),
-                _ => None,
-            };
-            let metadata = build_skill_metadata(&final_name, &skill_dir, "customized")?;
-            let channels = prev
-                .as_ref()
-                .and_then(|o| o.get("channels"))
-                .cloned()
-                .unwrap_or_else(|| Value::Array(vec![Value::String("all".to_string())]));
-            let enabled_val = Value::Bool(
-                prev.as_ref()
-                    .and_then(|o| o.get("enabled"))
-                    .and_then(|v| v.as_bool())
-                    .unwrap_or(enable),
-            );
-            let config_val = if let Some(c) = config.as_ref() {
-                Value::Object(c.clone())
-            } else {
-                prev.as_ref()
-                    .and_then(|o| o.get("config"))
-                    .cloned()
-                    .unwrap_or_else(|| Value::Object(Map::new()))
-            };
-            let entry = build_workspace_entry(metadata, enabled_val, channels, config_val);
-            skills.insert(final_name.clone(), Value::Object(entry));
-            Ok(())
-        })?;
-        Ok(Some(skill_name))
+        let empty = Map::new();
+        self.create_bundle_internal(
+            SkillBundleWrite {
+                name,
+                content,
+                references: &empty,
+                scripts: &empty,
+                extra_files: &empty,
+                install_meta: None,
+            },
+            enable,
+            config,
+        )
     }
 
     pub fn create_skill_bundle(
@@ -203,40 +170,72 @@ impl SkillService {
         bundle: SkillBundleWrite<'_>,
         enable: bool,
     ) -> Result<Option<String>, SkillError> {
+        self.create_bundle_internal(bundle, enable, None)
+    }
+
+    fn create_bundle_internal(
+        &self,
+        bundle: SkillBundleWrite<'_>,
+        enable: bool,
+        config: Option<Map<String, Value>>,
+    ) -> Result<Option<String>, SkillError> {
         validate_skill_content(bundle.content)?;
         let skill_name = normalize_skill_dir_name(bundle.name)?;
         let skills_root = workspace_skills_dir(&self.workspace_dir);
-        std::fs::create_dir_all(&skills_root)?;
-        let skill_dir = skills_root.join(&skill_name);
-        if skill_dir.exists() {
+        if skills_root.join(&skill_name).exists() {
             return Ok(None);
         }
 
-        let stage = stage_skill_dir(&skill_name)?;
-        write_skill_md(&stage.skill_path, bundle.content)?;
-        write_value_tree(&stage.skill_path.join("references"), bundle.references)?;
-        write_value_tree(&stage.skill_path.join("scripts"), bundle.scripts)?;
-        write_value_tree(&stage.skill_path, bundle.extra_files)?;
+        let commit = BundleCommit::begin(&skills_root, &skill_name)?;
+        commit.write_skill_md(bundle.content)?;
+        commit.write_value_tree(Some("references"), bundle.references)?;
+        commit.write_value_tree(Some("scripts"), bundle.scripts)?;
+        commit.write_value_tree(None, bundle.extra_files)?;
         if let Some(meta) = bundle.install_meta {
-            write_install_meta(&stage.skill_path, meta)?;
+            commit.write_install_meta(meta)?;
         }
-        maybe_scan_skill(self.scanner.as_ref(), &stage.skill_path, &skill_name)?;
-        copy_skill_dir(&stage.skill_path, &skill_dir)?;
+        commit.scan(self.scanner.as_ref())?;
 
         let workspace_dir = self.workspace_dir.clone();
         let final_name = skill_name.clone();
-        mutate_workspace_manifest(&workspace_dir, |payload| {
-            let skills = ensure_skills_map(payload);
-            let metadata = build_skill_metadata(&final_name, &skill_dir, "customized")?;
-            let entry = build_workspace_entry(
-                metadata,
-                Value::Bool(enable),
-                Value::Array(vec![Value::String("all".to_string())]),
-                Value::Object(Map::new()),
-            );
-            skills.insert(final_name.clone(), Value::Object(entry));
-            Ok(())
+        let committed = commit.commit(false, None, |target_dir| {
+            let target_dir = target_dir.to_path_buf();
+            let final_name = final_name.clone();
+            let config = config.clone();
+            mutate_workspace_manifest(&workspace_dir, move |payload| {
+                let skills = ensure_skills_map(payload);
+                let prev = match skills.get(&final_name) {
+                    Some(Value::Object(o)) => Some(o.clone()),
+                    _ => None,
+                };
+                let metadata = build_skill_metadata(&final_name, &target_dir, "customized")?;
+                let channels = prev
+                    .as_ref()
+                    .and_then(|o| o.get("channels"))
+                    .cloned()
+                    .unwrap_or_else(|| Value::Array(vec![Value::String("all".to_string())]));
+                let enabled_val = Value::Bool(
+                    prev.as_ref()
+                        .and_then(|o| o.get("enabled"))
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(enable),
+                );
+                let config_val = if let Some(c) = config.as_ref() {
+                    Value::Object(c.clone())
+                } else {
+                    prev.as_ref()
+                        .and_then(|o| o.get("config"))
+                        .cloned()
+                        .unwrap_or_else(|| Value::Object(Map::new()))
+                };
+                let entry = build_workspace_entry(metadata, enabled_val, channels, config_val);
+                skills.insert(final_name.clone(), Value::Object(entry));
+                Ok(())
+            })
         })?;
+        if !committed {
+            return Ok(None);
+        }
         Ok(Some(skill_name))
     }
 
@@ -295,46 +294,74 @@ impl SkillService {
             });
         }
 
-        if content_changed {
-            let stage = stage_skill_dir(skill_name)?;
-            if skill_dir.exists() {
-                copy_skill_dir(&skill_dir, &stage.skill_path)?;
-            }
-            write_skill_md(&stage.skill_path, content)?;
-            maybe_scan_skill(self.scanner.as_ref(), &stage.skill_path, skill_name)?;
-
-            std::fs::create_dir_all(&skill_dir)?;
-            std::fs::write(&old_md_path, content)?;
-        }
-
         let workspace_dir = self.workspace_dir.clone();
         let final_name = skill_name.to_string();
         let owned_old = old_entry.clone();
-        mutate_workspace_manifest(&workspace_dir, |payload| {
-            let skills = ensure_skills_map(payload);
-            let metadata = build_skill_metadata(&final_name, &skill_dir, "customized")?;
-            let enabled = owned_old.enabled;
-            let channels = if owned_old.channels.is_empty() {
-                Value::Array(vec![Value::String("all".to_string())])
-            } else {
-                Value::Array(
-                    owned_old
-                        .channels
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                )
-            };
-            let entry = build_workspace_entry(
-                metadata,
-                Value::Bool(enabled),
-                channels,
-                Value::Object(new_config.clone()),
-            );
-            skills.insert(final_name.clone(), Value::Object(entry));
-            Ok(())
-        })?;
+
+        if content_changed {
+            let commit = BundleCommit::begin(&skills_root, skill_name)?;
+            if skill_dir.exists() {
+                commit.copy_from(&skill_dir)?;
+            }
+            commit.write_skill_md(content)?;
+            commit.scan(self.scanner.as_ref())?;
+            commit.commit(true, None, |target_dir| {
+                let target_dir = target_dir.to_path_buf();
+                let final_name = final_name.clone();
+                let owned_old = owned_old.clone();
+                let new_config = new_config.clone();
+                mutate_workspace_manifest(&workspace_dir, move |payload| {
+                    let skills = ensure_skills_map(payload);
+                    let metadata = build_skill_metadata(&final_name, &target_dir, "customized")?;
+                    let channels = if owned_old.channels.is_empty() {
+                        Value::Array(vec![Value::String("all".to_string())])
+                    } else {
+                        Value::Array(
+                            owned_old
+                                .channels
+                                .iter()
+                                .cloned()
+                                .map(Value::String)
+                                .collect(),
+                        )
+                    };
+                    let entry = build_workspace_entry(
+                        metadata,
+                        Value::Bool(owned_old.enabled),
+                        channels,
+                        Value::Object(new_config),
+                    );
+                    skills.insert(final_name.clone(), Value::Object(entry));
+                    Ok(())
+                })
+            })?;
+        } else {
+            mutate_workspace_manifest(&workspace_dir, |payload| {
+                let skills = ensure_skills_map(payload);
+                let metadata = build_skill_metadata(&final_name, &skill_dir, "customized")?;
+                let channels = if owned_old.channels.is_empty() {
+                    Value::Array(vec![Value::String("all".to_string())])
+                } else {
+                    Value::Array(
+                        owned_old
+                            .channels
+                            .iter()
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    )
+                };
+                let entry = build_workspace_entry(
+                    metadata,
+                    Value::Bool(owned_old.enabled),
+                    channels,
+                    Value::Object(new_config.clone()),
+                );
+                skills.insert(final_name.clone(), Value::Object(entry));
+                Ok(())
+            })?;
+        }
+
         Ok(SaveOutcome::Edit {
             name: skill_name.to_string(),
         })
@@ -350,51 +377,51 @@ impl SkillService {
     ) -> Result<SaveOutcome, SkillError> {
         let skills_root = workspace_skills_dir(&self.workspace_dir);
         let old_dir = skills_root.join(skill_name);
-        let target_dir = skills_root.join(final_name);
 
-        let stage = stage_skill_dir(final_name)?;
+        let commit = BundleCommit::begin(&skills_root, final_name)?;
         if old_dir.exists() {
-            copy_skill_dir(&old_dir, &stage.skill_path)?;
+            commit.copy_from(&old_dir)?;
         }
-        write_skill_md(&stage.skill_path, content)?;
-        maybe_scan_skill(self.scanner.as_ref(), &stage.skill_path, final_name)?;
-        copy_skill_dir(&stage.skill_path, &target_dir)?;
+        commit.write_skill_md(content)?;
+        commit.scan(self.scanner.as_ref())?;
 
         let new_config = config.clone().unwrap_or_else(|| old_entry.config.clone());
         let workspace_dir = self.workspace_dir.clone();
         let owned_old = old_entry.clone();
         let from_name = skill_name.to_string();
         let to_name = final_name.to_string();
-        mutate_workspace_manifest(&workspace_dir, |payload| {
-            let skills = ensure_skills_map(payload);
-            let metadata = build_skill_metadata(&to_name, &target_dir, "customized")?;
-            let enabled = owned_old.enabled;
-            let channels = if owned_old.channels.is_empty() {
-                Value::Array(vec![Value::String("all".to_string())])
-            } else {
-                Value::Array(
-                    owned_old
-                        .channels
-                        .iter()
-                        .cloned()
-                        .map(Value::String)
-                        .collect(),
-                )
-            };
-            let entry = build_workspace_entry(
-                metadata,
-                Value::Bool(enabled),
-                channels,
-                Value::Object(new_config.clone()),
-            );
-            skills.insert(to_name.clone(), Value::Object(entry));
-            skills.remove(&from_name);
-            Ok(())
+        commit.commit(true, Some(&old_dir), |target_dir| {
+            let target_dir = target_dir.to_path_buf();
+            let owned_old = owned_old.clone();
+            let new_config = new_config.clone();
+            let from_name = from_name.clone();
+            let to_name = to_name.clone();
+            mutate_workspace_manifest(&workspace_dir, move |payload| {
+                let skills = ensure_skills_map(payload);
+                let metadata = build_skill_metadata(&to_name, &target_dir, "customized")?;
+                let channels = if owned_old.channels.is_empty() {
+                    Value::Array(vec![Value::String("all".to_string())])
+                } else {
+                    Value::Array(
+                        owned_old
+                            .channels
+                            .iter()
+                            .cloned()
+                            .map(Value::String)
+                            .collect(),
+                    )
+                };
+                let entry = build_workspace_entry(
+                    metadata,
+                    Value::Bool(owned_old.enabled),
+                    channels,
+                    Value::Object(new_config),
+                );
+                skills.insert(to_name.clone(), Value::Object(entry));
+                skills.remove(&from_name);
+                Ok(())
+            })
         })?;
-
-        if old_dir.exists() {
-            std::fs::remove_dir_all(&old_dir)?;
-        }
 
         Ok(SaveOutcome::Rename {
             name: final_name.to_string(),
@@ -560,6 +587,7 @@ impl SkillService {
                 .filter_map(|e| e.ok())
                 .filter(|e| e.file_type().map(|t| t.is_dir()).unwrap_or(false))
                 .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|name| !name.starts_with('.'))
                 .collect()
         } else {
             BTreeSet::new()
@@ -577,7 +605,6 @@ impl SkillService {
                 .or_else(|| options.target_name.clone())
                 .unwrap_or_else(|| discovered_name.clone());
             let normalised = normalize_skill_dir_name(&requested_name)?;
-            maybe_scan_skill(self.scanner.as_ref(), &src_dir, &normalised)?;
 
             let md_path = src_dir.join("SKILL.md");
             let content = std::fs::read_to_string(&md_path)?;
@@ -610,18 +637,54 @@ impl SkillService {
             });
         }
 
-        let mut imported = Vec::new();
+        // Stage and scan every bundle before publishing any of them, so a
+        // rejected archive leaves the workspace exactly as it was.
+        let mut staged = Vec::new();
         for (src_dir, skill_name) in planned {
-            let target_dir = skills_root.join(&skill_name);
-            if options.overwrite && target_dir.exists() {
-                std::fs::remove_dir_all(&target_dir)?;
+            let commit = BundleCommit::begin(&skills_root, &skill_name)?;
+            commit.copy_from(&src_dir)?;
+            commit.scan(self.scanner.as_ref())?;
+            staged.push((skill_name, commit));
+        }
+
+        let mut imported = Vec::new();
+        let mut published: Vec<crate::bundle::PublishedBundle> = Vec::new();
+        for (skill_name, commit) in staged {
+            match commit.publish(options.overwrite, None)? {
+                PublishOutcome::AlreadyExists => {
+                    for published in published.into_iter().rev() {
+                        published.rollback()?;
+                    }
+                    return Ok(ImportOutcome {
+                        imported: Vec::new(),
+                        conflicts: vec![ImportConflict {
+                            skill_name: skill_name.clone(),
+                            suggested_name: suggest_conflict_name(&skill_name, &existing_on_disk),
+                        }],
+                        enabled: false,
+                    });
+                }
+                PublishOutcome::Published(bundle) => {
+                    imported.push(skill_name);
+                    published.push(bundle);
+                }
             }
-            copy_skill_dir(&src_dir, &target_dir)?;
-            imported.push(skill_name);
         }
 
         if !imported.is_empty() {
-            reconcile_workspace_manifest(&self.workspace_dir)?;
+            if let Err(err) = reconcile_workspace_manifest(&self.workspace_dir) {
+                for published in published.into_iter().rev() {
+                    if let Err(rollback) = published.rollback() {
+                        return Err(SkillError::Consistency(format!(
+                            "zip import failed ({err}) and rollback failed ({rollback})"
+                        )));
+                    }
+                }
+                return Err(err);
+            }
+            for published in published {
+                published.finalize();
+            }
             if options.enable {
                 for name in &imported {
                     self.enable_skill(name)?;
@@ -955,53 +1018,6 @@ fn strip_timestamp_suffix(name: &str) -> String {
     } else {
         current
     }
-}
-
-struct StagedSkill {
-    _temp: TempDir,
-    skill_path: PathBuf,
-}
-
-fn stage_skill_dir(skill_name: &str) -> Result<StagedSkill, SkillError> {
-    let temp = tempfile::Builder::new()
-        .prefix(&format!("rua_skill_stage_{skill_name}_"))
-        .tempdir()?;
-    let skill_path = temp.path().join(skill_name);
-    std::fs::create_dir_all(&skill_path)?;
-    Ok(StagedSkill {
-        _temp: temp,
-        skill_path,
-    })
-}
-
-fn write_skill_md(skill_dir: &Path, content: &str) -> Result<(), SkillError> {
-    std::fs::create_dir_all(skill_dir)?;
-    std::fs::write(skill_dir.join("SKILL.md"), content)?;
-    Ok(())
-}
-
-fn write_value_tree(root: &Path, tree: &Map<String, Value>) -> Result<(), SkillError> {
-    if tree.is_empty() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(root)?;
-    for (key, value) in tree {
-        if key == "." || key == ".." || key.contains('/') || key.contains('\\') {
-            continue;
-        }
-        let path = root.join(key);
-        match value {
-            Value::Object(child) => write_value_tree(&path, child)?,
-            Value::String(body) => {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(path, body)?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
 }
 
 fn extract_zip_to_tempdir(data: &[u8]) -> Result<TempDir, SkillError> {

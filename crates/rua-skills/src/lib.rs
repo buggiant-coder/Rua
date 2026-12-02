@@ -1,5 +1,6 @@
 pub mod android_runtime;
 pub mod atomic;
+pub(crate) mod bundle;
 pub mod cells;
 pub mod copy;
 pub mod error;
