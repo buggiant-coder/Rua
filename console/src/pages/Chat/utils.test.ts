@@ -287,6 +287,37 @@ describe("Chat export utilities", () => {
     ]);
   });
 
+  it("groupIntoMessageBlocks keeps legacy path/line/snippet JSON as plain text", () => {
+    const legacyPayload = JSON.stringify([
+      {
+        path: "memory/2026-05-18.md",
+        start_line: 1,
+        end_line: 3,
+        score: 0.91,
+        snippet: "legacy snippet content",
+      },
+    ]);
+    const output = JSON.stringify([{ type: "text", text: legacyPayload }]);
+
+    const [, assistantBlock] = groupIntoMessageBlocks(
+      [
+        { role: "user", content: "search memory" },
+        {
+          role: "assistant",
+          type: "mcp_call_output",
+          content: [{ data: { name: "memory_search", output } }],
+        },
+      ],
+      true,
+      true,
+    );
+
+    expect(assistantBlock.text).toContain('"path":"memory/2026-05-18.md"');
+    expect(assistantBlock.text).toContain("legacy snippet content");
+    expect(assistantBlock.text).not.toContain("### 1.");
+    expect(assistantBlock.text).not.toContain("- **Lines**");
+  });
+
   it("groupIntoMessageBlocks formats memory_search result items for export", () => {
     const memoryResults = [
       {

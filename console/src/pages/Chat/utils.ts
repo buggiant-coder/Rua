@@ -238,11 +238,7 @@ type MemorySearchResultItem = {
   id?: string;
   content?: string;
   source?: string;
-  path?: string;
-  snippet?: string;
   score?: number;
-  start_line?: number;
-  end_line?: number;
   metadata?: Record<string, unknown>;
 };
 
@@ -267,13 +263,10 @@ function isMemorySearchResultItem(
   return (
     ("content" in candidate ||
       "id" in candidate ||
-      "path" in candidate ||
       typeof metadata?.id === "string") &&
     ("score" in candidate ||
-      "snippet" in candidate ||
       "content" in candidate ||
-      "metadata" in candidate ||
-      "start_line" in candidate)
+      "metadata" in candidate)
   );
 }
 
@@ -306,50 +299,23 @@ function extractMemorySearchItems(
   return isMemorySearchResultItem(record) ? [record] : null;
 }
 
-function parseMalformedMemorySearchText(
-  text: string,
-): MemorySearchResultItem[] | null {
-  const normalizedText = normalizeToolText(text).trim();
-  const singleMatch = normalizedText.match(
-    /^\[\s*\{\s*"path"\s*:\s*"([^"]+)"\s*,\s*"start_line"\s*:\s*(\d+)\s*,\s*"end_line"\s*:\s*(\d+)\s*,\s*"score"\s*:\s*([\d.]+)\s*,\s*"snippet"\s*:\s*"([\s\S]*)$/,
-  );
-  if (!singleMatch) return null;
-
-  const [, path, startLine, endLine, score, rawSnippet] = singleMatch;
-  return [
-    {
-      path,
-      start_line: Number(startLine),
-      end_line: Number(endLine),
-      score: Number(score),
-      snippet: rawSnippet.replace(/"\s*}\s*]\s*$/, "").trim(),
-    },
-  ];
-}
-
 function formatMemorySearchItems(items: MemorySearchResultItem[]): string {
   return items
     .map((item, index) => {
       const metadata = item.metadata ?? {};
       const id = item.id ?? (metadata.id as string | undefined);
-      const title = id || item.path || "unknown";
+      const title = id || "unknown";
       const score = item.score != null ? item.score.toFixed(2) : "-";
-      const text = (item.content || item.snippet || "").trim();
+      const text = (item.content || "").trim();
       const structuredLines = [
         item.source ? `- **Source**: ${item.source}` : "",
         metadata.kind ? `- **Kind**: ${String(metadata.kind)}` : "",
         metadata.scope ? `- **Scope**: ${String(metadata.scope)}` : "",
         metadata.subject ? `- **Subject**: ${String(metadata.subject)}` : "",
       ].filter(Boolean);
-      const legacyLines =
-        item.start_line != null && item.end_line != null
-          ? [`- **Lines**: L${item.start_line}-${item.end_line}`]
-          : [];
-
       return [
         `### ${index + 1}. ${title}`,
         ...structuredLines,
-        ...legacyLines,
         `- **Score**: ${score}`,
         text ? `\n${text}` : "",
       ]
@@ -398,11 +364,6 @@ function formatToolResultForExport(result: unknown): string {
 
   const textBlockText = extractTextBlockText(parsed);
   if (!textBlockText) return JSON.stringify(parsed, null, 2);
-
-  const malformedMemoryItems = parseMalformedMemorySearchText(textBlockText);
-  if (malformedMemoryItems && malformedMemoryItems.length > 0) {
-    return formatMemorySearchItems(malformedMemoryItems);
-  }
 
   return textBlockText;
 }
