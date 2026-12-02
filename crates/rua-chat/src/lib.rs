@@ -1006,7 +1006,7 @@ async fn read_selected_turn_messages(
         .into_iter()
         .next()
         .filter(|message| message.sequence == turn.user_message_sequence && message.role == "user");
-    let variants = turn.effective_assistant_response_variants();
+    let variants = turn.assistant_response_variants.clone();
     let selected_variant = if let Some(selected_variant_id) = selected_variant_id {
         let Some(variant) = variants
             .iter()

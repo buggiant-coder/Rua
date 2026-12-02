@@ -325,8 +325,8 @@ async fn producer_cancel_persists_turn_aborted_after_partial_assistant_output() 
     let turns = store.read_turn_range("session-stop", 1, 10).await.unwrap();
     assert_eq!(turns[0].lifecycle.status, "interrupted");
     assert_eq!(turns[0].last_sequence, 3);
-    assert_eq!(turns[0].assistant_response_sequences, vec![2]);
     let selected = turns[0].selected_assistant_response_variant().unwrap();
+    assert_eq!(selected.assistant_message_sequences, vec![2]);
     assert_eq!(selected.first_sequence, 2);
     assert_eq!(selected.last_sequence, 3);
 }
@@ -413,8 +413,8 @@ async fn producer_interject_persists_turn_interjected_after_partial_assistant_ou
         .unwrap();
     assert_eq!(turns[0].lifecycle.status, "interjected");
     assert_eq!(turns[0].last_sequence, 3);
-    assert_eq!(turns[0].assistant_response_sequences, vec![2]);
     let selected = turns[0].selected_assistant_response_variant().unwrap();
+    assert_eq!(selected.assistant_message_sequences, vec![2]);
     assert_eq!(selected.first_sequence, 2);
     assert_eq!(selected.last_sequence, 3);
 }

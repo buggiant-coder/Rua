@@ -3192,7 +3192,13 @@ async fn chat_history_projects_evergreen_response_variants_in_place() {
         .read_turn_range(&chat_id, 1, usize::MAX)
         .await
         .expect("read turns");
-    assert_eq!(turns[0].assistant_response_sequences, vec![2]);
+    assert_eq!(
+        turns[0]
+            .selected_assistant_response_variant()
+            .unwrap()
+            .assistant_message_sequences,
+        vec![2]
+    );
     assert_eq!(turns[0].assistant_response_variants.len(), 2);
     let raw = store
         .read_message_range(&chat_id, 1, 3)
@@ -4090,7 +4096,13 @@ async fn rollback_uses_evergreen_turn_index_without_creating_legacy_session() {
         turns[0].selected_variant_id.as_deref(),
         Some("evergreen-rollback-assistant-1b")
     );
-    assert_eq!(turns[0].assistant_response_sequences, vec![4]);
+    assert_eq!(
+        turns[0]
+            .selected_assistant_response_variant()
+            .unwrap()
+            .assistant_message_sequences,
+        vec![4]
+    );
 
     let history = request(
         &app.app,
@@ -4595,7 +4607,13 @@ async fn branch_copies_evergreen_selected_prefix_to_new_chat_directory() {
         branch_turns[0].selected_variant_id.as_deref(),
         Some("evergreen-branch-assistant-1b")
     );
-    assert_eq!(branch_turns[0].assistant_response_sequences, vec![2]);
+    assert_eq!(
+        branch_turns[0]
+            .selected_assistant_response_variant()
+            .unwrap()
+            .assistant_message_sequences,
+        vec![2]
+    );
     let branch_checkpoint = store
         .load_active_summary_checkpoint(branch_chat_id)
         .await

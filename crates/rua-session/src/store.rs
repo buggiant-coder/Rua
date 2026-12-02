@@ -290,8 +290,6 @@ pub struct TurnIndexRecord {
     pub turn_id: String,
     pub ordinal: u64,
     pub user_message_sequence: u64,
-    #[serde(default)]
-    pub assistant_response_sequences: Vec<u64>,
     pub first_sequence: u64,
     pub last_sequence: u64,
     #[serde(default)]
@@ -306,49 +304,22 @@ pub struct TurnIndexRecord {
 }
 
 impl TurnIndexRecord {
+    /// Response variants persisted on the Turn Index. A Turn has output only
+    /// when a variant exists; sequence-only legacy records are not synthesized.
     pub fn effective_assistant_response_variants(&self) -> Vec<AssistantResponseVariantRecord> {
-        if !self.assistant_response_variants.is_empty() {
-            return self.assistant_response_variants.clone();
-        }
-        if self.assistant_response_sequences.is_empty() {
-            return Vec::new();
-        }
-        let variant_id = self.selected_variant_id.clone().unwrap_or_else(|| {
-            format!(
-                "assistant-response-{}",
-                self.assistant_response_sequences[0]
-            )
-        });
-        let first_output_sequence = if self.user_message_sequence >= self.first_sequence {
-            self.user_message_sequence.saturating_add(1)
-        } else {
-            self.first_sequence
-        };
-        vec![AssistantResponseVariantRecord {
-            variant_id,
-            first_sequence: first_output_sequence.min(self.last_sequence),
-            last_sequence: self.last_sequence,
-            assistant_message_sequences: self.assistant_response_sequences.clone(),
-            created_at: self
-                .lifecycle
-                .assistant_started_at
-                .clone()
-                .unwrap_or_else(|| self.lifecycle.user_submitted_at.clone()),
-            status: self.lifecycle.status.clone(),
-        }]
+        self.assistant_response_variants.clone()
     }
 
     pub fn selected_assistant_response_variant(&self) -> Option<AssistantResponseVariantRecord> {
-        let variants = self.effective_assistant_response_variants();
         self.selected_variant_id
             .as_deref()
             .and_then(|selected| {
-                variants
+                self.assistant_response_variants
                     .iter()
                     .find(|variant| variant.variant_id == selected)
-                    .cloned()
             })
-            .or_else(|| variants.last().cloned())
+            .or_else(|| self.assistant_response_variants.last())
+            .cloned()
     }
 }
 
@@ -356,11 +327,10 @@ fn turn_is_committed_to_selected_variant(
     turn: &TurnIndexRecord,
     selected_variant_id: &str,
 ) -> bool {
-    let [variant] = turn.assistant_response_variants.as_slice() else {
-        return false;
-    };
-    variant.variant_id == selected_variant_id
-        && turn.assistant_response_sequences == variant.assistant_message_sequences
+    matches!(
+        turn.assistant_response_variants.as_slice(),
+        [variant] if variant.variant_id == selected_variant_id
+    )
 }
 
 pub fn turn_origin_is_acp(turn: &TurnIndexRecord) -> bool {
@@ -448,13 +418,6 @@ fn new_variant_record(
     })
 }
 
-fn ensure_variant_records_from_legacy(turn: &mut TurnIndexRecord) {
-    if !turn.assistant_response_variants.is_empty() {
-        return;
-    }
-    turn.assistant_response_variants = turn.effective_assistant_response_variants();
-}
-
 fn extend_selected_variant(
     turn: &mut TurnIndexRecord,
     selected_variant_id: Option<String>,
@@ -483,7 +446,6 @@ fn extend_selected_variant(
                 entries,
                 &turn.lifecycle.status,
             ) {
-                turn.assistant_response_sequences = variant.assistant_message_sequences.clone();
                 turn.assistant_response_variants.push(variant);
                 return;
             }
@@ -508,7 +470,6 @@ fn extend_selected_variant(
                 .assistant_message_sequences
                 .extend(new_assistant_sequences);
             variant.status = turn.lifecycle.status.clone();
-            turn.assistant_response_sequences = variant.assistant_message_sequences.clone();
         }
     }
 }
@@ -4342,11 +4303,6 @@ impl WorkspaceSessionStore {
             .find(|entry| is_primary_user_message(entry))
             .map(|entry| entry.sequence)
             .unwrap_or(first_sequence);
-        let assistant_response_sequences = entries
-            .iter()
-            .filter(|entry| entry.role == "assistant")
-            .map(|entry| entry.sequence)
-            .collect();
         let assistant_response_variants = new_variant_record(
             turn.selected_variant_id.clone(),
             &entries,
@@ -4359,7 +4315,6 @@ impl WorkspaceSessionStore {
             turn_id: turn.turn_id,
             ordinal: index.turns.len() as u64 + 1,
             user_message_sequence,
-            assistant_response_sequences,
             first_sequence,
             last_sequence,
             token_estimate: estimate_message_tokens(&entries).max(1),
@@ -4894,7 +4849,6 @@ impl WorkspaceSessionStore {
             .collect::<Vec<_>>();
         let has_output = options.include_in_assistant_variant && entries.iter().any(is_turn_output);
         if has_output {
-            ensure_variant_records_from_legacy(turn);
             match options.mode {
                 AppendTurnOutputMode::ContinueSelected => {
                     extend_selected_variant(
@@ -4909,8 +4863,6 @@ impl WorkspaceSessionStore {
                         new_variant_record(selected_variant_id, &entries, &turn.lifecycle.status)
                     {
                         turn.selected_variant_id = Some(variant.variant_id.clone());
-                        turn.assistant_response_sequences =
-                            variant.assistant_message_sequences.clone();
                         turn.assistant_response_variants.push(variant);
                     }
                 }
@@ -5107,16 +5059,14 @@ impl WorkspaceSessionStore {
             return Ok(false);
         };
         let turn = &index.turns[turn_position];
-        let Some(selected_variant) = turn
-            .effective_assistant_response_variants()
-            .into_iter()
-            .find(|variant| variant.variant_id == selected_variant_id)
-        else {
+        if !turn
+            .assistant_response_variants
+            .iter()
+            .any(|variant| variant.variant_id == selected_variant_id)
+        {
             return Ok(false);
-        };
+        }
         index.turns[turn_position].selected_variant_id = Some(selected_variant_id);
-        index.turns[turn_position].assistant_response_sequences =
-            selected_variant.assistant_message_sequences;
         self.save_turn_index(chat_id, &index).await?;
         Ok(true)
     }
@@ -5183,8 +5133,6 @@ impl WorkspaceSessionStore {
             None => return Ok(None),
         };
         index.turns[turn_position].selected_variant_id = Some(selected_variant_id);
-        index.turns[turn_position].assistant_response_sequences =
-            selected_variant.assistant_message_sequences.clone();
         index.turns[turn_position].assistant_response_variants = vec![selected_variant.clone()];
         index.turns[turn_position].last_sequence = selected_variant.last_sequence;
         index.turns.truncate(turn_position + 1);
@@ -5283,8 +5231,6 @@ impl WorkspaceSessionStore {
             else {
                 continue;
             };
-            index.turns[position].assistant_response_sequences =
-                selected_variant.assistant_message_sequences.clone();
             index.turns[position].assistant_response_variants = vec![selected_variant.clone()];
             let latest_runtime_note_sequence = self
                 .read_message_range(

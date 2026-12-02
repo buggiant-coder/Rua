@@ -111,7 +111,13 @@ async fn workspace_store_appends_assistant_output_after_eager_user_turn() {
     let turns = store.read_turn_range("chat-1", 1, 10).await.unwrap();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].turn_id, "turn-1");
-    assert_eq!(turns[0].assistant_response_sequences, vec![2]);
+    assert_eq!(
+        turns[0]
+            .selected_assistant_response_variant()
+            .unwrap()
+            .assistant_message_sequences,
+        vec![2]
+    );
     assert_eq!(turns[0].lifecycle.status, "completed");
 }
 

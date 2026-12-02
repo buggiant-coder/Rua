@@ -106,7 +106,10 @@ async fn regenerate_persistence_appends_variant_to_existing_turn() {
     let selected_variant_id = turns[0].selected_variant_id.as_deref().unwrap();
     assert_ne!(selected_variant_id, "assistant-1");
     assert_eq!(
-        turns[0].assistant_response_sequences,
+        turns[0]
+            .selected_assistant_response_variant()
+            .unwrap()
+            .assistant_message_sequences,
         turns[0].assistant_response_variants[1].assistant_message_sequences
     );
     let messages = store.read_message_range("session-1", 1, 10).await.unwrap();
@@ -151,7 +154,13 @@ async fn regenerate_persistence_ignores_submitted_user_echo() {
     let turns = store.read_turn_range("session-1", 1, 10).await.unwrap();
     assert_eq!(turns.len(), 1);
     assert_eq!(turns[0].user_message_sequence, 1);
-    assert_eq!(turns[0].assistant_response_sequences, vec![3]);
+    assert_eq!(
+        turns[0]
+            .selected_assistant_response_variant()
+            .unwrap()
+            .assistant_message_sequences,
+        vec![3]
+    );
     assert_eq!(turns[0].assistant_response_variants.len(), 2);
     let selected_variant_id = turns[0].selected_variant_id.as_deref().unwrap();
     let messages = store.read_message_range("session-1", 1, 10).await.unwrap();

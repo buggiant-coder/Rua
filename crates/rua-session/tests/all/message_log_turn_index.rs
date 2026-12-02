@@ -189,7 +189,13 @@ async fn workspace_store_appends_complete_turn_and_reads_by_sequence_and_turn() 
 
     assert_eq!(indexed_turn.turn_id, "turn-1");
     assert_eq!(indexed_turn.user_message_sequence, 1);
-    assert_eq!(indexed_turn.assistant_response_sequences, vec![2]);
+    assert_eq!(
+        indexed_turn
+            .selected_assistant_response_variant()
+            .unwrap()
+            .assistant_message_sequences,
+        vec![2]
+    );
     assert_eq!(indexed_turn.first_sequence, 1);
     assert_eq!(indexed_turn.last_sequence, 2);
     assert_eq!(
@@ -291,7 +297,7 @@ async fn workspace_store_updates_turn_lifecycle_when_assistant_response_complete
         .unwrap();
 
     assert_eq!(started.user_message_sequence, 1);
-    assert!(started.assistant_response_sequences.is_empty());
+    assert!(started.assistant_response_variants.is_empty());
     assert_eq!(started.lifecycle.status, "waiting_for_assistant");
 
     let completed = store
@@ -310,7 +316,13 @@ async fn workspace_store_updates_turn_lifecycle_when_assistant_response_complete
         .await
         .unwrap();
 
-    assert_eq!(completed.assistant_response_sequences, vec![2]);
+    assert_eq!(
+        completed
+            .selected_assistant_response_variant()
+            .unwrap()
+            .assistant_message_sequences,
+        vec![2]
+    );
     assert_eq!(completed.lifecycle.status, "completed");
     assert_eq!(
         completed.lifecycle.assistant_started_at.as_deref(),
@@ -408,7 +420,10 @@ async fn workspace_store_keeps_tool_use_and_tool_result_chain_inside_one_turn_bo
     assert_eq!(indexed.first_sequence, 1);
     assert_eq!(indexed.last_sequence, 4);
     assert_eq!(indexed.user_message_sequence, 1);
-    assert_eq!(indexed.assistant_response_sequences, vec![2, 4]);
+    assert_eq!(
+        indexed.assistant_response_variants[0].assistant_message_sequences,
+        vec![2, 4]
+    );
 
     let messages = store.read_turn_messages("chat-1", "turn-1").await.unwrap();
     let roles: Vec<_> = messages
@@ -641,7 +656,7 @@ async fn workspace_store_does_not_reuse_sequence_when_header_watermark_lags_log(
     let mut stale_index: serde_json::Value =
         serde_json::from_slice(&std::fs::read(&turn_index_path).unwrap()).unwrap();
     stale_index["turns"][0]["last_sequence"] = serde_json::json!(1);
-    stale_index["turns"][0]["assistant_response_sequences"] = serde_json::json!([]);
+    stale_index["turns"][0]["assistant_response_variants"] = serde_json::json!([]);
     std::fs::write(
         &turn_index_path,
         serde_json::to_vec_pretty(&stale_index).unwrap(),
@@ -1003,4 +1018,77 @@ async fn late_in_progress_output_preserves_committed_terminal_lifecycle() {
     );
     let messages = store.read_turn_messages("chat-1", "turn-1").await.unwrap();
     assert_eq!(messages.last().unwrap().message_id, "assistant-late");
+}
+
+#[tokio::test]
+async fn turn_index_persists_only_the_variant_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkspaceSessionStore::new(dir.path());
+    store.save_chat_header(&header("chat-1")).await.unwrap();
+    store
+        .append_conversation_turn(
+            "chat-1",
+            NewConversationTurn {
+                turn_id: "turn-1".to_string(),
+                lifecycle: lifecycle("completed"),
+                selected_variant_id: Some("variant-1".to_string()),
+                messages: vec![
+                    message("user-1", "user", "hello"),
+                    message("assistant-1", "assistant", "hi"),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("chat-1/turn_index.json")).unwrap())
+            .unwrap();
+    let turn = &raw["turns"][0];
+    let removed_sequence_field = format!("assistant_response_{}", "sequences");
+    assert!(
+        turn.get(&removed_sequence_field).is_none(),
+        "turn index must persist only the variant model: {turn}"
+    );
+    assert_eq!(turn["selected_variant_id"], json!("variant-1"));
+    assert_eq!(
+        turn["assistant_response_variants"][0]["variant_id"],
+        json!("variant-1")
+    );
+    assert_eq!(
+        turn["assistant_response_variants"][0]["assistant_message_sequences"],
+        json!([2])
+    );
+}
+
+#[tokio::test]
+async fn turn_without_output_keeps_an_empty_variant_model() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkspaceSessionStore::new(dir.path());
+    store.save_chat_header(&header("chat-1")).await.unwrap();
+    let started = store
+        .append_conversation_turn(
+            "chat-1",
+            NewConversationTurn {
+                turn_id: "turn-1".to_string(),
+                lifecycle: lifecycle("waiting_for_assistant"),
+                selected_variant_id: None,
+                messages: vec![message("user-1", "user", "draft this")],
+            },
+        )
+        .await
+        .unwrap();
+
+    assert!(started.assistant_response_variants.is_empty());
+    assert!(started.selected_variant_id.is_none());
+    assert!(
+        started.selected_assistant_response_variant().is_none(),
+        "a turn with no output must not synthesize a variant"
+    );
+    let raw: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("chat-1/turn_index.json")).unwrap())
+            .unwrap();
+    let turn = &raw["turns"][0];
+    assert_eq!(turn["assistant_response_variants"], json!([]));
+    assert!(turn["selected_variant_id"].is_null());
 }
