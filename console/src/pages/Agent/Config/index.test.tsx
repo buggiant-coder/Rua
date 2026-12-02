@@ -1,7 +1,9 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import AgentConfigPage from "./index";
+import AgentConfigPage, { loader } from "./index";
+import type { AgentsRunningConfig } from "../../../api/types";
+import { useAgentStore } from "../../../stores/agentStore";
 
 const {
   fetchConfigMock,
@@ -10,6 +12,9 @@ const {
   handleSaveMock,
   handleTimezoneChangeMock,
   useAgentConfigMock,
+  getAgentRunningConfigMock,
+  getAgentLanguageMock,
+  getUserTimezoneMock,
 } = vi.hoisted(() => ({
   fetchConfigMock: vi.fn(),
   handleLanguageChangeMock: vi.fn(),
@@ -17,6 +22,22 @@ const {
   handleSaveMock: vi.fn(),
   handleTimezoneChangeMock: vi.fn(),
   useAgentConfigMock: vi.fn(),
+  getAgentRunningConfigMock: vi.fn(),
+  getAgentLanguageMock: vi.fn(),
+  getUserTimezoneMock: vi.fn(),
+}));
+
+vi.mock("../../../api/modules/agents", () => ({
+  agentsApi: {
+    getAgentRunningConfig: getAgentRunningConfigMock,
+    getAgentLanguage: getAgentLanguageMock,
+  },
+}));
+
+vi.mock("../../../api", () => ({
+  default: {
+    getUserTimezone: getUserTimezoneMock,
+  },
 }));
 
 vi.mock("react-i18next", () => ({
@@ -218,6 +239,15 @@ vi.mock("./useAgentConfig.tsx", async () => {
   };
 });
 
+function pageData() {
+  return {
+    agentId: "agent-1",
+    config: {} as AgentsRunningConfig,
+    language: "en",
+    timezone: "Asia/Shanghai",
+  };
+}
+
 function configState(overrides: Record<string, unknown> = {}) {
   return {
     error: null,
@@ -241,13 +271,31 @@ describe("AgentConfigPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    useAgentStore.setState({ selectedAgent: "agent-1", agents: [] });
+    getAgentRunningConfigMock.mockResolvedValue({
+      max_iters: 8,
+    } as AgentsRunningConfig);
+    getAgentLanguageMock.mockResolvedValue({ language: "en" });
+    getUserTimezoneMock.mockResolvedValue({ timezone: "Asia/Shanghai" });
     useAgentConfigMock.mockReturnValue(configState());
+  });
+
+  it("loads the page through the shared agent config assembly", async () => {
+    await expect(loader()).resolves.toEqual({
+      agentId: "agent-1",
+      config: { max_iters: 8 },
+      language: "en",
+      timezone: "Asia/Shanghai",
+    });
+    expect(getAgentRunningConfigMock).toHaveBeenCalledWith("agent-1");
+    expect(getAgentLanguageMock).toHaveBeenCalledWith("agent-1");
+    expect(getUserTimezoneMock).toHaveBeenCalledTimes(1);
   });
 
   it("renders the loading skeleton while selected-agent config is loading", () => {
     useAgentConfigMock.mockReturnValue(configState({ loading: true }));
 
-    render(<AgentConfigPage />);
+    render(<AgentConfigPage initialData={pageData()} />);
 
     expect(screen.getByTestId("skeleton")).toHaveTextContent("detail:3");
   });
@@ -257,7 +305,7 @@ describe("AgentConfigPage", () => {
       configState({ error: "failed to load config" }),
     );
 
-    render(<AgentConfigPage />);
+    render(<AgentConfigPage initialData={pageData()} />);
 
     expect(screen.getByText("failed to load config")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
@@ -265,7 +313,7 @@ describe("AgentConfigPage", () => {
   });
 
   it("wires the page chrome and Rust runtime cards to hook callbacks", () => {
-    render(<AgentConfigPage />);
+    render(<AgentConfigPage initialData={pageData()} />);
 
     expect(screen.getByRole("heading", { name: "Agent config" })).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Agent chat runtime" }));
@@ -297,7 +345,7 @@ describe("AgentConfigPage", () => {
   it("disables reset and save actions while saving", () => {
     useAgentConfigMock.mockReturnValue(configState({ saving: true }));
 
-    render(<AgentConfigPage />);
+    render(<AgentConfigPage initialData={pageData()} />);
 
     expect(screen.getByRole("button", { name: "Refresh" })).toBeDisabled();
     expect(screen.getByTestId("reset-icon").closest("button")).toBeDisabled();
