@@ -7,7 +7,7 @@ async function getRunner(
   key: string,
 ): Promise<{ key: string; enabled: boolean }> {
   const response = await request.get(
-    `${base}/api/acp/${encodeURIComponent(key)}`,
+    `${base}/api/agents/default/acp/${encodeURIComponent(key)}`,
   );
   expect(response.ok()).toBeTruthy();
   return response.json() as Promise<{ key: string; enabled: boolean }>;
@@ -23,7 +23,7 @@ test.describe("acp", () => {
     const key = `e2e_acp_runner_${Date.now()}`;
     const command = "echo";
 
-    const create = await request.post(`${base}/api/acp`, {
+    const create = await request.post(`${base}/api/agents/default/acp`, {
       data: {
         key,
         command,
@@ -38,7 +38,7 @@ test.describe("acp", () => {
     expect(create.status()).toBe(201);
 
     try {
-      const list = await request.get(`${base}/api/acp`);
+      const list = await request.get(`${base}/api/agents/default/acp`);
       expect(list.ok()).toBeTruthy();
       const runners = (await list.json()) as Array<{
         key: string;
@@ -80,7 +80,9 @@ test.describe("acp", () => {
       await search.fill(key);
       await expect(page.getByText(key).first()).toBeVisible();
     } finally {
-      await request.delete(`${base}/api/acp/${encodeURIComponent(key)}`);
+      await request.delete(
+        `${base}/api/agents/default/acp/${encodeURIComponent(key)}`,
+      );
     }
   });
 
@@ -92,7 +94,7 @@ test.describe("acp", () => {
     const base = baseURL ?? "http://127.0.0.1:8090";
     const key = `e2e_acp_toggle_${Date.now()}`;
 
-    const create = await request.post(`${base}/api/acp`, {
+    const create = await request.post(`${base}/api/agents/default/acp`, {
       data: {
         key,
         command: "echo",
@@ -131,7 +133,9 @@ test.describe("acp", () => {
         .poll(async () => (await getRunner(request, base, key)).enabled)
         .toBe(true);
     } finally {
-      await request.delete(`${base}/api/acp/${encodeURIComponent(key)}`);
+      await request.delete(
+        `${base}/api/agents/default/acp/${encodeURIComponent(key)}`,
+      );
     }
   });
 });

@@ -7,8 +7,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use rua_server::endpoints::acp::{agent_scoped_router, root_router};
-use rua_server::middleware::agent_context_middleware;
+use rua_server::endpoints::acp::agent_scoped_router;
 use rua_server::AppState;
 
 fn seed_default_agent(tmp: &TempDir, body: Value) {
@@ -35,12 +34,7 @@ fn agent_skeleton() -> Value {
 fn build_app(tmp: &TempDir) -> Router {
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     Router::new()
-        .nest("/api", root_router())
         .nest("/api", agent_scoped_router())
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            agent_context_middleware,
-        ))
         .with_state(state)
 }
 
@@ -58,12 +52,7 @@ fn build_sync_enabled_app(tmp: &TempDir) -> (Router, AppState) {
         "sync should be enabled for ACP v4 emit regression test"
     );
     let app = Router::new()
-        .nest("/api", root_router())
         .nest("/api", agent_scoped_router())
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            agent_context_middleware,
-        ))
         .with_state(state.clone());
     (app, state)
 }
@@ -165,7 +154,7 @@ async fn list_returns_four_builtin_runners() {
     let app = build_app(&tmp);
 
     let resp = app
-        .oneshot(req("GET", "/api/acp", None))
+        .oneshot(req("GET", "/api/agents/default/acp", None))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -206,7 +195,7 @@ async fn crud_lifecycle() {
         .clone()
         .oneshot(req(
             "POST",
-            "/api/acp",
+            "/api/agents/default/acp",
             Some(json!({
                 "key": "my_runner",
                 "enabled": true,
@@ -225,7 +214,7 @@ async fn crud_lifecycle() {
 
     let resp = app
         .clone()
-        .oneshot(req("GET", "/api/acp/my_runner", None))
+        .oneshot(req("GET", "/api/agents/default/acp/my_runner", None))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -237,7 +226,7 @@ async fn crud_lifecycle() {
         .clone()
         .oneshot(req(
             "PUT",
-            "/api/acp/my_runner",
+            "/api/agents/default/acp/my_runner",
             Some(json!({
                 "enabled": true,
                 "command": mock_acp_command(),
@@ -254,7 +243,11 @@ async fn crud_lifecycle() {
 
     let resp = app
         .clone()
-        .oneshot(req("PATCH", "/api/acp/my_runner/toggle", None))
+        .oneshot(req(
+            "PATCH",
+            "/api/agents/default/acp/my_runner/toggle",
+            None,
+        ))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -263,7 +256,11 @@ async fn crud_lifecycle() {
 
     let resp = app
         .clone()
-        .oneshot(req("PATCH", "/api/acp/my_runner/toggle", None))
+        .oneshot(req(
+            "PATCH",
+            "/api/agents/default/acp/my_runner/toggle",
+            None,
+        ))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -272,14 +269,14 @@ async fn crud_lifecycle() {
 
     let resp = app
         .clone()
-        .oneshot(req("DELETE", "/api/acp/my_runner", None))
+        .oneshot(req("DELETE", "/api/agents/default/acp/my_runner", None))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
 
     let resp = app
         .clone()
-        .oneshot(req("GET", "/api/acp/my_runner", None))
+        .oneshot(req("GET", "/api/agents/default/acp/my_runner", None))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::NOT_FOUND);
@@ -295,7 +292,7 @@ async fn acp_runner_lifecycle_emits_agent_config_v4_without_device_local_runtime
         .clone()
         .oneshot(req(
             "POST",
-            "/api/acp",
+            "/api/agents/default/acp",
             Some(json!({
                 "key": "sync_acp_runner",
                 "enabled": false,
@@ -330,7 +327,7 @@ async fn acp_runner_lifecycle_emits_agent_config_v4_without_device_local_runtime
         .clone()
         .oneshot(req(
             "PUT",
-            "/api/acp/sync_acp_runner",
+            "/api/agents/default/acp/sync_acp_runner",
             Some(json!({
                 "enabled": false,
                 "command": mock_acp_command(),
@@ -361,7 +358,11 @@ async fn acp_runner_lifecycle_emits_agent_config_v4_without_device_local_runtime
     );
 
     let resp = app
-        .oneshot(req("DELETE", "/api/acp/sync_acp_runner", None))
+        .oneshot(req(
+            "DELETE",
+            "/api/agents/default/acp/sync_acp_runner",
+            None,
+        ))
         .await
         .expect("delete ACP runner");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -388,7 +389,11 @@ async fn delete_builtin_runner_rejected() {
     for builtin in &["opencode", "qwen", "claude", "codex"] {
         let resp = app
             .clone()
-            .oneshot(req("DELETE", &format!("/api/acp/{builtin}"), None))
+            .oneshot(req(
+                "DELETE",
+                &format!("/api/agents/default/acp/{builtin}"),
+                None,
+            ))
             .await
             .expect("send");
         assert_eq!(
@@ -415,14 +420,14 @@ async fn create_duplicate_rejected() {
 
     let resp = app
         .clone()
-        .oneshot(req("POST", "/api/acp", Some(body.clone())))
+        .oneshot(req("POST", "/api/agents/default/acp", Some(body.clone())))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::CREATED);
 
     let resp = app
         .clone()
-        .oneshot(req("POST", "/api/acp", Some(body)))
+        .oneshot(req("POST", "/api/agents/default/acp", Some(body)))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::CONFLICT);
@@ -438,7 +443,7 @@ async fn check_is_advisory_and_is_not_cached_on_runner_detail() {
         .clone()
         .oneshot(req(
             "POST",
-            "/api/acp",
+            "/api/agents/default/acp",
             Some(json!({
                 "key": "mock_check",
                 "enabled": false,
@@ -453,7 +458,7 @@ async fn check_is_advisory_and_is_not_cached_on_runner_detail() {
 
     let resp = app
         .clone()
-        .oneshot(req("GET", "/api/acp/mock_check", None))
+        .oneshot(req("GET", "/api/agents/default/acp/mock_check", None))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -462,7 +467,7 @@ async fn check_is_advisory_and_is_not_cached_on_runner_detail() {
 
     let resp = app
         .clone()
-        .oneshot(req("GET", "/api/acp/mock_check/check", None))
+        .oneshot(req("GET", "/api/agents/default/acp/mock_check/check", None))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -471,7 +476,7 @@ async fn check_is_advisory_and_is_not_cached_on_runner_detail() {
     assert_eq!(body["status"], "ok");
 
     let resp = app
-        .oneshot(req("GET", "/api/acp/mock_check", None))
+        .oneshot(req("GET", "/api/agents/default/acp/mock_check", None))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -488,7 +493,7 @@ async fn enabled_runner_check_does_not_send_prompt() {
     let resp = app
         .oneshot(req(
             "POST",
-            "/api/acp",
+            "/api/agents/default/acp",
             Some(json!({
                 "key": "no_prompt_check",
                 "enabled": true,
@@ -516,7 +521,7 @@ async fn unavailable_runner_can_be_enabled_updated_and_disabled_without_probe() 
         .clone()
         .oneshot(req(
             "POST",
-            "/api/acp",
+            "/api/agents/default/acp",
             Some(json!({
                 "key": "bad_runner",
                 "enabled": false,
@@ -531,7 +536,11 @@ async fn unavailable_runner_can_be_enabled_updated_and_disabled_without_probe() 
 
     let resp = app
         .clone()
-        .oneshot(req("PATCH", "/api/acp/bad_runner/toggle", None))
+        .oneshot(req(
+            "PATCH",
+            "/api/agents/default/acp/bad_runner/toggle",
+            None,
+        ))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -542,7 +551,7 @@ async fn unavailable_runner_can_be_enabled_updated_and_disabled_without_probe() 
         .clone()
         .oneshot(req(
             "PUT",
-            "/api/acp/bad_runner",
+            "/api/agents/default/acp/bad_runner",
             Some(json!({
                 "enabled": true,
                 "command": mock_acp_command(),
@@ -557,7 +566,11 @@ async fn unavailable_runner_can_be_enabled_updated_and_disabled_without_probe() 
     assert_eq!(body["enabled"], true);
 
     let resp = app
-        .oneshot(req("PATCH", "/api/acp/bad_runner/toggle", None))
+        .oneshot(req(
+            "PATCH",
+            "/api/agents/default/acp/bad_runner/toggle",
+            None,
+        ))
         .await
         .expect("send");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -586,7 +599,6 @@ async fn agent_scoped_routes() {
 
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     let app = Router::new()
-        .nest("/api", root_router())
         .nest("/api", agent_scoped_router())
         .with_state(state);
 

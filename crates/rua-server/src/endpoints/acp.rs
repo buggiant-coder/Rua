@@ -7,7 +7,7 @@ use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, patch, post};
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::process::Command;
@@ -21,27 +21,10 @@ use rua_core::runtime_authority::{
 
 use crate::errors::ApiError;
 use crate::install_mirror::{detect_install_mirror_config_with_locale_values, InstallMirrorConfig};
-use crate::middleware::AgentExtractorContext;
 use crate::state::AppState;
 
 const ACP_RUNNER_CHECK_TIMEOUT: Duration = Duration::from_secs(15);
 const ACP_RUNNER_INSTALL_TIMEOUT: Duration = Duration::from_secs(300);
-pub fn root_router() -> Router<AppState> {
-    Router::new()
-        .route("/acp", get(list_runners).post(create_runner))
-        .route(
-            "/acp/{runner_key}",
-            get(get_runner).put(update_runner).delete(delete_runner),
-        )
-        .route("/acp/{runner_key}/check", get(check_runner))
-        .route("/acp/{runner_key}/install", post(install_runner))
-        .route(
-            "/acp/{runner_key}/install/start",
-            post(start_install_runner),
-        )
-        .route("/acp/install-tasks/{task_id}", get(get_install_task))
-        .route("/acp/{runner_key}/toggle", patch(toggle_runner))
-}
 
 pub fn agent_scoped_router() -> Router<AppState> {
     Router::new()
@@ -161,10 +144,6 @@ pub struct AcpRunnerInstallTask {
     pub check_result: Option<AcpRunnerCheckResult>,
     pub created_at: f64,
     pub updated_at: f64,
-}
-
-fn resolve_agent_id(agent_id: Option<&str>) -> &str {
-    agent_id.unwrap_or("default")
 }
 
 fn is_builtin(key: &str) -> bool {
@@ -321,119 +300,39 @@ fn runner_response(key: &str, config: &AcpAgentConfig) -> serde_json::Value {
     val
 }
 
-async fn list_runners(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-) -> Response {
-    list_runners_for(&state, Some(&ctx.agent_id)).await
-}
-
-async fn get_runner(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(runner_key): Path<String>,
-) -> Response {
-    get_runner_for(&state, Some(&ctx.agent_id), &runner_key).await
-}
-
-async fn check_runner(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(runner_key): Path<String>,
-) -> Response {
-    check_runner_for(&state, Some(&ctx.agent_id), &runner_key).await
-}
-
-async fn install_runner(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(runner_key): Path<String>,
-) -> Response {
-    install_runner_for(&state, Some(&ctx.agent_id), &runner_key).await
-}
-
-async fn start_install_runner(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(runner_key): Path<String>,
-) -> Response {
-    start_install_runner_for(state, Some(ctx.agent_id), runner_key).await
-}
-
-async fn get_install_task(
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(task_id): Path<String>,
-) -> Response {
-    get_install_task_for(&ctx.agent_id, &task_id)
-}
-
-async fn create_runner(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Json(body): Json<AcpRunnerCreate>,
-) -> Response {
-    create_runner_for(&state, Some(&ctx.agent_id), body).await
-}
-
-async fn update_runner(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(runner_key): Path<String>,
-    Json(body): Json<AcpRunnerUpdate>,
-) -> Response {
-    update_runner_for(&state, Some(&ctx.agent_id), &runner_key, body).await
-}
-
-async fn toggle_runner(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(runner_key): Path<String>,
-    _body: axum::body::Bytes,
-) -> Response {
-    toggle_runner_for(&state, Some(&ctx.agent_id), &runner_key).await
-}
-
-async fn delete_runner(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(runner_key): Path<String>,
-) -> Response {
-    delete_runner_for(&state, Some(&ctx.agent_id), &runner_key).await
-}
-
 async fn list_runners_agent(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
 ) -> Response {
-    list_runners_for(&state, Some(&agent_id)).await
+    list_runners_for(&state, &agent_id).await
 }
 
 async fn get_runner_agent(
     State(state): State<AppState>,
     Path((agent_id, runner_key)): Path<(String, String)>,
 ) -> Response {
-    get_runner_for(&state, Some(&agent_id), &runner_key).await
+    get_runner_for(&state, &agent_id, &runner_key).await
 }
 
 async fn check_runner_agent(
     State(state): State<AppState>,
     Path((agent_id, runner_key)): Path<(String, String)>,
 ) -> Response {
-    check_runner_for(&state, Some(&agent_id), &runner_key).await
+    check_runner_for(&state, &agent_id, &runner_key).await
 }
 
 async fn install_runner_agent(
     State(state): State<AppState>,
     Path((agent_id, runner_key)): Path<(String, String)>,
 ) -> Response {
-    install_runner_for(&state, Some(&agent_id), &runner_key).await
+    install_runner_for(&state, &agent_id, &runner_key).await
 }
 
 async fn start_install_runner_agent(
     State(state): State<AppState>,
     Path((agent_id, runner_key)): Path<(String, String)>,
 ) -> Response {
-    start_install_runner_for(state, Some(agent_id), runner_key).await
+    start_install_runner_for(state, agent_id, runner_key).await
 }
 
 async fn get_install_task_agent(Path((agent_id, task_id)): Path<(String, String)>) -> Response {
@@ -445,7 +344,7 @@ async fn create_runner_agent(
     Path(agent_id): Path<String>,
     Json(body): Json<AcpRunnerCreate>,
 ) -> Response {
-    create_runner_for(&state, Some(&agent_id), body).await
+    create_runner_for(&state, &agent_id, body).await
 }
 
 async fn update_runner_agent(
@@ -453,7 +352,7 @@ async fn update_runner_agent(
     Path((agent_id, runner_key)): Path<(String, String)>,
     Json(body): Json<AcpRunnerUpdate>,
 ) -> Response {
-    update_runner_for(&state, Some(&agent_id), &runner_key, body).await
+    update_runner_for(&state, &agent_id, &runner_key, body).await
 }
 
 async fn toggle_runner_agent(
@@ -461,19 +360,18 @@ async fn toggle_runner_agent(
     Path((agent_id, runner_key)): Path<(String, String)>,
     _body: axum::body::Bytes,
 ) -> Response {
-    toggle_runner_for(&state, Some(&agent_id), &runner_key).await
+    toggle_runner_for(&state, &agent_id, &runner_key).await
 }
 
 async fn delete_runner_agent(
     State(state): State<AppState>,
     Path((agent_id, runner_key)): Path<(String, String)>,
 ) -> Response {
-    delete_runner_for(&state, Some(&agent_id), &runner_key).await
+    delete_runner_for(&state, &agent_id, &runner_key).await
 }
 
-async fn list_runners_for(state: &AppState, agent_id: Option<&str>) -> Response {
-    let aid = resolve_agent_id(agent_id);
-    let config = match read_acp_config(state, aid).await {
+async fn list_runners_for(state: &AppState, agent_id: &str) -> Response {
+    let config = match read_acp_config(state, agent_id).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -484,9 +382,8 @@ async fn list_runners_for(state: &AppState, agent_id: Option<&str>) -> Response 
     (StatusCode::OK, Json(runners)).into_response()
 }
 
-async fn get_runner_for(state: &AppState, agent_id: Option<&str>, runner_key: &str) -> Response {
-    let aid = resolve_agent_id(agent_id);
-    let config = match read_acp_config(state, aid).await {
+async fn get_runner_for(state: &AppState, agent_id: &str, runner_key: &str) -> Response {
+    let config = match read_acp_config(state, agent_id).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -496,9 +393,8 @@ async fn get_runner_for(state: &AppState, agent_id: Option<&str>, runner_key: &s
     }
 }
 
-async fn check_runner_for(state: &AppState, agent_id: Option<&str>, runner_key: &str) -> Response {
-    let aid = resolve_agent_id(agent_id);
-    let config = match read_acp_config(state, aid).await {
+async fn check_runner_for(state: &AppState, agent_id: &str, runner_key: &str) -> Response {
+    let config = match read_acp_config(state, agent_id).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -511,18 +407,13 @@ async fn check_runner_for(state: &AppState, agent_id: Option<&str>, runner_key: 
         }
     };
 
-    let cwd = acp_probe_cwd(state, aid);
+    let cwd = acp_probe_cwd(state, agent_id);
     let result = check_runner_config(runner, &cwd, &state.rua_root).await;
     (StatusCode::OK, Json(result)).into_response()
 }
 
-async fn install_runner_for(
-    state: &AppState,
-    agent_id: Option<&str>,
-    runner_key: &str,
-) -> Response {
-    let aid = resolve_agent_id(agent_id);
-    match install_runner_core(state, aid, runner_key, &noop_install_progress()).await {
+async fn install_runner_for(state: &AppState, agent_id: &str, runner_key: &str) -> Response {
+    match install_runner_core(state, agent_id, runner_key, &noop_install_progress()).await {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
         Err(error) => error.into_response(),
     }
@@ -530,20 +421,19 @@ async fn install_runner_for(
 
 async fn start_install_runner_for(
     state: AppState,
-    agent_id: Option<String>,
+    agent_id: String,
     runner_key: String,
 ) -> Response {
-    let aid = agent_id.as_deref().unwrap_or("default").to_string();
-    if let Err(error) = prepare_install_runner(&state, &aid, &runner_key).await {
+    if let Err(error) = prepare_install_runner(&state, &agent_id, &runner_key).await {
         return error.into_response();
     }
 
-    let task = create_install_task(&aid, &runner_key);
+    let task = create_install_task(&agent_id, &runner_key);
     let task_id = task.task_id.clone();
     let progress_task_id = task_id.clone();
     let progress = install_task_progress(progress_task_id);
     let worker_state = state.clone();
-    let worker_agent_id = aid.clone();
+    let worker_agent_id = agent_id.clone();
     let worker_runner_key = runner_key.clone();
     tokio::spawn(async move {
         match install_runner_core(
@@ -722,17 +612,12 @@ fn canonicalize_installed_builtin_runner(
     runner
 }
 
-async fn create_runner_for(
-    state: &AppState,
-    agent_id: Option<&str>,
-    body: AcpRunnerCreate,
-) -> Response {
-    let aid = resolve_agent_id(agent_id);
+async fn create_runner_for(state: &AppState, agent_id: &str, body: AcpRunnerCreate) -> Response {
     if body.key.is_empty() {
         return ApiError::BadRequest("key is required".into()).into_response();
     }
 
-    let mut config = match read_acp_config(state, aid).await {
+    let mut config = match read_acp_config(state, agent_id).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -743,7 +628,7 @@ async fn create_runner_for(
     }
 
     config.agents.insert(body.key.clone(), body.config);
-    if let Err(e) = write_acp_config(state, aid, config.clone()).await {
+    if let Err(e) = write_acp_config(state, agent_id, config.clone()).await {
         return e.into_response();
     }
 
@@ -757,12 +642,11 @@ async fn create_runner_for(
 
 async fn update_runner_for(
     state: &AppState,
-    agent_id: Option<&str>,
+    agent_id: &str,
     runner_key: &str,
     body: AcpRunnerUpdate,
 ) -> Response {
-    let aid = resolve_agent_id(agent_id);
-    let mut config = match read_acp_config(state, aid).await {
+    let mut config = match read_acp_config(state, agent_id).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -777,7 +661,7 @@ async fn update_runner_for(
     body.apply_to(&mut runner);
 
     config.agents.insert(runner_key.to_string(), runner);
-    if let Err(e) = write_acp_config(state, aid, config.clone()).await {
+    if let Err(e) = write_acp_config(state, agent_id, config.clone()).await {
         return e.into_response();
     }
 
@@ -785,9 +669,8 @@ async fn update_runner_for(
     (StatusCode::OK, Json(runner_response(runner_key, runner))).into_response()
 }
 
-async fn toggle_runner_for(state: &AppState, agent_id: Option<&str>, runner_key: &str) -> Response {
-    let aid = resolve_agent_id(agent_id);
-    let mut config = match read_acp_config(state, aid).await {
+async fn toggle_runner_for(state: &AppState, agent_id: &str, runner_key: &str) -> Response {
+    let mut config = match read_acp_config(state, agent_id).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -802,7 +685,7 @@ async fn toggle_runner_for(state: &AppState, agent_id: Option<&str>, runner_key:
         }
     }
 
-    if let Err(e) = write_acp_config(state, aid, config.clone()).await {
+    if let Err(e) = write_acp_config(state, agent_id, config.clone()).await {
         return e.into_response();
     }
 
@@ -810,9 +693,7 @@ async fn toggle_runner_for(state: &AppState, agent_id: Option<&str>, runner_key:
     (StatusCode::OK, Json(runner_response(runner_key, runner))).into_response()
 }
 
-async fn delete_runner_for(state: &AppState, agent_id: Option<&str>, runner_key: &str) -> Response {
-    let aid = resolve_agent_id(agent_id);
-
+async fn delete_runner_for(state: &AppState, agent_id: &str, runner_key: &str) -> Response {
     if is_builtin(runner_key) {
         return ApiError::Forbidden(format!(
             "Cannot delete builtin ACP runner '{runner_key}'. Use toggle to disable it instead."
@@ -820,7 +701,7 @@ async fn delete_runner_for(state: &AppState, agent_id: Option<&str>, runner_key:
         .into_response();
     }
 
-    let mut config = match read_acp_config(state, aid).await {
+    let mut config = match read_acp_config(state, agent_id).await {
         Ok(c) => c,
         Err(e) => return e.into_response(),
     };
@@ -829,7 +710,7 @@ async fn delete_runner_for(state: &AppState, agent_id: Option<&str>, runner_key:
         return ApiError::NotFound(format!("ACP runner '{runner_key}' not found")).into_response();
     }
 
-    if let Err(e) = write_acp_config(state, aid, config).await {
+    if let Err(e) = write_acp_config(state, agent_id, config).await {
         return e.into_response();
     }
 

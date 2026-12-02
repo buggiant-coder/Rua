@@ -8,6 +8,7 @@ import type {
 } from "../../../api/types";
 import { useTranslation } from "react-i18next";
 import { toast } from "@/ui";
+import { useAgentStore } from "../../../stores/agentStore";
 
 const INSTALL_POLL_MS = 1000;
 const INSTALL_TERMINAL_STATUSES = new Set(["completed", "failed"]);
@@ -18,6 +19,7 @@ function sleep(ms: number) {
 
 export function useACP() {
   const { t } = useTranslation();
+  const { selectedAgent } = useAgentStore();
   const [runners, setRunners] = useState<ACPRunnerInfo[]>([]);
   const [installingKeys, setInstallingKeys] = useState<Record<string, boolean>>(
     {},
@@ -32,7 +34,7 @@ export function useACP() {
     setLoading(true);
     setLoadError(null);
     try {
-      const data = await acpApi.listRunners();
+      const data = await acpApi.listRunners(selectedAgent);
       setRunners(data);
     } catch (error) {
       console.error("Failed to load ACP runners:", error);
@@ -42,7 +44,7 @@ export function useACP() {
     } finally {
       setLoading(false);
     }
-  }, [t]);
+  }, [t, selectedAgent]);
 
   useEffect(() => {
     loadRunners();
@@ -51,7 +53,7 @@ export function useACP() {
   const createRunner = useCallback(
     async (body: ACPRunnerCreateRequest) => {
       try {
-        await acpApi.createRunner(body);
+        await acpApi.createRunner(selectedAgent, body);
         toast.success(t("acp.createSuccess"));
         await loadRunners();
         return true;
@@ -62,13 +64,13 @@ export function useACP() {
         return false;
       }
     },
-    [t, loadRunners],
+    [t, loadRunners, selectedAgent],
   );
 
   const updateRunner = useCallback(
     async (key: string, updates: ACPRunnerUpdateRequest) => {
       try {
-        await acpApi.updateRunner(key, updates);
+        await acpApi.updateRunner(selectedAgent, key, updates);
         toast.success(t("acp.updateSuccess"));
         await loadRunners();
         return true;
@@ -79,13 +81,13 @@ export function useACP() {
         return false;
       }
     },
-    [t, loadRunners],
+    [t, loadRunners, selectedAgent],
   );
 
   const toggleEnabled = useCallback(
     async (runner: ACPRunnerInfo) => {
       try {
-        await acpApi.toggleRunner(runner.key);
+        await acpApi.toggleRunner(selectedAgent, runner.key);
         toast.success(
           runner.enabled ? t("acp.disableSuccess") : t("acp.enableSuccess"),
         );
@@ -96,18 +98,18 @@ export function useACP() {
         );
       }
     },
-    [t, loadRunners],
+    [t, loadRunners, selectedAgent],
   );
 
   const installRunner = useCallback(
     async (key: string) => {
       setInstallingKeys((prev) => ({ ...prev, [key]: true }));
       try {
-        let task = await acpApi.startRunnerInstall(key);
+        let task = await acpApi.startRunnerInstall(selectedAgent, key);
         setInstallTasks((prev) => ({ ...prev, [key]: task }));
         while (!INSTALL_TERMINAL_STATUSES.has(task.status)) {
           await sleep(INSTALL_POLL_MS);
-          task = await acpApi.getRunnerInstallTask(task.task_id);
+          task = await acpApi.getRunnerInstallTask(selectedAgent, task.task_id);
           setInstallTasks((prev) => ({ ...prev, [key]: task }));
         }
 
@@ -133,20 +135,20 @@ export function useACP() {
         setInstallingKeys((prev) => ({ ...prev, [key]: false }));
       }
     },
-    [t, loadRunners],
+    [t, loadRunners, selectedAgent],
   );
 
   const deleteRunner = useCallback(
     async (runner: ACPRunnerInfo) => {
       try {
-        await acpApi.deleteRunner(runner.key);
+        await acpApi.deleteRunner(selectedAgent, runner.key);
         toast.success(t("acp.deleteSuccess"));
         await loadRunners();
       } catch (_error) {
         toast.error(t("acp.deleteError"));
       }
     },
-    [t, loadRunners],
+    [t, loadRunners, selectedAgent],
   );
 
   return {
