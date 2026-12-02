@@ -4,14 +4,13 @@ use std::sync::Arc;
 use async_trait::async_trait;
 use rua_core::ChatAddress;
 use rua_security::{ApprovalAuthority, ApprovalDecision};
-use rua_workspace::{ActiveSessionTracker, WorkspaceRegistry};
+use rua_workspace::WorkspaceRegistry;
 
 use crate::services::conversation_authority::{ConversationActiveTurnPhase, ConversationAuthority};
 use crate::streaming::ActiveStreamRegistry;
 
 pub struct StreamCancelAdapter {
     streams: Arc<ActiveStreamRegistry>,
-    runtime_sessions: Option<Arc<ActiveSessionTracker>>,
     acp_chat_manager: Option<Arc<rua_command::AcpChatSessionManager>>,
     acp_service: Option<Arc<rua_acp::service::AcpService>>,
 }
@@ -20,7 +19,6 @@ impl StreamCancelAdapter {
     pub fn new(streams: Arc<ActiveStreamRegistry>) -> Self {
         Self {
             streams,
-            runtime_sessions: None,
             acp_chat_manager: None,
             acp_service: None,
         }
@@ -33,11 +31,6 @@ impl StreamCancelAdapter {
     ) -> Self {
         self.acp_chat_manager = Some(acp_chat_manager);
         self.acp_service = Some(acp_service);
-        self
-    }
-
-    pub fn with_runtime_sessions(mut self, runtime_sessions: Arc<ActiveSessionTracker>) -> Self {
-        self.runtime_sessions = Some(runtime_sessions);
         self
     }
 }
@@ -59,36 +52,22 @@ impl rua_command::SessionCanceller for StreamCancelAdapter {
                 .await
                 > 0;
         }
-        match &self.runtime_sessions {
-            Some(sessions) => sessions.cancel_session(session_id).await,
-            None => false,
-        }
+        false
     }
 
     async fn active_session_count(&self) -> usize {
-        let chat_count = self.streams.active_count().await;
-        let runtime_count = match &self.runtime_sessions {
-            Some(sessions) => sessions.active_count().await,
-            None => 0,
-        };
-        chat_count + runtime_count
+        self.streams.active_count().await
     }
 }
 
 #[async_trait]
 impl rua_channel::core::control_handlers::SessionCanceller for StreamCancelAdapter {
-    async fn cancel_session(&self, session_id: &str) -> bool {
-        match &self.runtime_sessions {
-            Some(sessions) => sessions.cancel_session(session_id).await,
-            None => false,
-        }
+    async fn cancel_session(&self, _session_id: &str) -> bool {
+        false
     }
 
     async fn active_session_count(&self) -> usize {
-        match &self.runtime_sessions {
-            Some(sessions) => sessions.active_count().await,
-            None => 0,
-        }
+        0
     }
 }
 

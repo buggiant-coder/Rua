@@ -21,7 +21,6 @@ use crate::lifecycle::{
     WorkKind, WorkUnit, WorkspaceLifecycleState,
 };
 use crate::root::WorkspaceRoot;
-use crate::runner::{ActiveSessionTracker, SessionAcquireResult, SessionConcurrencyPolicy};
 use crate::service_manager::{
     default_service_descriptors, platform_service_descriptors, ActiveTaskTracker,
     ServiceDescriptor, ServiceManager,
@@ -41,10 +40,6 @@ const CANCELLATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs
 
 /// Bound on confirming the maintenance loop exited.
 const MAINTENANCE_STOP_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
-
-#[path = "session_tracker.rs"]
-mod session_tracker;
-pub use session_tracker::SessionGuard;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WorkspaceSummary {
@@ -80,10 +75,6 @@ pub struct WorkspaceRuntime {
     service_manager: Arc<ServiceManager>,
 
     task_tracker: Arc<ActiveTaskTracker>,
-
-    session_tracker: Arc<ActiveSessionTracker>,
-
-    active_sessions: Arc<AtomicUsize>,
 
     maintenance_handle: std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>,
 
@@ -122,24 +113,6 @@ impl WorkspaceRuntime {
         profile: PlatformProfile,
         ctx: Arc<WorkspaceContext>,
     ) -> Self {
-        Self::with_session_policy(
-            agent_id,
-            agent_name,
-            root,
-            profile,
-            ctx,
-            SessionConcurrencyPolicy::default(),
-        )
-    }
-
-    pub fn with_session_policy(
-        agent_id: impl Into<String>,
-        agent_name: impl Into<String>,
-        root: WorkspaceRoot,
-        profile: PlatformProfile,
-        ctx: Arc<WorkspaceContext>,
-        policy: SessionConcurrencyPolicy,
-    ) -> Self {
         let mobile_disabled = ["mcp", "skills", "channels"];
 
         // Declared capabilities start `NotInitialized`, or `Disabled` when the
@@ -162,7 +135,6 @@ impl WorkspaceRuntime {
 
         let service_manager = Arc::new(ServiceManager::with_descriptors(entries));
         let task_tracker = Arc::new(ActiveTaskTracker::new());
-        let session_tracker = Arc::new(ActiveSessionTracker::new(policy));
 
         Self {
             maintenance_interval: std::sync::Mutex::new(None),
@@ -178,8 +150,6 @@ impl WorkspaceRuntime {
             state: Arc::new(RwLock::new(WorkspaceLifecycleState::New)),
             service_manager,
             task_tracker,
-            session_tracker,
-            active_sessions: Arc::new(AtomicUsize::new(0)),
             maintenance_handle: std::sync::Mutex::new(None),
             maintenance_cancel: std::sync::Mutex::new(tokio_util::sync::CancellationToken::new()),
             work_authority: std::sync::RwLock::new(None),
@@ -373,51 +343,8 @@ impl WorkspaceRuntime {
         &self.task_tracker
     }
 
-    pub async fn acquire_session(
-        &self,
-        session_id: &str,
-        request_id: &str,
-        cancel: tokio_util::sync::CancellationToken,
-    ) -> Result<SessionGuard, WorkspaceError> {
-        let result = self
-            .session_tracker
-            .try_acquire(session_id, request_id, &self.agent_id, cancel)
-            .await?;
-
-        match result {
-            SessionAcquireResult::Acquired
-            | SessionAcquireResult::CancelledPrevious { .. }
-            | SessionAcquireResult::Queued { .. } => {
-                self.active_sessions
-                    .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                Ok(SessionGuard::new(
-                    Arc::clone(&self.session_tracker),
-                    Arc::clone(&self.active_sessions),
-                    session_id,
-                    request_id,
-                ))
-            }
-            SessionAcquireResult::Rejected => Err(WorkspaceError::session_busy(format!(
-                "Session {session_id} is busy"
-            ))),
-        }
-    }
-
-    pub fn session_tracker(&self) -> &Arc<ActiveSessionTracker> {
-        &self.session_tracker
-    }
-
-    pub fn active_session_count(&self) -> usize {
-        self.active_sessions
-            .load(std::sync::atomic::Ordering::Relaxed)
-    }
-
     pub fn background_task_count(&self) -> usize {
         self.task_tracker.active_count()
-    }
-
-    pub fn has_active_work(&self) -> bool {
-        self.active_session_count() > 0 || self.background_task_count() > 0
     }
 
     pub fn spawn_maintenance_task(&self, interval: std::time::Duration) {
@@ -569,19 +496,6 @@ impl WorkspaceRuntime {
         let mut state = self.state.write().await;
         if *state == WorkspaceLifecycleState::Draining {
             *state = prior;
-        }
-    }
-
-    pub async fn wait_drain(&self, timeout: std::time::Duration) -> bool {
-        let deadline = tokio::time::Instant::now() + timeout;
-        loop {
-            if self.active_session_count() == 0 && self.background_task_count() == 0 {
-                return true;
-            }
-            if tokio::time::Instant::now() >= deadline {
-                return false;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }
 
@@ -1010,13 +924,58 @@ impl WorkspaceRuntime {
         self.work_authority()
     }
 
+    /// Counts Chats whose work the composition owner still holds.
+    ///
+    /// The Workspace does not mirror a session counter; the number shown by
+    /// health and summaries is read from the owner's live projection. If the
+    /// authority is absent or fails to answer, there is no observed session to
+    /// report, and that is not replaced by a stashed count.
+    async fn observed_active_sessions(&self) -> usize {
+        let Some(authority) = self.work_authority() else {
+            return 0;
+        };
+        match tokio::time::timeout(
+            AUTHORITY_OBSERVE_TIMEOUT,
+            authority.outstanding_work(&self.agent_id),
+        )
+        .await
+        {
+            Ok(Ok(work)) => {
+                let mut chats: Vec<String> = work
+                    .units
+                    .iter()
+                    .map(|unit| unit.chat.identity_key())
+                    .collect();
+                chats.sort();
+                chats.dedup();
+                chats.len()
+            }
+            Ok(Err(error)) => {
+                tracing::warn!(
+                    agent_id = %self.agent_id,
+                    error = %error,
+                    "work authority could not report active sessions"
+                );
+                0
+            }
+            Err(_) => {
+                tracing::warn!(
+                    agent_id = %self.agent_id,
+                    "work authority did not report active sessions within its bound"
+                );
+                0
+            }
+        }
+    }
+
     pub async fn health(&self) -> WorkspaceHealth {
         let components = self.service_manager.component_states().await;
         let lifecycle = self.state.read().await.clone();
+        let active_sessions = self.observed_active_sessions().await;
 
         let mut builder = WorkspaceHealthBuilder::new(&self.agent_id)
             .lifecycle(lifecycle)
-            .active_sessions(self.active_session_count())
+            .active_sessions(active_sessions)
             .background_tasks(self.task_tracker.active_count());
 
         for (name, state) in components.iter() {
@@ -1521,7 +1480,7 @@ impl WorkspaceRuntime {
             agent_name: self.agent_name.clone(),
             is_active,
             lifecycle: self.state.read().await.clone(),
-            active_sessions: self.active_session_count(),
+            active_sessions: self.observed_active_sessions().await,
         }
     }
 

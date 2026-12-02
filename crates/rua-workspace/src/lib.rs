@@ -11,7 +11,6 @@ pub mod import_export;
 pub mod lifecycle;
 pub mod registry;
 pub mod root;
-pub mod runner;
 pub mod runtime;
 pub mod service_manager;
 pub mod services;
@@ -31,7 +30,6 @@ pub use registry::{
     AgentResolveRequest, AgentResolver, DefaultWorkspaceRegistry, WorkspaceRegistry,
 };
 pub use root::{DefaultWorkspaceFs, RuaRoot, WorkspaceFs, WorkspaceRoot};
-pub use runner::{ActiveSessionTracker, SessionAcquireResult, SessionConcurrencyPolicy};
 pub use runtime::{WorkspaceRuntime, WorkspaceSummary};
 pub use service_manager::ImPlatformConfigs;
 pub use service_manager::{

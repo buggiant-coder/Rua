@@ -146,15 +146,8 @@ async fn shutdown_unknown_agent_returns_404() {
 async fn shutdown_drains_with_no_in_flight_work_immediately() {
     let (app, _tmp, state) = build_app();
     wait_for_agent(&state, "default", 40).await;
-    assert_eq!(
-        state
-            .registry
-            .get("default")
-            .await
-            .unwrap()
-            .active_session_count(),
-        0
-    );
+    let agent = state.registry.get("default").await.unwrap();
+    assert_eq!(agent.health().await.active_sessions, 0);
 
     let start = std::time::Instant::now();
     let resp = app
