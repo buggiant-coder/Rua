@@ -47,13 +47,17 @@ impl<'a> ChatConfigurationUpdate<'a> {
         agent_id: &str,
         scope_root: &'a Path,
     ) -> Result<Self, String> {
-        let transition = match intake.conversation_authority.as_ref() {
-            Some(authority) => Some(authority.transition_gate(address).lock_owned().await),
-            None => None,
-        };
-        if let Some(authority) = intake.conversation_authority.as_ref() {
-            authority.ensure_handoff_admission_locked(address).await?;
-        }
+        let transition = Some(
+            intake
+                .conversation_authority
+                .transition_gate(address)
+                .lock_owned()
+                .await,
+        );
+        intake
+            .conversation_authority
+            .ensure_handoff_admission_locked(address)
+            .await?;
         let current = intake
             .load_chat_configuration_locked(address, agent_id, scope_root)
             .await?;
@@ -169,7 +173,8 @@ impl<'a> ChatConfigurationUpdate<'a> {
         self.intake
             .set_chat_configuration(self.address, committed.config.clone())
             .await;
-        if let Some(authority) = self.intake.conversation_authority.as_ref() {
+        {
+            let authority = &self.intake.conversation_authority;
             if let Publication::Complete(candidate) = &publication {
                 if let Some(service) = self
                     .intake

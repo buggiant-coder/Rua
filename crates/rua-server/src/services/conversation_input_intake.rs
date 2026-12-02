@@ -98,7 +98,7 @@ pub struct ConversationInputIntake {
     chat_service: Arc<crate::services::usage::UsageRecordingChatService>,
     streams: Arc<ActiveStreamRegistry>,
     registry: Arc<dyn rua_workspace::WorkspaceRegistry>,
-    agent_service: Option<Arc<crate::services::agent_manager::AgentManager>>,
+    agent_service: Arc<crate::services::agent_manager::AgentManager>,
     provider_manager: Option<Arc<rua_provider::manager::ProviderManager>>,
     provider_cells: Option<Arc<rua_provider::ProviderCells>>,
     session_sync: SessionSyncEmitter,
@@ -112,7 +112,7 @@ pub struct ConversationInputIntake {
             crate::services::conversation_history_readiness::ConversationHistorySyncRequest,
         >,
     >,
-    conversation_authority: Option<Arc<ConversationAuthority>>,
+    conversation_authority: Arc<ConversationAuthority>,
     project_catalog: Option<Arc<rua_project::ProjectCatalog>>,
     security: Option<Arc<rua_security::SecurityModule>>,
     approval_authority: Option<Arc<rua_security::ApprovalAuthority>>,
@@ -490,12 +490,19 @@ impl ConversationInputIntake {
             Arc<crate::services::active_stream_broadcast::ActiveStreamBroadcastHub>,
         >,
         remote_input_delivery: RemoteConversationInputDelivery,
+        agent_service: Arc<crate::services::agent_manager::AgentManager>,
+        conversation_authority: Arc<ConversationAuthority>,
     ) -> Self {
+        conversation_authority
+            .bind_handoff_admission(session_sync.rua_root(), sync_device.clone());
+        let chat_configuration_state = Arc::new(Default::default());
+        conversation_authority
+            .install_chat_configuration_state(Arc::downgrade(&chat_configuration_state));
         Self {
             chat_service,
             streams,
             registry,
-            agent_service: None,
+            agent_service,
             provider_manager: None,
             provider_cells: None,
             session_sync,
@@ -504,7 +511,8 @@ impl ConversationInputIntake {
             active_stream_broadcast_hub,
             remote_input_delivery,
             history_sync_tx: None,
-            conversation_authority: None,
+            task_watch_wake_receipts: conversation_authority.runtime_observation_receipts(),
+            conversation_authority,
             project_catalog: None,
             security: None,
             approval_authority: None,
@@ -512,19 +520,10 @@ impl ConversationInputIntake {
             task_runtime: None,
             task_notifications: None,
             product_hooks: None,
-            chat_configuration_state: Arc::new(Default::default()),
+            chat_configuration_state,
             candidate_completion_runtime: None,
-            task_watch_wake_receipts: TaskWatchWakeReceipts::default(),
             collaboration: None,
         }
-    }
-
-    pub fn with_agent_service(
-        mut self,
-        agent_service: Arc<crate::services::agent_manager::AgentManager>,
-    ) -> Self {
-        self.agent_service = Some(agent_service);
-        self
     }
 
     pub fn with_provider_manager(
@@ -537,14 +536,6 @@ impl ConversationInputIntake {
 
     pub fn with_provider_cells(mut self, provider_cells: Arc<rua_provider::ProviderCells>) -> Self {
         self.provider_cells = Some(provider_cells);
-        self
-    }
-
-    pub fn with_conversation_authority(mut self, authority: Arc<ConversationAuthority>) -> Self {
-        authority.bind_handoff_admission(self.session_sync.rua_root(), self.sync_device.clone());
-        authority.install_chat_configuration_state(Arc::downgrade(&self.chat_configuration_state));
-        self.task_watch_wake_receipts = authority.runtime_observation_receipts();
-        self.conversation_authority = Some(authority);
         self
     }
 
@@ -654,9 +645,7 @@ impl ConversationInputIntake {
 
     pub(crate) async fn publish_background_work(&self, address: &ChatAddress) {
         let root = self.session_sync.rua_root();
-        let Some(authority) = self.conversation_authority.as_ref() else {
-            return;
-        };
+        let authority = &self.conversation_authority;
         let scope = ChatStore::resolve(root, address.clone());
         if let Ok(Some(header)) = rua_session::WorkspaceSessionStore::new(scope.root())
             .load_chat_header(address.chat_id().as_str())
@@ -748,10 +737,7 @@ impl ConversationInputIntake {
         }
 
         if notification.projection == rua_task::TaskLiveOutputProjection::ActivityOnly {
-            let authority = self
-                .conversation_authority
-                .as_ref()
-                .ok_or("Conversation Authority is unavailable")?;
+            let authority = &self.conversation_authority;
             let gate = authority.transition_gate(&address);
             let _transition = gate.lock().await;
             let (source, _) = self
@@ -887,10 +873,7 @@ impl ConversationInputIntake {
                 .suppressed
         {
             let address = &record.spec.owner.chat_address;
-            let authority = self
-                .conversation_authority
-                .as_ref()
-                .ok_or("Conversation Authority is unavailable")?;
+            let authority = &self.conversation_authority;
             let gate = authority.transition_gate(address);
             let _transition = gate.lock().await;
             let turns = store
@@ -1067,10 +1050,7 @@ impl ConversationInputIntake {
             note.payload,
             rua_session::RuntimeNotePayload::TaskAttemptTerminal(_)
         );
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         // Claim the observation before waiting for the Chat transition gate. An
         // overlapping delivery of the same observation joins this receipt instead
         // of admitting a second copy, so both callers observe one acknowledgement.
@@ -1222,10 +1202,7 @@ impl ConversationInputIntake {
         &self,
         agent_id: &str,
     ) -> Result<rua_chat::TurnAgentAssignment, String> {
-        let service = self
-            .agent_service
-            .as_ref()
-            .ok_or_else(|| "Agent configuration service is unavailable".to_string())?;
+        let service = &self.agent_service;
         let agent = service
             .get_agent(agent_id)
             .await
@@ -1238,16 +1215,12 @@ impl ConversationInputIntake {
         &self,
         agent_id: &str,
     ) -> Result<rua_chat::TurnAgentAssignment, String> {
-        let Some(service) = self.agent_service.as_ref() else {
-            return Ok(runtime_turn_agent_assignment(agent_id));
-        };
-        let Some(agent) = service
+        let agent = self
+            .agent_service
             .get_agent(agent_id)
             .await
             .map_err(|error| error.to_string())?
-        else {
-            return Ok(runtime_turn_agent_assignment(agent_id));
-        };
+            .ok_or_else(|| format!("Agent not found: {agent_id}"))?;
         crate::services::console_chat::turn_agent_assignment_from_agent(&agent)
     }
 
@@ -1267,13 +1240,11 @@ impl ConversationInputIntake {
             .security
             .as_ref()
             .ok_or("Security module unavailable")?;
-        let agent = match self.agent_service.as_ref() {
-            Some(service) => service
-                .get_agent(&assignment.agent_id)
-                .await
-                .map_err(|error| error.to_string())?,
-            None => None,
-        };
+        let agent = self
+            .agent_service
+            .get_agent(&assignment.agent_id)
+            .await
+            .map_err(|error| error.to_string())?;
         crate::services::chat_configuration_capture::capture_chat_configuration(
             &runtime,
             security,
@@ -1559,10 +1530,7 @@ impl ConversationInputIntake {
             reason: "history_mutation_unavailable".into(),
             detail,
         };
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| reject("Conversation Authority is unavailable".into()))?;
+        let authority = &self.conversation_authority;
         let guard = authority
             .transition_gate(&target.address)
             .lock_owned()
@@ -1603,12 +1571,7 @@ impl ConversationInputIntake {
             .await
             .map_err(|detail| reject("chat_unavailable", detail))?;
 
-        let authority = self.conversation_authority.as_ref().ok_or_else(|| {
-            reject(
-                "conversation_authority_unavailable",
-                "target Conversation Authority is unavailable".to_string(),
-            )
-        })?;
+        let authority = &self.conversation_authority;
         let mut meta = crate::services::conversation_authority_target::load_chat_control_meta(
             &target.scope_root,
             target.address.chat_id().as_str(),
@@ -2640,13 +2603,16 @@ impl ConversationInputIntake {
                         "chat is already in ACP passthrough mode".to_string(),
                     ));
                 }
-                if let Some(authority) = self.conversation_authority.as_ref() {
-                    if authority.active_turn(&target.address).await.is_some() {
-                        return Err(reject(
-                            "chat_active_turn",
-                            "cannot enter ACP mode while the chat has an active turn".to_string(),
-                        ));
-                    }
+                if self
+                    .conversation_authority
+                    .active_turn(&target.address)
+                    .await
+                    .is_some()
+                {
+                    return Err(reject(
+                        "chat_active_turn",
+                        "cannot enter ACP mode while the chat has an active turn".to_string(),
+                    ));
                 }
                 let requested_cwd = project_cwd
                     .or_else(|| {
@@ -2801,15 +2767,14 @@ impl ConversationInputIntake {
                             .iter()
                             .any(|option| option.option_id == option_id)
                     {
-                        if let Some(authority) = self.conversation_authority.as_ref() {
-                            let _ = authority
-                                .transition_active_turn_phase(
-                                    &target.address,
-                                    None,
-                                    crate::services::conversation_authority::ConversationActiveTurnPhase::RunningTool,
-                                )
-                                .await;
-                        }
+                        let _ = self
+                            .conversation_authority
+                            .transition_active_turn_phase(
+                                &target.address,
+                                None,
+                                crate::services::conversation_authority::ConversationActiveTurnPhase::RunningTool,
+                            )
+                            .await;
                     }
                 }
                 let request = relay
@@ -2856,10 +2821,7 @@ impl ConversationInputIntake {
         if placement.device_id != device_id {
             return Err("Changing the execution Device requires an authority handoff".into());
         }
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority is unavailable")?;
+        let authority = &self.conversation_authority;
         use crate::services::project_chat::ChatAgentSwitchBlocker;
         let mut state = crate::services::project_chat::chat_agent_state_from_header(
             address, &header, true, authority, approvals,
@@ -2954,10 +2916,7 @@ impl ConversationInputIntake {
         let scope_root = ChatStore::resolve(self.session_sync.rua_root(), address.clone())
             .root()
             .to_path_buf();
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority is unavailable")?;
+        let authority = &self.conversation_authority;
         let approvals = self
             .approval_authority
             .as_ref()
@@ -2992,8 +2951,6 @@ impl ConversationInputIntake {
         }
         let selected_agent = self
             .agent_service
-            .as_ref()
-            .ok_or("Agent configuration service is unavailable")?
             .get_agent(selected_agent_id)
             .await
             .map_err(|e| e.to_string())?
@@ -3068,19 +3025,14 @@ impl ConversationInputIntake {
         address: &ChatAddress,
     ) -> Result<crate::services::project_chat::ChatAgentState, String> {
         let header = self.chat_header(address).await?;
-        let selected_agent_available = match self.agent_service.as_ref() {
-            Some(service) => service
-                .get_agent(&header.agent_id)
-                .await
-                .ok()
-                .flatten()
-                .is_some_and(|agent| agent.enabled),
-            None => false,
-        };
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let selected_agent_available = self
+            .agent_service
+            .get_agent(&header.agent_id)
+            .await
+            .ok()
+            .flatten()
+            .is_some_and(|agent| agent.enabled);
+        let authority = &self.conversation_authority;
         let approval_authority = self
             .approval_authority
             .as_ref()
@@ -3213,10 +3165,7 @@ impl ConversationInputIntake {
             return Err("Project is no longer active".into());
         }
         let address = ChatAddress::new(chat_id);
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation authority unavailable")?;
+        let authority = &self.conversation_authority;
         let gate = authority.transition_gate(&address);
         let transition = gate.lock().await;
         let header = rua_session::WorkspaceSessionStore::new(scope_root)
@@ -3361,19 +3310,13 @@ impl ConversationInputIntake {
         let scope_root = ChatStore::resolve(data_dir, address.clone())
             .root()
             .to_path_buf();
-        let configuration_gate = self
-            .conversation_authority
-            .as_ref()
-            .map(|authority| authority.transition_gate(&address));
-        let _transition = match configuration_gate.as_ref() {
-            Some(gate) => Some(gate.lock().await),
-            None => None,
-        };
+        let configuration_gate = self.conversation_authority.transition_gate(&address);
+        let _transition = configuration_gate.lock().await;
         let configuration_changed = update.collaboration_mode.is_some();
         if configuration_changed {
-            if let Some(authority) = self.conversation_authority.as_ref() {
-                authority.ensure_handoff_admission_locked(&address).await?;
-            }
+            self.conversation_authority
+                .ensure_handoff_admission_locked(&address)
+                .await?;
             let selection =
                 crate::services::project_chat::load_chat_agent_selection(&scope_root, chat_id)
                     .await?;
@@ -3491,9 +3434,7 @@ impl ConversationInputIntake {
             .map(crate::services::project_chat::selection_from_header)
             .transpose()
             .map_err(ProjectChatDeleteError::Failed)?;
-        let authority = self.conversation_authority.as_ref().ok_or_else(|| {
-            ProjectChatDeleteError::Failed("Conversation Authority is unavailable".to_string())
-        })?;
+        let authority = &self.conversation_authority;
         let approval_authority = self.approval_authority.as_ref().ok_or_else(|| {
             ProjectChatDeleteError::Failed("Approval Authority is unavailable".to_string())
         })?;
@@ -3755,10 +3696,7 @@ impl ConversationInputIntake {
         scope_root: &Path,
         addresses: &[ChatAddress],
     ) -> Result<ProjectPermanentDeleteResult, String> {
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         let approvals = self
             .approval_authority
             .as_ref()
@@ -3899,9 +3837,7 @@ impl ConversationInputIntake {
         chats: &[(ChatAddress, rua_session::ChatSessionHeader)],
     ) -> Result<ProjectLifecycleImpact, String> {
         crate::services::project_lifecycle::inspect_project_work(
-            self.conversation_authority
-                .as_deref()
-                .ok_or("Conversation Authority is unavailable")?,
+            &self.conversation_authority,
             self.approval_authority
                 .as_deref()
                 .ok_or("Approval Authority is unavailable")?,
@@ -3915,10 +3851,7 @@ impl ConversationInputIntake {
         &self,
         chats: &[(ChatAddress, rua_session::ChatSessionHeader)],
     ) -> Result<(), String> {
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         let approvals = self
             .approval_authority
             .as_ref()
@@ -3971,10 +3904,7 @@ impl ConversationInputIntake {
             .project_catalog
             .as_ref()
             .ok_or_else(|| "Project Catalog is unavailable".to_string())?;
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         let approval_authority = self
             .approval_authority
             .as_ref()
@@ -4099,10 +4029,7 @@ impl ConversationInputIntake {
         &self,
         address: &ChatAddress,
     ) -> Option<ConversationActiveTurn> {
-        self.conversation_authority
-            .as_ref()?
-            .active_turn(address)
-            .await
+        self.conversation_authority.active_turn(address).await
     }
 
     pub(crate) async fn stop_collaboration_turn(
@@ -4111,10 +4038,7 @@ impl ConversationInputIntake {
         turn_id: &str,
         authority_epoch: ConversationAuthorityEpoch,
     ) -> Result<Option<Vec<String>>, String> {
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         let gate = authority.transition_gate_at(address);
         let _transition = gate.lock().await;
         let stopped = authority
@@ -4154,10 +4078,7 @@ impl ConversationInputIntake {
         turn_id: &str,
         authority_epoch: ConversationAuthorityEpoch,
     ) -> Result<bool, String> {
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority is unavailable")?;
+        let authority = &self.conversation_authority;
         let gate = authority.transition_gate_at(&target.address);
         let _transition = gate.lock().await;
         if authority
@@ -4187,10 +4108,8 @@ impl ConversationInputIntake {
         address: &ChatAddress,
     ) -> Result<(), String> {
         let _ = self.request_local_stop_for(address).await;
-        if let Some(authority) = self.conversation_authority.as_ref() {
-            authority.clear_queue(address).await;
-            let _ = authority.finish_active_turn(address).await;
-        }
+        self.conversation_authority.clear_queue(address).await;
+        let _ = self.conversation_authority.finish_active_turn(address).await;
         self.clear_approvals_for_address(address).await;
         rua_tool::extended::ask_user::AskUserService::global()
             .clear_by_session(address.chat_id().as_str())
@@ -4205,9 +4124,7 @@ impl ConversationInputIntake {
     }
 
     async fn request_local_stop_for(&self, address: &ChatAddress) -> bool {
-        let Some(authority) = self.conversation_authority.as_ref() else {
-            return false;
-        };
+        let authority = &self.conversation_authority;
         let Some(active_turn) = authority.active_turn(address).await else {
             return authority.pause_queued_inputs(address).await;
         };
@@ -4246,7 +4163,6 @@ impl ConversationInputIntake {
         chat_id: &str,
     ) -> Option<ConversationActiveTurn> {
         self.conversation_authority
-            .as_ref()?
             .request_interjection(&rua_core::ChatAddress::new(chat_id))
             .await
     }
@@ -4500,18 +4416,13 @@ impl ConversationInputIntake {
                 }
             }
         };
-        if first_submission {
-            if let Some(authority) = self.conversation_authority.as_ref() {
-                if authority.active_turn(&address).await.is_some() {
-                    return ConversationInputDeliveryOutcome::Rejected {
-                        detail:
-                            "active turn exists without durable Conversation Authority Placement"
-                                .to_string(),
-                        target_device_id: None,
-                        failure_kind: Some("business".to_string()),
-                    };
-                }
-            }
+        if first_submission && self.conversation_authority.active_turn(&address).await.is_some() {
+            return ConversationInputDeliveryOutcome::Rejected {
+                detail: "active turn exists without durable Conversation Authority Placement"
+                    .to_string(),
+                target_device_id: None,
+                failure_kind: Some("business".to_string()),
+            };
         }
         let first_submission_placement = if first_submission {
             let Some(local_device_id) = local_device_id.as_deref() else {
@@ -5247,9 +5158,7 @@ impl ConversationInputIntake {
                 .insert(rua_chat::TURN_THINKING_KEY.to_string(), turn_thinking);
         }
 
-        let Some(authority) = self.conversation_authority.as_ref() else {
-            return reject("Conversation Authority is unavailable".to_string());
-        };
+        let authority = &self.conversation_authority;
         let key = StreamKey::new(CONSOLE_CHANNEL_ID, address.clone(), Priority::Normal);
         let (driver, driver_detail) = self
             .conversation_driver_for(
@@ -5498,10 +5407,7 @@ impl ConversationInputIntake {
             )
             .await;
         }
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         let key = StreamKey::new(CONSOLE_CHANNEL_ID, target.address.clone(), Priority::Normal);
         match authority
             .request_send_now(
@@ -5552,10 +5458,7 @@ impl ConversationInputIntake {
         crate::services::conversation_authority_placement::ConversationAuthorityPlacement,
         String,
     > {
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         verify_and_observe_authority_redirect(
             &self.session_sync.rua_root().join("chats"),
             authority,
@@ -5594,10 +5497,7 @@ impl ConversationInputIntake {
         scope_root: &Path,
         binding: AcpBindingMetadata,
     ) -> Result<ChatMetadataRecord, String> {
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         let record = authority
             .enter_acp(None, scope_root, address, agent_id, binding)
             .await
@@ -5804,10 +5704,7 @@ impl ConversationInputIntake {
         agent_id: &str,
         scope_root: &Path,
     ) -> Result<Option<ChatMetadataRecord>, String> {
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         let record = authority
             .exit_acp(None, scope_root, address, agent_id)
             .await
@@ -6238,13 +6135,7 @@ impl ConversationInputIntake {
         &self,
         agent_id: &str,
     ) -> rua_core::Result<serde_json::Value> {
-        let agent_service =
-            self.agent_service
-                .as_ref()
-                .ok_or_else(|| rua_core::RuaError::Runtime {
-                    message: "target Agent service is unavailable".to_string(),
-                })?;
-        let detail = agent_service.get_agent(agent_id).await?.ok_or_else(|| {
+        let detail = self.agent_service.get_agent(agent_id).await?.ok_or_else(|| {
             rua_core::RuaError::NotFound {
                 resource: "agent".to_string(),
                 id: agent_id.to_string(),
@@ -6288,10 +6179,7 @@ impl ConversationInputIntake {
         agent_id: &str,
         scope_root: &Path,
     ) -> Result<Option<crate::services::product_hooks::ChatHookConfiguration>, String> {
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority unavailable")?;
+        let authority = &self.conversation_authority;
         let gate = authority.transition_gate(address);
         let _transition = gate.lock().await;
         self.load_chat_configuration_locked(address, agent_id, scope_root)
@@ -6419,9 +6307,6 @@ impl ConversationInputIntake {
     ) -> Result<serde_json::Value, String> {
         use crate::services::product_hooks::ChatConfigurationPreview;
 
-        self.conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority unavailable")?;
         let operation = ChatConfigurationUpdate::begin(self, address, agent_id, scope_root).await?;
         let current = operation.current().cloned().ok_or("Chat not found")?;
         let store = rua_session::WorkspaceSessionStore::new(scope_root);
@@ -6594,13 +6479,8 @@ impl ConversationInputIntake {
         scope_root: &Path,
         running: serde_json::Value,
     ) -> rua_core::Result<AppliedAgentRunningConfig> {
-        let agent_service =
-            self.agent_service
-                .as_ref()
-                .ok_or_else(|| rua_core::RuaError::Runtime {
-                    message: "target Agent service is unavailable".to_string(),
-                })?;
-        let detail = agent_service
+        let detail = self
+            .agent_service
             .update_agent(
                 agent_id,
                 crate::endpoints::dto::AgentUpdate {
@@ -6630,7 +6510,8 @@ impl ConversationInputIntake {
             running,
             agent: serde_json::to_value(detail).unwrap_or_default(),
         };
-        if let Some(authority) = self.conversation_authority.as_ref() {
+        {
+            let authority = &self.conversation_authority;
             let meta = crate::services::conversation_authority_target::load_chat_control_meta(
                 scope_root,
                 address.chat_id().as_str(),
@@ -6661,10 +6542,7 @@ impl ConversationInputIntake {
             .get_or_create(agent_id)
             .await
             .map_err(|error| error.to_string())?;
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or_else(|| "Conversation Authority is unavailable".to_string())?;
+        let authority = &self.conversation_authority;
         let workspace_dir = runtime.chat_workspace_dir();
         let record = authority
             .switch_authority(
@@ -6903,13 +6781,7 @@ impl ConversationInputIntake {
             }
         };
         let key = StreamKey::new(CONSOLE_CHANNEL_ID, address.clone(), Priority::Normal);
-        let Some(authority) = self.conversation_authority.as_ref() else {
-            return ConversationInputDeliveryOutcome::Rejected {
-                detail: "Conversation Authority is unavailable".to_string(),
-                target_device_id: Some(route_target.device_id.to_string()),
-                failure_kind: Some("business".to_string()),
-            };
-        };
+        let authority = &self.conversation_authority;
         let (driver, driver_detail) = if let Some(first) = first_submission.as_ref() {
             (
                 ConversationDriverKind::Rua,
@@ -7082,10 +6954,7 @@ impl ConversationInputIntake {
         let _resource_admission = self.project_work_admission(&execution.address).await?;
         self.validate_collaboration_project(&execution.address)
             .await?;
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority unavailable")?;
+        let authority = &self.conversation_authority;
         let address = execution.address.clone();
         let key = StreamKey::new(CONSOLE_CHANNEL_ID, address.clone(), Priority::Normal);
         self.attach_chat_configuration(
@@ -7231,8 +7100,7 @@ impl ConversationInputIntake {
         let panic_conversation_authority = self.conversation_authority.clone();
         let approval_authority = self.approval_authority.clone();
         let active_stream_broadcast_hub = self.active_stream_broadcast_hub.clone();
-        let session_sync_for_producer = Some(self.session_sync.clone());
-        let remote_input_delivery = Some(self.remote_input_delivery.clone());
+        let remote_input_delivery = self.remote_input_delivery.clone();
         let candidate_completion_runtime = self.candidate_completion_runtime.clone();
         let task_watch_wake_receipts = self.task_watch_wake_receipts.clone();
         let panic_task_watch_wake_receipts = self.task_watch_wake_receipts.clone();
@@ -7257,7 +7125,7 @@ impl ConversationInputIntake {
                 conversation_authority,
                 approval_authority,
                 candidate_completion_runtime,
-                session_sync_for_producer,
+                session_sync.clone(),
                 remote_input_delivery,
                 task_watch_wake_receipts,
             ))
@@ -7291,7 +7159,7 @@ impl ConversationInputIntake {
         scope_root: &std::path::Path,
         address: &ChatAddress,
     ) -> Option<Box<crate::services::conversation_authority::ConversationControlView>> {
-        let authority = self.conversation_authority.as_ref()?;
+        let authority = &self.conversation_authority;
         let meta = crate::services::conversation_authority_target::load_chat_control_meta(
             scope_root,
             address.chat_id().as_str(),
@@ -7579,7 +7447,8 @@ impl ConversationInputIntake {
                     .map_err(|error| error.to_string())?;
             }
             if acceptance.turn_status == "in_progress" {
-                if let Some(authority) = self.conversation_authority.as_ref() {
+                let authority = &self.conversation_authority;
+                {
                     if authority.active_turn(&request.address).await.is_none() {
                         let key = StreamKey::new(
                             CONSOLE_CHANNEL_ID,
@@ -7729,7 +7598,8 @@ impl ConversationInputIntake {
             request.address.clone(),
             Priority::Normal,
         );
-        if let Some(authority) = self.conversation_authority.as_ref() {
+        {
+            let authority = &self.conversation_authority;
             let (driver, driver_detail) = self
                 .conversation_driver_for(
                     &request.agent_id,
@@ -7930,7 +7800,6 @@ impl ConversationInputIntake {
                     .await,
             ));
         }
-        Err("Conversation Authority is unavailable".to_string())
     }
 
     async fn remote_input_ack_control(
@@ -8189,7 +8058,7 @@ pub struct PanickedConsoleProducerContext {
     pub panic_streams: Arc<ActiveStreamRegistry>,
     pub panic_workspace_registry: Arc<dyn rua_workspace::WorkspaceRegistry>,
     pub session_sync: SessionSyncEmitter,
-    pub panic_conversation_authority: Option<Arc<ConversationAuthority>>,
+    pub panic_conversation_authority: Arc<ConversationAuthority>,
     pub panic_agent_id: String,
     pub panic_chat_id: String,
     pub panic_scope_root: PathBuf,
@@ -8228,7 +8097,7 @@ pub async fn finalize_panicked_console_producer(ctx: PanickedConsoleProducerCont
             &panic_chat_id,
             &turn_id,
             &error,
-            None,
+            Some(&session_sync),
         )
         .await
         {
@@ -8245,19 +8114,15 @@ pub async fn finalize_panicked_console_producer(ctx: PanickedConsoleProducerCont
                 .await;
         }
     }
-    if let Some(authority) = panic_conversation_authority {
-        authority
-            .finish_producer(
-                panic_streams.as_ref(),
-                &panic_key,
-                producer_id,
-                &panic_key.address,
-                true,
-            )
-            .await;
-    } else {
-        panic_streams.mark_completed(&panic_key, producer_id).await;
-    }
+    panic_conversation_authority
+        .finish_producer(
+            panic_streams.as_ref(),
+            &panic_key,
+            producer_id,
+            &panic_key.address,
+            true,
+        )
+        .await;
     panic_streams
         .push_event_keyed(
             &panic_key,
@@ -8283,17 +8148,6 @@ pub(crate) fn panic_payload_message(payload: &(dyn std::any::Any + Send)) -> Str
         .or_else(|| payload.downcast_ref::<&str>().copied())
         .unwrap_or("unknown panic")
         .to_string()
-}
-
-fn runtime_turn_agent_assignment(agent_id: &str) -> rua_chat::TurnAgentAssignment {
-    rua_chat::TurnAgentAssignment {
-        agent_id: agent_id.to_string(),
-        agent_name: agent_id.to_string(),
-        assigned_at: chrono::Utc::now().to_rfc3339(),
-        system_prompt: None,
-        system_prompt_files: Vec::new(),
-        disabled_tools: Vec::new(),
-    }
 }
 
 pub(crate) fn build_input_payload(request: &ConsoleChatRequest) -> ConversationInputPayload {

@@ -214,10 +214,7 @@ impl ConversationInputIntake {
                     &record,
                     &handoff_id,
                 )?;
-                let authority = self
-                    .conversation_authority
-                    .as_ref()
-                    .ok_or("Conversation Authority unavailable")?;
+                let authority = &self.conversation_authority;
                 let _gate = authority.transition_gate(address).lock_owned().await;
                 let record = store
                     .abort_chat_handoff(address.chat_id().as_str(), &handoff_id)
@@ -313,10 +310,7 @@ impl ConversationInputIntake {
     }
 
     async fn check_handoff_idle(&self, address: &ChatAddress) -> Result<(), String> {
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority unavailable")?;
+        let authority = &self.conversation_authority;
         let approvals = self
             .approval_authority
             .as_ref()
@@ -363,10 +357,7 @@ impl ConversationInputIntake {
         selection: ExecutionDirectorySelection,
     ) -> Result<ChatHandoffResponse, String> {
         let _project = self.project_work_admission(address).await?;
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority unavailable")?;
+        let authority = &self.conversation_authority;
         let approvals = self
             .approval_authority
             .as_ref()
@@ -507,10 +498,7 @@ impl ConversationInputIntake {
         record: ChatHandoffRecord,
     ) -> Result<ChatHandoffResponse, String> {
         let next: ConversationAuthorityPlacement = decode(&record.new_placement)?;
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority unavailable")?;
+        let authority = &self.conversation_authority;
         let store = self.handoff_store(address);
         let chat_id = address.chat_id().as_str();
         let response = match self
@@ -564,9 +552,7 @@ impl ConversationInputIntake {
     }
 
     async fn abort_handoff_preparation(&self, address: &ChatAddress, record: &ChatHandoffRecord) {
-        let Some(authority) = self.conversation_authority.as_ref() else {
-            return;
-        };
+        let authority = &self.conversation_authority;
         let _gate = authority.transition_gate(address).lock_owned().await;
         if self
             .handoff_store(address)
@@ -699,10 +685,7 @@ impl ConversationInputIntake {
         )
         .map_err(|e| e.to_string())?;
         {
-            let authority = self
-                .conversation_authority
-                .as_ref()
-                .ok_or("Conversation Authority unavailable")?;
+            let authority = &self.conversation_authority;
             let _gate = authority.transition_gate(address).lock_owned().await;
             requirements.queue_paused = authority.is_queue_drain_paused(address).await;
             *record = store
@@ -854,10 +837,7 @@ impl ConversationInputIntake {
             .get_or_create(&requirements.agent_id)
             .await
             .map_err(|error| error.to_string())?;
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority unavailable")?;
+        let authority = &self.conversation_authority;
         let _gate = authority.transition_gate(address).lock_owned().await;
         self.check_handoff_idle(address).await?;
         let header = self.chat_header(address).await?;
@@ -972,10 +952,7 @@ impl ConversationInputIntake {
         id: &str,
     ) -> Result<ChatHandoffResponse, String> {
         let store = self.handoff_store(address);
-        let authority = self
-            .conversation_authority
-            .as_ref()
-            .ok_or("Conversation Authority unavailable")?;
+        let authority = &self.conversation_authority;
         let _gate = authority.transition_gate(address).lock_owned().await;
         let record = store
             .load_chat_handoff(address.chat_id().as_str())

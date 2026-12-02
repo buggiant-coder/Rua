@@ -1250,26 +1250,25 @@ impl AppState {
             let _ = workspace_context_ref.session_replication_hook.set(hook);
         }
 
-        let console_chat: Arc<ConsoleChatService> = Arc::new({
-            let mut svc = ConsoleChatService::new(
+        let console_chat: Arc<ConsoleChatService> = Arc::new(
+            ConsoleChatService::new(
                 Arc::clone(&workspace_registry),
                 Arc::clone(&streams),
                 Arc::clone(&sync_device_cell),
                 profile.to_string(),
+                Arc::clone(&agent_service),
+                session_sync_emitter.clone(),
+                Arc::clone(&conversation_authority),
             )
             .with_push_store(push_store.clone())
-            .with_agent_service(Arc::clone(&agent_service))
             .with_provider_manager(Arc::clone(&provider_manager))
-            .with_conversation_authority(Arc::clone(&conversation_authority))
             .with_acp_chat_registry(Arc::clone(&acp_chat_registry))
             .with_tool_config_context(
                 Arc::clone(&agent_tools_cells),
                 device_key_bytes,
                 Arc::clone(&tool_catalog),
-            );
-            svc = svc.with_session_sync_emitter(session_sync_emitter.clone());
-            svc
-        });
+            ),
+        );
 
         let chat_service: Arc<UsageRecordingChatService> =
             Arc::new(UsageRecordingChatService::new(console_chat));
@@ -1288,11 +1287,11 @@ impl AppState {
                     Arc::clone(&device_network_cell),
                     data_dir.clone(),
                 ),
+                Arc::clone(&agent_service),
+                Arc::clone(&conversation_authority),
             )
-            .with_agent_service(Arc::clone(&agent_service))
             .with_provider_manager(Arc::clone(&provider_manager))
             .with_provider_cells(Arc::clone(&provider_cells))
-            .with_conversation_authority(Arc::clone(&conversation_authority))
             .with_collaboration_binding(Arc::clone(&collaboration_binding))
             .with_product_hooks(Arc::clone(&product_hooks))
             .with_candidate_completion_runtime(candidate_completion_runtime)
@@ -2224,11 +2223,11 @@ impl AppState {
                         Arc::clone(&self.device_network),
                         self.rua_root.clone(),
                     ),
+                    Arc::clone(&self.agent_service),
+                    Arc::clone(&self.conversation_authority),
                 )
-                .with_agent_service(Arc::clone(&self.agent_service))
                 .with_provider_manager(Arc::clone(&self.provider_manager))
                 .with_provider_cells(Arc::clone(&self.provider_cells))
-                .with_conversation_authority(Arc::clone(&self.conversation_authority))
                 .with_collaboration_binding(Arc::clone(&collaboration_binding))
                 .with_product_hooks(Arc::clone(&self.product_hooks))
                 .with_project_runtime(

@@ -273,11 +273,11 @@ fn chat_model_slot_from_active_turn_detail(
 }
 
 async fn chat_model_slot_from_conversation_authority(
-    authority: Option<&Arc<ConversationAuthority>>,
+    authority: &Arc<ConversationAuthority>,
     _agent_id: &str,
     chat_id: &str,
 ) -> Option<serde_json::Value> {
-    let active_turn = authority?.active_turn(&ChatAddress::new(chat_id)).await?;
+    let active_turn = authority.active_turn(&ChatAddress::new(chat_id)).await?;
     chat_model_slot_from_active_turn_detail(active_turn.driver_detail.as_ref()?)
 }
 
@@ -956,11 +956,11 @@ pub async fn clear_pending_action_snapshot(
 pub struct ConsoleChatService {
     streams: Arc<ActiveStreamRegistry>,
     push_store: Option<PushMessageStore>,
-    agent_service: Option<Arc<AgentManager>>,
+    agent_service: Arc<AgentManager>,
     registry: Arc<dyn rua_workspace::WorkspaceRegistry>,
     sync_device: Arc<std::sync::RwLock<Option<Arc<rua_sync::identity::DeviceIdentity>>>>,
     host_profile: String,
-    session_sync: Option<SessionSyncEmitter>,
+    session_sync: SessionSyncEmitter,
 
     acp_chat_registry: Option<Arc<crate::services::acp_chat_registry::AcpChatRegistry>>,
     tool_config_cells: Option<Arc<rua_tool::AgentToolsCells>>,
@@ -968,7 +968,7 @@ pub struct ConsoleChatService {
     tool_catalog: Option<Arc<serde_json::Map<String, serde_json::Value>>>,
 
     provider_manager: Option<Arc<rua_provider::manager::ProviderManager>>,
-    conversation_authority: Option<Arc<ConversationAuthority>>,
+    conversation_authority: Arc<ConversationAuthority>,
 }
 
 #[derive(Clone)]
@@ -1316,21 +1316,24 @@ impl ConsoleChatService {
         streams: Arc<ActiveStreamRegistry>,
         sync_device: Arc<std::sync::RwLock<Option<Arc<rua_sync::identity::DeviceIdentity>>>>,
         host_profile: impl Into<String>,
+        agent_service: Arc<AgentManager>,
+        session_sync: SessionSyncEmitter,
+        conversation_authority: Arc<ConversationAuthority>,
     ) -> Self {
         Self {
             streams,
             push_store: None,
-            agent_service: None,
+            agent_service,
             registry,
             sync_device,
             host_profile: host_profile.into(),
-            session_sync: None,
+            session_sync,
             acp_chat_registry: None,
             tool_config_cells: None,
             tool_config_device_key: None,
             tool_catalog: None,
             provider_manager: None,
-            conversation_authority: None,
+            conversation_authority,
         }
     }
 
@@ -1339,11 +1342,6 @@ impl ConsoleChatService {
         provider_manager: Arc<rua_provider::manager::ProviderManager>,
     ) -> Self {
         self.provider_manager = Some(provider_manager);
-        self
-    }
-
-    pub fn with_conversation_authority(mut self, authority: Arc<ConversationAuthority>) -> Self {
-        self.conversation_authority = Some(authority);
         self
     }
 
@@ -1357,16 +1355,6 @@ impl ConsoleChatService {
 
     pub fn with_push_store(mut self, store: PushMessageStore) -> Self {
         self.push_store = Some(store);
-        self
-    }
-
-    pub fn with_agent_service(mut self, svc: Arc<AgentManager>) -> Self {
-        self.agent_service = Some(svc);
-        self
-    }
-
-    pub fn with_session_sync_emitter(mut self, emitter: SessionSyncEmitter) -> Self {
-        self.session_sync = Some(emitter);
         self
     }
 
@@ -3238,7 +3226,7 @@ impl ConsoleChatService {
         let sync_device = Arc::clone(&self.sync_device);
         let host_profile = self.host_profile.clone();
         let session_sync = self.session_sync.clone();
-        let device_context_data_dir = session_sync.as_ref().map(|sync| sync.data_dir.clone());
+        let device_context_data_dir = Some(session_sync.data_dir.clone());
         let tool_config_cells = self.tool_config_cells.clone();
         let tool_config_device_key = self.tool_config_device_key;
         let tool_catalog = self.tool_catalog.clone();
@@ -3292,8 +3280,7 @@ impl ConsoleChatService {
                 .extra
                 .contains_key(rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY)
             {
-                let assignment =
-                    match resolve_turn_agent_assignment(&agent_service, &agent_id, true).await {
+                let assignment = match resolve_turn_agent_assignment(&agent_service, &agent_id).await {
                         Ok(assignment) => assignment,
                         Err(error) => {
                             let _ = tx.send(Err(error)).await;
@@ -3848,9 +3835,7 @@ impl ConsoleChatService {
                         }
                     }
                     if submitted_user_turn.is_some() {
-                        if let Some(emitter) = session_sync.as_ref() {
-                            emitter.spawn_chat_state_publication_for(&scope_root, &address, None);
-                        }
+                        session_sync.spawn_chat_state_publication_for(&scope_root, &address, None);
                     }
                 }
             }
@@ -3883,12 +3868,9 @@ impl ConsoleChatService {
                             &address,
                         ),
                     ));
-                if let Some(authority) = conversation_authority.clone() {
-                    p = p.with_conversation_authority(authority);
-                }
-                if let Some(emitter) = session_sync.clone() {
-                    p = p.with_session_sync_emitter(emitter);
-                }
+                p = p
+                    .with_conversation_authority(Arc::clone(&conversation_authority))
+                    .with_session_sync_emitter(session_sync.clone());
                 if let Some(prompt) = accounting_sys_prompt {
                     p = p.with_system_prompt(prompt);
                 }
@@ -4144,12 +4126,9 @@ impl ConsoleChatService {
                 .as_ref()
                 .map(|config| config.max_input_length.max(1) as u64);
 
-            let _history_replacement_foreground =
-                active_chat_model_identity.as_ref().and_then(|model| {
-                    conversation_authority
-                        .as_ref()
-                        .map(|authority| authority.begin_history_replacement_foreground(model))
-                });
+            let _history_replacement_foreground = active_chat_model_identity
+                .as_ref()
+                .map(|model| conversation_authority.begin_history_replacement_foreground(model));
             let mut process_stream = channel_service.process(ProcessRequest {
                 agent_id: agent_id.clone(),
                 chat_id: chat_id.clone(),
@@ -4217,7 +4196,7 @@ impl ConsoleChatService {
                                     &chat_id,
                                     turn_id,
                                     &error_detail,
-                                    None,
+                                    Some(&session_sync),
                                 )
                                 .await
                                 {
@@ -4227,11 +4206,9 @@ impl ConsoleChatService {
                                         "failed to persist conversation runtime error event"
                                     ),
                                     Ok(_) => {
-                                        if let Some(emitter) = session_sync.as_ref() {
-                                            emitter
-                                                .emit_evergreen_chat_snapshot(&scope_root, &address)
-                                                .await;
-                                        }
+                                        session_sync
+                                            .emit_evergreen_chat_snapshot(&scope_root, &address)
+                                            .await;
                                     }
                                 }
                             }
@@ -4244,13 +4221,13 @@ impl ConsoleChatService {
                                 &agent_id,
                                 &request_chat_id,
                                 pending_action,
-                                None,
+                                Some(&session_sync),
                             )
                             .await
                             {
                                 warn!(error = %e, "failed to persist pending action snapshot");
-                            } else if let Some(emitter) = session_sync.as_ref() {
-                                emitter
+                            } else {
+                                session_sync
                                     .emit_evergreen_chat_snapshot(&scope_root, &address)
                                     .await;
                             }
@@ -4287,7 +4264,7 @@ impl ConsoleChatService {
                                 &chat_id,
                                 turn_id,
                                 &e,
-                                None,
+                                Some(&session_sync),
                             )
                             .await
                             {
@@ -4297,11 +4274,9 @@ impl ConsoleChatService {
                                     "failed to persist conversation runtime failure note"
                                 ),
                                 Ok(_) => {
-                                    if let Some(emitter) = session_sync.as_ref() {
-                                        emitter
-                                            .emit_evergreen_chat_snapshot(&scope_root, &address)
-                                            .await;
-                                    }
+                                    session_sync
+                                        .emit_evergreen_chat_snapshot(&scope_root, &address)
+                                        .await;
                                 }
                             }
                         }
@@ -4425,7 +4400,7 @@ pub async fn collaboration_agent_inventory(
 }
 
 async fn resolve_agent_context(
-    agent_service: &Option<Arc<AgentManager>>,
+    agent_service: &Arc<AgentManager>,
     agent_id: &str,
 ) -> ResolvedConsoleAgentContext {
     let default = ResolvedConsoleAgentContext {
@@ -4433,11 +4408,7 @@ async fn resolve_agent_context(
         active_prompt_files: Vec::new(),
         disabled_tools: Vec::new(),
     };
-    let svc = match agent_service.as_ref() {
-        Some(s) => s,
-        None => return default,
-    };
-    let agent = match svc.get_agent(agent_id).await {
+    let agent = match agent_service.get_agent(agent_id).await {
         Ok(Some(a)) => a,
         Ok(None) => {
             warn!(agent_id, "resolve_agent_context: agent not found");
@@ -4452,36 +4423,15 @@ async fn resolve_agent_context(
 }
 
 async fn resolve_turn_agent_assignment(
-    agent_service: &Option<Arc<AgentManager>>,
+    agent_service: &Arc<AgentManager>,
     agent_id: &str,
-    allow_runtime_fallback: bool,
 ) -> std::result::Result<rua_chat::TurnAgentAssignment, String> {
-    let Some(service) = agent_service.as_ref() else {
-        return allow_runtime_fallback
-            .then(|| runtime_turn_agent_assignment(agent_id))
-            .ok_or_else(|| "Agent configuration service is unavailable".to_string());
-    };
-    let Some(agent) = service
+    let agent = agent_service
         .get_agent(agent_id)
         .await
         .map_err(|error| error.to_string())?
-    else {
-        return allow_runtime_fallback
-            .then(|| runtime_turn_agent_assignment(agent_id))
-            .ok_or_else(|| format!("Agent not found: {agent_id}"));
-    };
+        .ok_or_else(|| format!("Agent not found: {agent_id}"))?;
     turn_agent_assignment_from_agent(&agent)
-}
-
-fn runtime_turn_agent_assignment(agent_id: &str) -> rua_chat::TurnAgentAssignment {
-    rua_chat::TurnAgentAssignment {
-        agent_id: agent_id.to_string(),
-        agent_name: agent_id.to_string(),
-        assigned_at: chrono::Utc::now().to_rfc3339(),
-        system_prompt: None,
-        system_prompt_files: Vec::new(),
-        disabled_tools: Vec::new(),
-    }
 }
 
 fn resolve_agent_context_from_detail(
@@ -4779,9 +4729,6 @@ impl ConsoleChatFacadeImpl {
     }
 
     pub fn with_conversation_authority(mut self, authority: Arc<ConversationAuthority>) -> Self {
-        self.input_intake = self
-            .input_intake
-            .with_conversation_authority(Arc::clone(&authority));
         self.live_activity = self
             .live_activity
             .with_conversation_authority(Arc::clone(&authority))
@@ -5651,13 +5598,13 @@ pub(crate) async fn drive_conversation_producer(
     active_stream_broadcast_hub: Option<
         Arc<crate::services::active_stream_broadcast::ActiveStreamBroadcastHub>,
     >,
-    conversation_authority: Option<Arc<ConversationAuthority>>,
+    conversation_authority: Arc<ConversationAuthority>,
     approval_authority: Option<Arc<rua_security::ApprovalAuthority>>,
     candidate_completion_runtime: Option<
         Arc<crate::services::candidate_completion::CandidateCompletionRuntime>,
     >,
-    session_sync: Option<SessionSyncEmitter>,
-    remote_input_delivery: Option<RemoteConversationInputDelivery>,
+    session_sync: SessionSyncEmitter,
+    remote_input_delivery: RemoteConversationInputDelivery,
     task_watch_wake_receipts: TaskWatchWakeReceipts,
 ) {
     let ConversationExecutionContext {
@@ -5685,8 +5632,8 @@ pub(crate) async fn drive_conversation_producer(
     loop {
         let mut pending = if let Some(pending) = claimed_next_input.take() {
             pending
-        } else if let Some(authority) = conversation_authority.as_ref() {
-            match authority
+        } else {
+            match conversation_authority
                 .claim_next_or_finish(streams.as_ref(), &key, producer_id, &address)
                 .await
             {
@@ -5697,9 +5644,6 @@ pub(crate) async fn drive_conversation_producer(
                     break;
                 }
             }
-        } else {
-            exit_reason = "queue-empty";
-            break;
         };
         let external_runtime_events = pending
             .extra
@@ -5781,7 +5725,7 @@ pub(crate) async fn drive_conversation_producer(
         let device_delivery = DeviceDeliveryMetadata::from_extra(&pending.extra);
         let acp_start_error = start_initial_acp(
             acp_chat_registry.as_ref(),
-            conversation_authority.as_ref().expect("producer Authority"),
+            &conversation_authority,
             &address,
             &agent_id,
             &workspace_dir,
@@ -5791,8 +5735,6 @@ pub(crate) async fn drive_conversation_producer(
         .await
         .err();
         let active_turn = conversation_authority
-            .as_ref()
-            .expect("Conversation producer requires Conversation Authority")
             .active_turn(&address)
             .await
             .expect("Conversation producer requires an Active Turn");
@@ -5835,7 +5777,7 @@ pub(crate) async fn drive_conversation_producer(
                 Some(slot) => Some(slot),
                 None => {
                     chat_model_slot_from_conversation_authority(
-                        conversation_authority.as_ref(),
+                        &conversation_authority,
                         &agent_id,
                         &chat_id,
                     )
@@ -5871,7 +5813,7 @@ pub(crate) async fn drive_conversation_producer(
                     &agent_id,
                     &chat_id,
                     turn_id,
-                    session_sync.as_ref(),
+                    Some(&session_sync),
                 )
                 .await
             } else {
@@ -5881,7 +5823,7 @@ pub(crate) async fn drive_conversation_producer(
                     &chat_id,
                     turn_id,
                     error,
-                    session_sync.as_ref(),
+                    Some(&session_sync),
                 )
                 .await
             };
@@ -5960,11 +5902,9 @@ pub(crate) async fn drive_conversation_producer(
             tokio::select! {
                 biased;
                 _ = execution_residency_heartbeat.tick() => {
-                    if let Some(authority) = conversation_authority.as_ref() {
-                        authority
-                            .refresh_execution_residency(&address)
-                            .await;
-                    }
+                    conversation_authority
+                        .refresh_execution_residency(&address)
+                        .await;
                 }
                 changed = cancel_rx_inner.changed(), if cancel_channel_open => {
                         match changed {
@@ -6028,10 +5968,8 @@ pub(crate) async fn drive_conversation_producer(
                             if let Ok(payload) = serde_json::to_string(&event) {
                                 let payload_turn_id = turn_id_from_live_user_payload(&payload);
                                 live_turn_id = live_turn_id.or(payload_turn_id.clone());
-                                if let (Some(authority), Some(turn_id)) =
-                                    (conversation_authority.as_ref(), payload_turn_id)
-                                {
-                                    let _ = authority
+                                if let Some(turn_id) = payload_turn_id {
+                                    let _ = conversation_authority
                                         .bind_turn(ConversationTurnBinding {
                                             address: address.clone(),
                                             turn_id,
@@ -6082,8 +6020,8 @@ pub(crate) async fn drive_conversation_producer(
                                     == rua_security::ApprovalTriggerSource::TargetDevice),
                             _ => false,
                         };
-                        if let Some(authority) = conversation_authority.as_ref().filter(|_| !managed_approval) {
-                            let _ = authority
+                        if !managed_approval {
+                            let _ = conversation_authority
                                 .observe_runtime_event(
                                     &address,
                                     live_turn_id.as_deref(),
@@ -6207,10 +6145,7 @@ pub(crate) async fn drive_conversation_producer(
             }
         }
         let completed_at = chrono::Utc::now().to_rfc3339();
-        let queue_drain_paused = match conversation_authority.as_ref() {
-            Some(authority) => authority.is_queue_drain_paused(&address).await,
-            None => false,
-        };
+        let queue_drain_paused = conversation_authority.is_queue_drain_paused(&address).await;
         let drain_queue = !control.is_stop() || !queue_drain_paused;
 
         if terminal_events.is_empty() {
@@ -6225,15 +6160,15 @@ pub(crate) async fn drive_conversation_producer(
             }
         }
         let terminal_handoff = if inner_exit == "stream-end" {
-            match (conversation_authority.as_ref(), live_turn_id.as_deref()) {
-                (Some(authority), Some(turn_id)) => {
+            match live_turn_id.as_deref() {
+                Some(turn_id) => {
                     let hub = active_stream_broadcast_hub.clone();
                     let publish_streams = Arc::clone(&streams);
                     let publish_key = key.clone();
                     let publish_address = address.clone();
                     let publish_stream_id = live_stream_id.clone();
                     let publish_tail = provider_terminal_payloads.clone();
-                    authority
+                    conversation_authority
                         .complete_active_turn_and_drain_queue(
                             streams.as_ref(),
                             &key,
@@ -6278,16 +6213,12 @@ pub(crate) async fn drive_conversation_producer(
                 let address = address.clone();
                 let source_device_id = device_delivery.source_device_id.clone();
                 tokio::spawn(async move {
-                    if let Some(session_sync) = session_sync.as_ref() {
-                        session_sync
-                            .emit_evergreen_chat_snapshot(&workspace_dir, &address)
-                            .await;
-                    }
-                    if let Some(remote_input_delivery) = remote_input_delivery.as_ref() {
-                        remote_input_delivery
-                            .priority_sync_to_device(&source_device_id)
-                            .await;
-                    }
+                    session_sync
+                        .emit_evergreen_chat_snapshot(&workspace_dir, &address)
+                        .await;
+                    remote_input_delivery
+                        .priority_sync_to_device(&source_device_id)
+                        .await;
                 });
             }
         }
@@ -6328,11 +6259,8 @@ pub(crate) async fn drive_conversation_producer(
             task_watch_notification_id.as_deref(),
             task_watch_observation_id.as_deref(),
         ) {
-            if let (true, Some(authority), Some(turn_id)) = (
-                turn_completed,
-                conversation_authority.as_ref(),
-                live_turn_id.as_deref(),
-            ) {
+            if let (true, Some(turn_id)) = (turn_completed, live_turn_id.as_deref()) {
+                let authority = &conversation_authority;
                 // Serialize durable completion and receipt removal with Intake's
                 // note lookup and registration. An in-memory Authority terminal
                 // alone is not restart-safe evidence that this Watch was processed.
@@ -6352,7 +6280,7 @@ pub(crate) async fn drive_conversation_producer(
                             write_runtime_note: false,
                             marker: None,
                         },
-                        session_sync.as_ref(),
+                        Some(&session_sync),
                     )
                     .await
                     .map_err(|error| error.to_string())?;
@@ -6433,22 +6361,18 @@ pub(crate) async fn drive_conversation_producer(
         reason = exit_reason,
         "console producer exiting, calling mark_completed"
     );
-    if let Some(conversation_authority) = conversation_authority.as_ref() {
-        if !authority_finished {
-            conversation_authority
-                .finish_producer(
-                    streams.as_ref(),
-                    &key,
-                    producer_id,
-                    &address,
-                    cancel_rx.borrow().is_terminal()
-                        && !cancel_rx.borrow().is_interject()
-                        && !cancel_rx.borrow().is_stop(),
-                )
-                .await;
-        }
-    } else {
-        streams.mark_completed(&key, producer_id).await;
+    if !authority_finished {
+        conversation_authority
+            .finish_producer(
+                streams.as_ref(),
+                &key,
+                producer_id,
+                &address,
+                cancel_rx.borrow().is_terminal()
+                    && !cancel_rx.borrow().is_interject()
+                    && !cancel_rx.borrow().is_stop(),
+            )
+            .await;
     }
 }
 
