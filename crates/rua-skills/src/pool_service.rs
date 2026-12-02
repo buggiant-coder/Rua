@@ -12,15 +12,18 @@ use crate::builtin::{
     builtin_signature, builtin_signatures, builtin_skill_names, default_pool_dir,
     ensure_skill_pool_initialized_in, BuiltinStatus,
 };
+use crate::bundle::BundleCommit;
 use crate::channels::workspace_skills_dir;
-use crate::copy::copy_skill_dir;
 use crate::error::SkillError;
-use crate::frontmatter::{parse_skill_md, parse_skill_md_safe, ParsedSkillMd};
-use crate::install_meta::{read_install_meta, write_install_meta};
+use crate::frontmatter::{parse_skill_md_safe, ParsedSkillMd};
+use crate::install_meta::read_install_meta;
 use crate::lock::{lock_path_for, ManifestLock};
-use crate::manifest::{PoolManifest, WorkspaceManifest};
-use crate::scanner_integration::{maybe_scan_skill, ScannerHandle};
-use crate::service::{SkillBundleWrite, SkillService};
+use crate::manifest::PoolManifest;
+use crate::scanner_integration::ScannerHandle;
+use crate::service::{
+    normalize_skill_dir_name, read_skill_from_dir, validate_skill_content, SkillBundleWrite,
+    SkillService,
+};
 use crate::signature::build_signature;
 use crate::types::{SkillInfo, SkillSource};
 
@@ -117,8 +120,6 @@ impl SkillPoolService {
     ) -> Result<Option<String>, SkillError> {
         validate_skill_content(content)?;
         let skill_name = normalize_skill_dir_name(name)?;
-        std::fs::create_dir_all(&self.pool_dir)?;
-        let skill_dir = self.pool_dir.join(&skill_name);
 
         let manifest = self.read_manifest()?;
         if let Some(existing) = manifest.skills.get(&skill_name) {
@@ -131,28 +132,30 @@ impl SkillPoolService {
             }
             return Ok(None);
         }
-        if skill_dir.exists() {
+        if self.pool_dir.join(&skill_name).exists() {
             return Ok(None);
         }
 
-        let stage = tempfile::Builder::new()
-            .prefix(&format!("rua_pool_create_{skill_name}_"))
-            .tempdir()?;
-        let staged_skill = stage.path().join(&skill_name);
-        write_skill_md(&staged_skill, content)?;
-        maybe_scan_skill(self.scanner.as_ref(), &staged_skill, &skill_name)?;
-        copy_skill_dir(&staged_skill, &skill_dir)?;
+        let commit = BundleCommit::begin(&self.pool_dir, &skill_name)?;
+        commit.write_skill_md(content)?;
+        commit.scan(self.scanner.as_ref())?;
 
         let source_str = source.display_string();
-        self.mutate_manifest(|payload| {
-            let skills = ensure_skills_map(payload);
-            let mut entry = build_pool_entry(&skill_name, &skill_dir, &source_str, false)?;
-            if let Some(c) = config.as_ref() {
-                entry.insert("config".to_string(), Value::Object(c.clone()));
-            }
-            skills.insert(skill_name.clone(), Value::Object(entry));
-            Ok(())
+        let name_for_commit = skill_name.clone();
+        let committed = commit.commit(false, None, |target_dir| {
+            self.mutate_manifest(|payload| {
+                let skills = ensure_skills_map(payload);
+                let mut entry = build_pool_entry(&name_for_commit, target_dir, &source_str, false)?;
+                if let Some(c) = config.as_ref() {
+                    entry.insert("config".to_string(), Value::Object(c.clone()));
+                }
+                skills.insert(name_for_commit.clone(), Value::Object(entry));
+                Ok(())
+            })
         })?;
+        if !committed {
+            return Ok(None);
+        }
         Ok(Some(skill_name))
     }
 
@@ -162,8 +165,6 @@ impl SkillPoolService {
     ) -> Result<Option<String>, SkillError> {
         validate_skill_content(bundle.content)?;
         let skill_name = normalize_skill_dir_name(bundle.name)?;
-        std::fs::create_dir_all(&self.pool_dir)?;
-        let skill_dir = self.pool_dir.join(&skill_name);
 
         let manifest = self.read_manifest()?;
         if let Some(existing) = manifest.skills.get(&skill_name) {
@@ -176,30 +177,32 @@ impl SkillPoolService {
             }
             return Ok(None);
         }
-        if skill_dir.exists() {
+        if self.pool_dir.join(&skill_name).exists() {
             return Ok(None);
         }
 
-        let stage = tempfile::Builder::new()
-            .prefix(&format!("rua_pool_bundle_{skill_name}_"))
-            .tempdir()?;
-        let staged_skill = stage.path().join(&skill_name);
-        write_skill_md(&staged_skill, bundle.content)?;
-        write_value_tree(&staged_skill.join("references"), bundle.references)?;
-        write_value_tree(&staged_skill.join("scripts"), bundle.scripts)?;
-        write_value_tree(&staged_skill, bundle.extra_files)?;
+        let commit = BundleCommit::begin(&self.pool_dir, &skill_name)?;
+        commit.write_skill_md(bundle.content)?;
+        commit.write_value_tree(Some("references"), bundle.references)?;
+        commit.write_value_tree(Some("scripts"), bundle.scripts)?;
+        commit.write_value_tree(None, bundle.extra_files)?;
         if let Some(meta) = bundle.install_meta {
-            write_install_meta(&staged_skill, meta)?;
+            commit.write_install_meta(meta)?;
         }
-        maybe_scan_skill(self.scanner.as_ref(), &staged_skill, &skill_name)?;
-        copy_skill_dir(&staged_skill, &skill_dir)?;
+        commit.scan(self.scanner.as_ref())?;
 
-        self.mutate_manifest(|payload| {
-            let skills = ensure_skills_map(payload);
-            let entry = build_pool_entry(&skill_name, &skill_dir, "customized", false)?;
-            skills.insert(skill_name.clone(), Value::Object(entry));
-            Ok(())
+        let name_for_commit = skill_name.clone();
+        let committed = commit.commit(false, None, |target_dir| {
+            self.mutate_manifest(|payload| {
+                let skills = ensure_skills_map(payload);
+                let entry = build_pool_entry(&name_for_commit, target_dir, "customized", false)?;
+                skills.insert(name_for_commit.clone(), Value::Object(entry));
+                Ok(())
+            })
         })?;
+        if !committed {
+            return Ok(None);
+        }
         Ok(Some(skill_name))
     }
 
@@ -263,21 +266,29 @@ impl SkillPoolService {
             )));
         }
 
-        maybe_scan_skill(self.scanner.as_ref(), &source_dir, &final_name)?;
-        copy_skill_dir(&source_dir, &target_dir)?;
+        let commit = BundleCommit::begin(&self.pool_dir, &final_name)?;
+        commit.copy_from(&source_dir)?;
+        commit.scan(self.scanner.as_ref())?;
 
         let ws_config = read_workspace_skill_config(workspace_dir, skill_name);
-        let final_name_for_update = final_name.clone();
-        self.mutate_manifest(|payload| {
-            let skills = ensure_skills_map(payload);
-            let mut entry =
-                build_pool_entry(&final_name_for_update, &target_dir, "customized", false)?;
-            if let Some(cfg) = ws_config.as_ref() {
-                entry.insert("config".to_string(), Value::Object(cfg.clone()));
-            }
-            skills.insert(final_name_for_update.clone(), Value::Object(entry));
-            Ok(())
+        let name_for_commit = final_name.clone();
+        let committed = commit.commit(overwrite, None, |target_dir| {
+            self.mutate_manifest(|payload| {
+                let skills = ensure_skills_map(payload);
+                let mut entry =
+                    build_pool_entry(&name_for_commit, target_dir, "customized", false)?;
+                if let Some(cfg) = ws_config.as_ref() {
+                    entry.insert("config".to_string(), Value::Object(cfg.clone()));
+                }
+                skills.insert(name_for_commit.clone(), Value::Object(entry));
+                Ok(())
+            })
         })?;
+        if !committed {
+            return Err(SkillError::Conflict(format!(
+                "pool dir '{final_name}' appeared before publish — pass overwrite=true to replace"
+            )));
+        }
         let signature = build_signature(&target_dir)?;
         Ok(DownloadResult {
             name: final_name,
@@ -311,39 +322,30 @@ impl SkillPoolService {
             .clone()
             .unwrap_or_else(serde_json::Map::new);
 
-        if workspace_skill_dir.exists() {
-            if !overwrite {
-                return Err(SkillError::Conflict(format!(
-                    "workspace skill '{final_name}' already exists — pass overwrite=true to replace"
-                )));
-            }
-            std::fs::remove_dir_all(&workspace_skill_dir)?;
+        if workspace_skill_dir.exists() && !overwrite {
+            return Err(SkillError::Conflict(format!(
+                "workspace skill '{final_name}' already exists — pass overwrite=true to replace"
+            )));
         }
-
-        maybe_scan_skill(self.scanner.as_ref(), &source_dir, &final_name)?;
 
         let svc = match self.scanner.as_ref() {
             Some(s) => SkillService::new(workspace_dir.to_path_buf())?.with_scanner(Arc::clone(s)),
             None => SkillService::new(workspace_dir.to_path_buf())?,
         };
-
-        let content = std::fs::read_to_string(source_dir.join("SKILL.md"))?;
-
-        let created =
-            svc.create_skill(&final_name, &content, Some(workspace_config.clone()), false)?;
-        if created.is_none() {
+        let install_meta =
+            read_install_meta(&source_dir).and_then(|meta| serde_json::to_value(meta).ok());
+        let committed = svc.install_bundle_from_dir(
+            &source_dir,
+            &final_name,
+            overwrite,
+            Some(workspace_config),
+            install_meta,
+        )?;
+        if !committed {
             return Err(SkillError::Conflict(format!(
-                "workspace already created '{final_name}' between overwrite + create"
+                "workspace skill '{final_name}' appeared before publish — pass overwrite=true to replace"
             )));
         }
-        copy_skill_dir(&source_dir, &workspace_skill_dir)?;
-
-        copy_pool_install_meta_to_workspace(
-            &self.pool_dir,
-            workspace_dir,
-            skill_name,
-            &final_name,
-        )?;
         let source = pool_entry.source.clone();
         let signature = build_signature(&workspace_skill_dir)?;
         Ok(DownloadResult {
@@ -531,132 +533,6 @@ pub fn suggest_conflict_name(base_name: &str, existing_names: &[String]) -> Stri
     format!("{base_name}-overflow")
 }
 
-fn validate_skill_content(content: &str) -> Result<(), SkillError> {
-    let parsed = parse_skill_md(content)?;
-    if parsed.name.trim().is_empty() || parsed.description.trim().is_empty() {
-        return Err(SkillError::InvalidFrontmatter(
-            "SKILL.md must include non-empty frontmatter `name` and `description`".to_string(),
-        ));
-    }
-    Ok(())
-}
-
-fn normalize_skill_dir_name(name: &str) -> Result<String, SkillError> {
-    let trimmed = name.trim();
-    if trimmed.is_empty() {
-        return Err(SkillError::InvalidSkillName(
-            "skill name cannot be empty".to_string(),
-        ));
-    }
-    if trimmed == "." || trimmed == ".." {
-        return Err(SkillError::InvalidSkillName(format!(
-            "invalid skill name: {trimmed}"
-        )));
-    }
-    if trimmed.contains('/') || trimmed.contains('\\') || trimmed.contains('\0') {
-        return Err(SkillError::InvalidSkillName(
-            "skill name cannot contain path separators or NUL bytes".to_string(),
-        ));
-    }
-    Ok(trimmed.to_string())
-}
-
-fn write_skill_md(skill_dir: &Path, content: &str) -> Result<(), SkillError> {
-    std::fs::create_dir_all(skill_dir)?;
-    std::fs::write(skill_dir.join("SKILL.md"), content)?;
-    Ok(())
-}
-
-fn write_value_tree(root: &Path, tree: &Map<String, Value>) -> Result<(), SkillError> {
-    if tree.is_empty() {
-        return Ok(());
-    }
-    std::fs::create_dir_all(root)?;
-    for (key, value) in tree {
-        if key == "." || key == ".." || key.contains('/') || key.contains('\\') {
-            continue;
-        }
-        let path = root.join(key);
-        match value {
-            Value::Object(child) => write_value_tree(&path, child)?,
-            Value::String(body) => {
-                if let Some(parent) = path.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                std::fs::write(path, body)?;
-            }
-            _ => {}
-        }
-    }
-    Ok(())
-}
-
-fn read_skill_from_dir(
-    skill_dir: &Path,
-    source: SkillSource,
-) -> Result<Option<SkillInfo>, SkillError> {
-    if !skill_dir.is_dir() {
-        return Ok(None);
-    }
-    let skill_md = skill_dir.join("SKILL.md");
-    if !skill_md.exists() {
-        return Ok(None);
-    }
-    let content = match std::fs::read_to_string(&skill_md) {
-        Ok(c) => c,
-        Err(err) => {
-            tracing::error!("failed to read skill {}: {err}", skill_dir.display());
-            return Ok(None);
-        }
-    };
-    let parsed = parse_skill_md_safe(
-        &content,
-        skill_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default(),
-    );
-    let references = directory_tree(&skill_dir.join("references"));
-    let scripts = directory_tree(&skill_dir.join("scripts"));
-    Ok(Some(SkillInfo {
-        name: skill_dir
-            .file_name()
-            .and_then(|n| n.to_str())
-            .unwrap_or_default()
-            .to_string(),
-        description: parsed.description,
-        version_text: parsed.version,
-        content,
-        source,
-        references,
-        scripts,
-        tags: parsed.tags,
-        emoji: parsed.emoji,
-    }))
-}
-
-fn directory_tree(root: &Path) -> Value {
-    if !root.is_dir() {
-        return Value::Object(Map::new());
-    }
-    let mut entries: Vec<_> = match std::fs::read_dir(root) {
-        Ok(it) => it.filter_map(|e| e.ok()).collect(),
-        Err(_) => return Value::Object(Map::new()),
-    };
-    entries.sort_by_key(|e| e.file_name());
-    let mut map = Map::new();
-    for entry in entries {
-        let name = entry.file_name().to_string_lossy().to_string();
-        let path = entry.path();
-        if path.is_file() {
-            map.insert(name, Value::Null);
-        } else if path.is_dir() {
-            map.insert(name, directory_tree(&path));
-        }
-    }
-    Value::Object(map)
-}
-
 fn build_pool_entry(
     skill_name: &str,
     skill_dir: &Path,
@@ -749,50 +625,6 @@ fn read_manifest_payload(path: &Path) -> Map<String, Value> {
             PoolManifest::default_payload()
         }
     }
-}
-
-fn read_workspace_manifest_payload(path: &Path) -> Map<String, Value> {
-    let bytes = match std::fs::read(path) {
-        Ok(b) => b,
-        Err(_) => return WorkspaceManifest::default_payload(),
-    };
-    if bytes.is_empty() {
-        return WorkspaceManifest::default_payload();
-    }
-    match serde_json::from_slice::<Value>(&bytes) {
-        Ok(Value::Object(m)) => m,
-        _ => {
-            tracing::warn!("Malformed JSON in {}, resetting to default", path.display());
-            WorkspaceManifest::default_payload()
-        }
-    }
-}
-
-fn copy_pool_install_meta_to_workspace(
-    pool_dir: &Path,
-    workspace_dir: &Path,
-    pool_skill_name: &str,
-    skill_name: &str,
-) -> Result<(), SkillError> {
-    let Some(meta) = read_install_meta(&pool_dir.join(pool_skill_name)) else {
-        return Ok(());
-    };
-    let Ok(meta_val) = serde_json::to_value(meta) else {
-        return Ok(());
-    };
-
-    let manifest_path = workspace_dir.join("skill.json");
-    let _lock = ManifestLock::acquire(&lock_path_for(&manifest_path))?;
-    let mut payload = read_workspace_manifest_payload(&manifest_path);
-    let skills = ensure_skills_map(&mut payload);
-    let Some(Value::Object(entry)) = skills.get_mut(skill_name) else {
-        return Ok(());
-    };
-
-    entry.insert("install_meta".to_string(), meta_val);
-
-    write_manifest_atomic(&manifest_path, &mut payload)?;
-    Ok(())
 }
 
 fn read_workspace_skill_config(
