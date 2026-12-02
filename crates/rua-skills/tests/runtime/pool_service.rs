@@ -523,3 +523,76 @@ fn workspace_reconcile_after_download_keeps_skill_listed() {
         .and_then(|v| v.get("after_reconcile"))
         .is_some());
 }
+
+#[test]
+fn download_commits_complete_bundle_in_one_workspace_stage() {
+    use std::sync::Arc;
+
+    use rua_skills::scanner_integration::InMemoryScannerHandle;
+
+    let (_pool_dir, pool_svc) = pool();
+    let references: Map<String, Value> = serde_json::from_value(json!({
+        "guide.md": "# Guide",
+        "nested": { "deep.md": "deep" }
+    }))
+    .expect("references tree");
+    let scripts: Map<String, Value> =
+        serde_json::from_value(json!({ "run.sh": "echo hi" })).expect("scripts tree");
+    let extra_files: Map<String, Value> =
+        serde_json::from_value(json!({ "assets": { "logo.txt": "logo" } })).expect("extra tree");
+    pool_svc
+        .create_skill_bundle(SkillBundleWrite {
+            name: "full_bundle",
+            content: SAMPLE_SKILL,
+            references: &references,
+            scripts: &scripts,
+            extra_files: &extra_files,
+            install_meta: None,
+        })
+        .expect("create full bundle");
+
+    let (ws_dir, _ws_svc) = workspace();
+    let scanner = Arc::new(InMemoryScannerHandle::allow());
+    let scanning_pool = SkillPoolService::new_in(pool_svc.pool_dir().to_path_buf())
+        .expect("scanner pool")
+        .with_scanner(scanner.clone() as Arc<_>);
+
+    scanning_pool
+        .download_to_workspace(ws_dir.path(), "full_bundle", None, false)
+        .expect("download");
+
+    let skill_dir = ws_dir.path().join("skills/full_bundle");
+    assert_eq!(
+        std::fs::read_to_string(skill_dir.join("references/guide.md")).unwrap(),
+        "# Guide"
+    );
+    assert_eq!(
+        std::fs::read_to_string(skill_dir.join("references/nested/deep.md")).unwrap(),
+        "deep"
+    );
+    assert_eq!(
+        std::fs::read_to_string(skill_dir.join("scripts/run.sh")).unwrap(),
+        "echo hi"
+    );
+    assert_eq!(
+        std::fs::read_to_string(skill_dir.join("assets/logo.txt")).unwrap(),
+        "logo"
+    );
+
+    let calls = scanner.calls();
+    assert_eq!(calls.len(), 1, "download must scan exactly once");
+    assert!(
+        calls[0].dir.starts_with(ws_dir.path()),
+        "download must scan the staged workspace bundle, got {:?}",
+        calls[0].dir
+    );
+    let leaked_stage = std::fs::read_dir(ws_dir.path())
+        .expect("workspace read_dir")
+        .filter_map(|e| e.ok())
+        .any(|e| {
+            e.file_name()
+                .to_string_lossy()
+                .starts_with(".rua_skill_stage_")
+        });
+    assert!(!leaked_stage, "staging directory must not be left behind");
+}

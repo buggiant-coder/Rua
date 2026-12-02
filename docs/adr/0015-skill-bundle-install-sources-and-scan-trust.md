@@ -94,6 +94,11 @@ stage 完整内容并扫描，随后以目录 rename 发布并提交 manifest。
 已有 Skill 内容修改、rename、ZIP import、pool upload/download 和 enable
 同样必须经过适用的 scanner path。
 
+Pool 的 create/upload/download 与 Plugin Skill 注册复用同一个
+`BundleCommit`。download 直接把 Pool bundle 复制进 workspace staging 并
+一次提交完整目录（含 references/scripts/`_meta.json`），不再先创建文本
+Skill 再覆盖；`overwrite=true` 也不再预先删除旧版本。
+
 ### 6. Scanner 是内容风险判定，不是执行授权
 
 `rua-skills-scanner` 有有界文件发现、文件大小/数量限制、symlink skip、
@@ -199,14 +204,6 @@ Android runtime compatibility scan 只产生 probe/requirement 信息，
   content hash，并且在无法计算/提供当前 bundle hash 时 fail closed；若产品
   确实需要 name-wide exemption，应另建明确命名、可审计的 policy 类型，不能
   复用空字符串。
-- `crates/rua-skills/src/pool_service.rs::download_to_workspace` 在
-  `overwrite=true` 时先删除现有 workspace Skill，再扫描 pool source；
-  扫描失败会丢失旧版本。扫描后又通过 create + recursive copy 提交，
-  copy/meta/manifest 任一步失败都可能留下部分目录。
-- `PoolService::upload_from_workspace` 也直接复制到最终 pool 目录并随后更新
-  manifest，没有 rename/swap transaction。修复必须在目标 filesystem 上
-  构造完整 staging 副本，通过扫描后原子 rename/swap，并在 manifest 更新
-  失败时保持可恢复的一致状态。
 
 ## Related decisions
 

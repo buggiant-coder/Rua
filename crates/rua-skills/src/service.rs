@@ -194,14 +194,56 @@ impl SkillService {
         if let Some(meta) = bundle.install_meta {
             commit.write_install_meta(meta)?;
         }
+        let committed =
+            self.commit_staged_bundle(commit, &skill_name, false, enable, config, None)?;
+        if !committed {
+            return Ok(None);
+        }
+        Ok(Some(skill_name))
+    }
+
+    /// Publish a complete bundle copied from an existing skill directory.
+    ///
+    /// The Pool download path uses this so the workspace receives the full
+    /// bundle (including references/scripts/`_meta.json`) in one atomic commit
+    /// instead of creating a text-only skill and overwriting it afterwards.
+    pub(crate) fn install_bundle_from_dir(
+        &self,
+        source_dir: &Path,
+        name: &str,
+        replace: bool,
+        config: Option<Map<String, Value>>,
+        install_meta: Option<Value>,
+    ) -> Result<bool, SkillError> {
+        let skill_name = normalize_skill_dir_name(name)?;
+        let content = std::fs::read_to_string(source_dir.join("SKILL.md"))?;
+        validate_skill_content(&content)?;
+
+        let skills_root = workspace_skills_dir(&self.workspace_dir);
+        let commit = BundleCommit::begin(&skills_root, &skill_name)?;
+        commit.copy_from(source_dir)?;
+        self.commit_staged_bundle(commit, &skill_name, replace, false, config, install_meta)
+    }
+
+    /// Scan a staged bundle and publish it together with its manifest entry.
+    fn commit_staged_bundle(
+        &self,
+        commit: BundleCommit,
+        skill_name: &str,
+        replace: bool,
+        enable: bool,
+        config: Option<Map<String, Value>>,
+        install_meta: Option<Value>,
+    ) -> Result<bool, SkillError> {
         commit.scan(self.scanner.as_ref())?;
 
         let workspace_dir = self.workspace_dir.clone();
-        let final_name = skill_name.clone();
-        let committed = commit.commit(false, None, |target_dir| {
+        let final_name = skill_name.to_string();
+        commit.commit(replace, None, |target_dir| {
             let target_dir = target_dir.to_path_buf();
             let final_name = final_name.clone();
             let config = config.clone();
+            let install_meta = install_meta.clone();
             mutate_workspace_manifest(&workspace_dir, move |payload| {
                 let skills = ensure_skills_map(payload);
                 let prev = match skills.get(&final_name) {
@@ -228,15 +270,14 @@ impl SkillService {
                         .cloned()
                         .unwrap_or_else(|| Value::Object(Map::new()))
                 };
-                let entry = build_workspace_entry(metadata, enabled_val, channels, config_val);
+                let mut entry = build_workspace_entry(metadata, enabled_val, channels, config_val);
+                if let Some(meta) = install_meta.as_ref() {
+                    entry.insert("install_meta".to_string(), meta.clone());
+                }
                 skills.insert(final_name.clone(), Value::Object(entry));
                 Ok(())
             })
-        })?;
-        if !committed {
-            return Ok(None);
-        }
-        Ok(Some(skill_name))
+        })
     }
 
     pub fn save_skill(
@@ -753,7 +794,7 @@ impl SkillService {
     }
 }
 
-fn validate_skill_content(content: &str) -> Result<(String, String), SkillError> {
+pub(crate) fn validate_skill_content(content: &str) -> Result<(String, String), SkillError> {
     let parsed = parse_skill_md(content)?;
     let name = parsed.name.trim().to_string();
     let description = parsed.description.trim().to_string();
@@ -765,7 +806,7 @@ fn validate_skill_content(content: &str) -> Result<(String, String), SkillError>
     Ok((name, description))
 }
 
-fn normalize_skill_dir_name(name: &str) -> Result<String, SkillError> {
+pub(crate) fn normalize_skill_dir_name(name: &str) -> Result<String, SkillError> {
     let trimmed = name.trim();
     if trimmed.is_empty() {
         return Err(SkillError::InvalidSkillName(
@@ -790,7 +831,7 @@ fn normalize_skill_dir_name(name: &str) -> Result<String, SkillError> {
     Ok(trimmed.to_string())
 }
 
-fn read_skill_from_dir(
+pub(crate) fn read_skill_from_dir(
     skill_dir: &Path,
     source: SkillSource,
 ) -> Result<Option<SkillInfo>, SkillError> {

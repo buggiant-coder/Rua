@@ -511,3 +511,36 @@ fn no_scanner_means_no_calls_and_no_blocks() {
         .join("SKILL.md")
         .exists());
 }
+
+#[test]
+fn pool_download_overwrite_scan_block_keeps_previous_workspace_bundle() {
+    let workspace_dir = workspace();
+    let pool = workspace();
+
+    let pool_setup = SkillPoolService::new_in(pool.path().to_path_buf()).unwrap();
+    pool_setup
+        .create_skill(
+            "demo",
+            SAMPLE_SKILL,
+            None,
+            rua_skills::SkillSource::Customized,
+        )
+        .expect("seed pool skill");
+    pool_setup
+        .download_to_workspace(workspace_dir.path(), "demo", None, false)
+        .expect("first download");
+
+    let scanner = block_handle();
+    let pool_svc = SkillPoolService::new_in(pool.path().to_path_buf())
+        .unwrap()
+        .with_scanner(scanner.clone() as Arc<_>);
+    let err = pool_svc
+        .download_to_workspace(workspace_dir.path(), "demo", None, true)
+        .expect_err("blocked overwrite must propagate scanner block");
+    assert!(matches!(err, SkillError::ScanBlocked { .. }));
+
+    let kept = workspace_dir.path().join("skills/demo/SKILL.md");
+    let content = std::fs::read_to_string(&kept)
+        .expect("a rejected overwrite must keep the previous workspace bundle");
+    assert_eq!(content, SAMPLE_SKILL);
+}
