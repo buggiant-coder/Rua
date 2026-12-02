@@ -161,7 +161,7 @@ async fn api_backed_secret_update_round_trip_preserves_unrelated_fields() {
     let (base_url, handle) = spawn_two_request_mcp_server(current.clone(), observed_put.clone());
 
     let client = ApiClient::new(&base_url, "agent-a");
-    let endpoint = mcp_config_path(true, "demo");
+    let endpoint = mcp_config_path("agent-a", true, "demo");
     let fetched = client.get(&endpoint).await.expect("GET shared MCP config");
     let update = build_secret_update_body(
         &fetched,

@@ -215,15 +215,16 @@ function MCPPage({ embedded = false, headerExtraContainer }: MCPPageProps) {
   );
 
   const refreshStatus = useCallback(async () => {
+    if (!selectedAgent) return;
     try {
-      const list = await mcpApi.listStatus();
+      const list = await mcpApi.listStatus(selectedAgent);
       const map: Record<string, McpStatusEntry> = {};
       for (const entry of list) {
         map[entry.server_name] = entry;
       }
       setStatusMap(map);
     } catch {}
-  }, []);
+  }, [selectedAgent]);
 
   useEffect(() => {
     refreshStatus();

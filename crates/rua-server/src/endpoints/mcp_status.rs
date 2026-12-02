@@ -1,15 +1,13 @@
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use mcp_manager::status::McpConnectionState;
 use serde::Serialize;
 
 use rua_mcp::McpClientStore;
 
-use crate::errors::ApiError;
-use crate::extractors::AgentExtractorContext;
 use crate::state::AppState;
 
 #[derive(Serialize)]
@@ -32,17 +30,11 @@ struct McpAuthStatus {
     reason: Option<String>,
 }
 
-pub fn router() -> Router<AppState> {
-    Router::new().route("/mcp/status", get(mcp_status))
+pub fn agent_scoped_router() -> Router<AppState> {
+    Router::new().route("/agents/{agentId}/mcp/status", get(mcp_status))
 }
 
-async fn mcp_status(
-    State(state): State<AppState>,
-    ctx: Option<Extension<AgentExtractorContext>>,
-) -> Response {
-    let agent_id = ctx
-        .map(|Extension(ctx)| ctx.agent_id)
-        .unwrap_or_else(|| "default".to_string());
+async fn mcp_status(State(state): State<AppState>, Path(agent_id): Path<String>) -> Response {
     let manager = match state.mcp_manager_for(&agent_id).await {
         Some(m) => m,
         None => return (StatusCode::OK, Json(Vec::<McpStatusEntry>::new())).into_response(),
@@ -50,7 +42,7 @@ async fn mcp_status(
 
     match manager.list_servers().await {
         Ok(servers) => {
-            let store = build_store(&state).await.ok();
+            let store = build_store(&state);
             let mut entries = Vec::with_capacity(servers.len());
             for s in servers {
                 let auth = auth_status_for(&store, &agent_id, &s.key, &s.last_error).await;
@@ -71,39 +63,21 @@ async fn mcp_status(
     }
 }
 
-async fn build_store(state: &AppState) -> Result<McpClientStore, ApiError> {
-    let runtime = state.registry.get_or_create("default").await.map_err(|e| {
-        ApiError::Internal(format!(
-            "failed to obtain workspace runtime for MCP status store: {e}"
-        ))
-    })?;
-    Ok(McpClientStore::with_agent_mcp_cells(
-        runtime.rua_root(),
+fn build_store(state: &AppState) -> McpClientStore {
+    McpClientStore::with_agent_mcp_cells(
+        state.rua_root.clone(),
         std::sync::Arc::clone(&state.agent_mcp_cells),
-    ))
-    .map(|store| store.with_device_key(*state.device_key.as_bytes()))
+    )
+    .with_device_key(*state.device_key.as_bytes())
 }
 
 async fn auth_status_for(
-    store: &Option<McpClientStore>,
+    store: &McpClientStore,
     agent_id: &str,
     client_key: &str,
     last_error: &Option<String>,
 ) -> McpAuthStatus {
     let auth_error = last_error.as_deref().is_some_and(is_auth_error);
-    let Some(store) = store else {
-        return McpAuthStatus {
-            kind: if auth_error { "oauth2" } else { "none" },
-            required: auth_error,
-            authorized: false,
-            expired: false,
-            expires_at: 0.0,
-            scope: String::new(),
-            client_id: String::new(),
-            reason: auth_error.then(|| "auth_failed".to_string()),
-        };
-    };
-
     let client = store
         .get_client_for_execution(Some(agent_id), client_key)
         .await

@@ -87,7 +87,7 @@ class NativeMcpDeviceTest {
                     try {
                         val rejected = api("PUT", base, JSONObject().put("enabled", true).put("env", JSONObject().put("MCP_FIXTURE_SECRET", "fixture-secret").put("PATH", sentinel.path)))
                         assertEquals("failed", rejected.getJSONObject("application").getString("status"))
-                        val status = api("GET", "/mcp/status").toString()
+                        val status = api("GET", "/agents/default/mcp/status").toString()
                         assertTrue(status, status.contains(key) && status.contains(reason))
                         val error = runCatching { api("GET", "$base/tools") }.exceptionOrNull()
                         assertTrue(error?.message.orEmpty(), error?.message.orEmpty().contains(reason))
@@ -97,7 +97,7 @@ class NativeMcpDeviceTest {
                 }
                 val invalid = api("PUT", base, JSONObject().put("enabled", true).put("cwd", "missing-mcp-cwd"))
                 assertEquals("failed", invalid.getJSONObject("application").getString("status"))
-                assertTrue(api("GET", "/mcp/status").toString().contains("Working directory"))
+                assertTrue(api("GET", "/agents/default/mcp/status").toString().contains("Working directory"))
                 api("PUT", base, JSONObject().put("enabled", true).put("cwd", JSONObject.NULL).put("call_timeout_secs", 30)
                     .put("env", JSONObject().put("MCP_FIXTURE_SECRET", "fixture-secret")))
                 assertTrue(api("GET", "$base/tools").toString().contains("probe"))

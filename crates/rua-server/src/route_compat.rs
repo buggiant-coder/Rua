@@ -25,22 +25,6 @@ pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
         exit_condition: "Remove after channel settings clients send agent-scoped paths only and contract_channels_http has no root route coverage.",
     },
     CompatRouteEntry {
-        surface: "mcp",
-        status: CompatRouteStatus::Active,
-        compat_routes: &["/api/mcp/**"],
-        canonical_routes: &["/api/agents/{agentId}/mcp/**"],
-        retention_reason: "QwenPaw/Python MCP aliases and older clients use root /mcp routes, including /mcp/clients and /mcp/tools/{client_key}.",
-        exit_condition: "Remove after MCP clients use /api/agents/{agentId}/mcp/** and contract_mcp_http no longer asserts QwenPaw root aliases.",
-    },
-    CompatRouteEntry {
-        surface: "mcp_oauth",
-        status: CompatRouteStatus::Active,
-        compat_routes: &["/api/mcp/oauth/**"],
-        canonical_routes: &["/api/agents/{agentId}/mcp/oauth/**"],
-        retention_reason: "OAuth browser callbacks can originate from pre-agent-scoped MCP flows and must still bind to the extracted/default agent.",
-        exit_condition: "Remove after MCP OAuth initiation and callback state always carry agent-scoped routing and oauth_boundary tests cover only agent-scoped paths.",
-    },
-    CompatRouteEntry {
         surface: "acp",
         status: CompatRouteStatus::Active,
         compat_routes: &["/api/acp/**"],
