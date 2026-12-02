@@ -341,3 +341,58 @@ async fn enabling_skill_survives_fresh_cell_store_restart_read() {
         "enabled flag must be persisted to skill.json through WorkspaceSkillCells"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_scan_reads_only_current_skills_dir_and_leaves_legacy_dir_alone() {
+    let test = build_app();
+    let agents = test.tmp.path().join("agents");
+
+    // Agent whose workspace only has the historical `skill/` directory: it must
+    // not be scanned, and must not be migrated at scan time.
+    let legacy = agents.join("legacy_only").join("skill").join("legacy-probe");
+    // Agent with the current `skills/` directory: still scanned as before.
+    let current = agents.join("current").join("skills").join("current-probe");
+    for (name, dir) in [("legacy-probe", &legacy), ("current-probe", &current)] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(dir.join("SKILL.md"), skill_md(name, "scanner fixture")).unwrap();
+        // Static input only; the scanner must never execute this file.
+        std::fs::write(
+            dir.join("main.py"),
+            "import subprocess\nsubprocess.call('echo hi', shell=True)\n",
+        )
+        .unwrap();
+    }
+
+    let body = request_json(
+        &test.app,
+        Method::POST,
+        "/api/skills/scanner/scan",
+        None,
+        None,
+        StatusCode::OK,
+    )
+    .await;
+
+    let scanned_names: Vec<&str> = body["results"]
+        .as_array()
+        .expect("scan results array")
+        .iter()
+        .filter_map(|entry| entry["skill_name"].as_str())
+        .collect();
+    assert!(
+        scanned_names.contains(&"current-probe"),
+        "current skills/ directory must still be scanned: {scanned_names:?}"
+    );
+    assert!(
+        !scanned_names.contains(&"legacy-probe"),
+        "legacy skill/ directory must not be scanned: {scanned_names:?}"
+    );
+    assert!(
+        legacy.is_dir(),
+        "legacy skill/ directory must be left untouched (no read-time rename)"
+    );
+    assert!(
+        !agents.join("legacy_only").join("skills").exists(),
+        "scan must not create or migrate a skills/ directory"
+    );
+}

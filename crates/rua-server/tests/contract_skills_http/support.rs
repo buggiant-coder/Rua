@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
-use rua_server::endpoints::{market, skill_update, skills, skills_hub};
+use rua_server::endpoints::{market, skill_update, skills, skills_hub, skills_scanner};
 use rua_server::middleware::agent_context_middleware;
 use rua_server::{AppState, ServerProfile};
 
@@ -27,6 +27,7 @@ pub fn build_app() -> TestApp {
         .nest("/api", skills::shared_router())
         .nest("/api", skills::agent_scoped_router())
         .nest("/api", skills_hub::register_hub_routes())
+        .nest("/api", skills_scanner::register_scanner_routes())
         .nest("/api", skill_update::router())
         .nest("/api", market::router())
         .layer(axum::middleware::from_fn_with_state(
