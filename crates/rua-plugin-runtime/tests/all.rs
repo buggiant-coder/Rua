@@ -8,8 +8,6 @@ mod hook_registry;
 mod lifecycle;
 #[path = "all/manifest.rs"]
 mod manifest;
-#[path = "all/plugin_lifecycle_manager.rs"]
-mod plugin_lifecycle_manager;
 #[path = "all/plugin_loader_from_url.rs"]
 mod plugin_loader_from_url;
 #[path = "all/protocol_round_trip.rs"]
