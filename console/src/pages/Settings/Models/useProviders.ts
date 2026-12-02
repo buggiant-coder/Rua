@@ -1,25 +1,20 @@
-import { useState, useEffect, useCallback } from "react";
-import api from "../../../api";
-import type { ProviderInfo, ActiveModelsInfo } from "../../../api/types";
-import { useAgentStore } from "../../../stores/agentStore";
+import { useState, useCallback } from "react";
+import { loadModelsData, type ModelsData } from "./loadModelsData";
 
-export interface ProvidersInitialData {
-  providers: ProviderInfo[];
-  activeModels: ActiveModelsInfo | null;
-}
+export type ProvidersInitialData = ModelsData;
 
-export function useProviders(initialData?: ProvidersInitialData) {
-  const initialProviders = initialData?.providers;
-  const initialActiveModels = initialData?.activeModels;
-  const [providers, setProviders] = useState<ProviderInfo[]>(
-    initialProviders ?? [],
+export function useProviders(initialData: ProvidersInitialData) {
+  const [providers, setProviders] = useState<ModelsData["providers"]>(
+    initialData.providers,
   );
-  const [activeModels, setActiveModels] = useState<ActiveModelsInfo | null>(
-    initialActiveModels ?? null,
+  const [activeModels, setActiveModels] = useState<ModelsData["activeModels"]>(
+    initialData.activeModels,
   );
-  const [loading, setLoading] = useState(initialData === undefined);
+  const [templates, setTemplates] = useState<ModelsData["templates"]>(
+    initialData.templates,
+  );
+  const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const { selectedAgent } = useAgentStore();
 
   const fetchAll = useCallback(async (showLoading = true) => {
     if (showLoading) {
@@ -27,17 +22,10 @@ export function useProviders(initialData?: ProvidersInitialData) {
     }
     setError(null);
     try {
-      const [provData, activeData] = await Promise.all([
-        api.listProviders(),
-        api.getActiveModels({ scope: "global" }),
-      ]);
-      if (!Array.isArray(provData)) {
-        throw new Error(
-          "Unexpected API response. Is VITE_API_BASE_URL configured correctly?",
-        );
-      }
-      setProviders(provData);
-      if (activeData) setActiveModels(activeData);
+      const data = await loadModelsData();
+      setProviders(data.providers);
+      setActiveModels(data.activeModels);
+      setTemplates(data.templates);
     } catch (err) {
       const msg =
         err instanceof Error ? err.message : "Failed to load provider data";
@@ -50,20 +38,10 @@ export function useProviders(initialData?: ProvidersInitialData) {
     }
   }, []);
 
-  useEffect(() => {
-    if (initialProviders) {
-      setProviders(initialProviders);
-      setActiveModels(initialActiveModels ?? null);
-      setError(null);
-      setLoading(false);
-      return;
-    }
-    void fetchAll();
-  }, [fetchAll, initialActiveModels, initialProviders, selectedAgent]);
-
   return {
     providers,
     activeModels,
+    templates,
     loading,
     error,
     fetchAll,

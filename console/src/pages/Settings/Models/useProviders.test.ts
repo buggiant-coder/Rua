@@ -1,20 +1,30 @@
 import { act, renderHook, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { ActiveModelsInfo, ProviderInfo } from "../../../api/types";
-import { useProviders } from "./useProviders";
+import { useProviders, type ProvidersInitialData } from "./useProviders";
 
-const { selectedAgentRef, listProvidersMock, getActiveModelsMock } = vi.hoisted(
-  () => ({
-    selectedAgentRef: { current: "default" as string | null },
-    listProvidersMock: vi.fn(),
-    getActiveModelsMock: vi.fn(),
-  }),
-);
+const {
+  selectedAgentRef,
+  listProvidersMock,
+  getActiveModelsMock,
+  listProviderTemplatesMock,
+} = vi.hoisted(() => ({
+  selectedAgentRef: { current: "default" as string | null },
+  listProvidersMock: vi.fn(),
+  getActiveModelsMock: vi.fn(),
+  listProviderTemplatesMock: vi.fn(),
+}));
 
 vi.mock("../../../api", () => ({
   default: {
     listProviders: listProvidersMock,
     getActiveModels: getActiveModelsMock,
+  },
+}));
+
+vi.mock("../../../api/modules/provider", () => ({
+  providerApi: {
+    listProviderTemplates: listProviderTemplatesMock,
   },
 }));
 
@@ -50,31 +60,63 @@ const activeModels: ActiveModelsInfo = {
   },
 };
 
+function initialData(
+  overrides: Partial<ProvidersInitialData> = {},
+): ProvidersInitialData {
+  return {
+    providers: [provider()],
+    activeModels,
+    templates: [],
+    ...overrides,
+  };
+}
+
 describe("useProviders", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     selectedAgentRef.current = "default";
     listProvidersMock.mockResolvedValue([provider()]);
     getActiveModelsMock.mockResolvedValue(activeModels);
+    listProviderTemplatesMock.mockResolvedValue([]);
   });
 
-  it("loads provider list and Rust global active-model state", async () => {
-    const { result } = renderHook(() => useProviders());
+  it("initializes from the loader snapshot without requesting again", () => {
+    const { result } = renderHook(() => useProviders(initialData()));
 
-    await waitFor(() => expect(result.current.loading).toBe(false));
-
-    expect(listProvidersMock).toHaveBeenCalledTimes(1);
-    expect(getActiveModelsMock).toHaveBeenCalledWith({ scope: "global" });
+    expect(result.current.loading).toBe(false);
     expect(result.current.providers.map((item) => item.id)).toEqual([
       "dashscope",
     ]);
     expect(result.current.activeModels).toEqual(activeModels);
     expect(result.current.error).toBeNull();
+    expect(listProvidersMock).not.toHaveBeenCalled();
+    expect(getActiveModelsMock).not.toHaveBeenCalled();
+    expect(listProviderTemplatesMock).not.toHaveBeenCalled();
+  });
+
+  it("assembles providers, global active models and templates through one refresh", async () => {
+    const template = provider({ id: "google", name: "Gemini" });
+    const { result } = renderHook(() => useProviders(initialData()));
+
+    listProviderTemplatesMock.mockResolvedValueOnce([template]);
+
+    await act(async () => {
+      await result.current.fetchAll();
+    });
+
+    expect(listProvidersMock).toHaveBeenCalledTimes(1);
+    expect(getActiveModelsMock).toHaveBeenCalledWith({ scope: "global" });
+    expect(listProviderTemplatesMock).toHaveBeenCalledTimes(1);
+    expect(result.current.providers.map((item) => item.id)).toEqual([
+      "dashscope",
+    ]);
+    expect(result.current.activeModels).toEqual(activeModels);
+    expect(result.current.templates.map((item) => item.id)).toEqual(["google"]);
+    expect(result.current.error).toBeNull();
   });
 
   it("surfaces invalid provider responses without replacing current data", async () => {
-    const { result } = renderHook(() => useProviders());
-    await waitFor(() => expect(result.current.loading).toBe(false));
+    const { result } = renderHook(() => useProviders(initialData()));
 
     listProvidersMock.mockResolvedValueOnce({ providers: [] });
 
@@ -92,12 +134,13 @@ describe("useProviders", () => {
   });
 
   it("supports silent refresh without toggling the loading state", async () => {
-    const { result } = renderHook(() => useProviders());
-    await waitFor(() => expect(result.current.loading).toBe(false));
+    const { result } = renderHook(() => useProviders(initialData()));
+    const refreshedTemplate = provider({ id: "groq", name: "Groq" });
 
     listProvidersMock.mockResolvedValueOnce([
       provider({ id: "openrouter", name: "OpenRouter" }),
     ]);
+    listProviderTemplatesMock.mockResolvedValueOnce([refreshedTemplate]);
 
     await act(async () => {
       await result.current.fetchAll(false);
@@ -107,59 +150,22 @@ describe("useProviders", () => {
     expect(result.current.providers.map((item) => item.id)).toEqual([
       "openrouter",
     ]);
+    expect(result.current.templates.map((item) => item.id)).toEqual(["groq"]);
     expect(getActiveModelsMock).toHaveBeenLastCalledWith({ scope: "global" });
   });
 
-  it("keeps silently refreshed providers when initial data is present", async () => {
-    const initialProviders = [provider()];
-    const refreshedProvider = provider({
-      extra_models: [
-        {
-          id: "qwen-max",
-          name: "Qwen Max",
-          supports_multimodal: null,
-          supports_image: null,
-          supports_video: null,
-          context_window: null,
-          generate_kwargs: {},
-        },
-      ],
-    });
-    listProvidersMock.mockResolvedValueOnce([refreshedProvider]);
+  it("does not reload global provider data when the selected agent changes", async () => {
+    const { rerender, result } = renderHook(() => useProviders(initialData()));
 
-    const { result } = renderHook(() =>
-      useProviders({
-        providers: initialProviders,
-        activeModels,
-      }),
-    );
-
-    await act(async () => {
-      await result.current.fetchAll(false);
-    });
-
-    await waitFor(() => {
-      expect(result.current.providers[0].extra_models).toHaveLength(1);
-    });
-  });
-
-  it("refreshes settings data when the selected agent changes", async () => {
-    const { rerender, result } = renderHook(() => useProviders());
-    await waitFor(() => expect(result.current.loading).toBe(false));
-
-    listProvidersMock.mockResolvedValueOnce([
-      provider({ id: "idealab", name: "Idealab" }),
-    ]);
     selectedAgentRef.current = "agent-b";
-
     rerender();
 
-    await waitFor(() =>
+    await waitFor(() => {
       expect(result.current.providers.map((item) => item.id)).toEqual([
-        "idealab",
-      ]),
-    );
-    expect(listProvidersMock).toHaveBeenCalledTimes(2);
-    expect(getActiveModelsMock).toHaveBeenCalledTimes(2);
+        "dashscope",
+      ]);
+    });
+    expect(listProvidersMock).not.toHaveBeenCalled();
+    expect(getActiveModelsMock).not.toHaveBeenCalled();
   });
 });
