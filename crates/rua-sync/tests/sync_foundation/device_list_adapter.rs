@@ -51,175 +51,6 @@ fn read_device_list(data_dir: &std::path::Path) -> DeviceList {
     .unwrap()
 }
 
-fn write_pre_upgrade_device_list(data_dir: &std::path::Path, devices: Vec<DeviceEntry>) {
-    let path = data_dir.join("sync/device_list.json");
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(
-        path,
-        serde_json::to_vec(&serde_json::json!({
-            "devices": devices,
-            "future_saved_metadata": {"preserved": true},
-        }))
-        .unwrap(),
-    )
-    .unwrap();
-}
-
-#[tokio::test]
-async fn legacy_saved_phone_name_beats_phone_default_received_first() {
-    let mac = tempfile::tempdir().unwrap();
-    let windows = tempfile::tempdir().unwrap();
-    let mut phone = sample_device(2, "razr");
-    phone.label = "android".into();
-    phone.public_key = [9; 32];
-    write_pre_upgrade_device_list(mac.path(), vec![phone.clone()]);
-    let (registry, store) = registry_with_adapter(windows.path()).await;
-    phone.friendly_name = "android-02020202".into();
-    let first = DeviceListSyncAdapter::snapshot_change(
-        "phone-default-first",
-        phone.clone(),
-        "0202020202020202",
-        hlc(1_000),
-    );
-    registry.apply_change(&first, &store).await.unwrap();
-    let exporter = DeviceListSyncAdapter::new(mac.path().to_path_buf(), "mac");
-    for change in exporter.export_records().await.unwrap() {
-        registry.apply_change(&change, &store).await.unwrap();
-    }
-    assert_eq!(
-        read_device_list(windows.path()).devices[0].friendly_name,
-        "razr"
-    );
-    let migrated = read_device_list(mac.path());
-    let record = migrated
-        .name_records
-        .get("0202020202020202")
-        .expect("saved name must gain durable provenance");
-    assert_eq!(
-        HlcTimestamp::from_sortable_bytes(&record.revision).wall_ms,
-        0
-    );
-    assert_eq!(migrated.extra["future_saved_metadata"]["preserved"], true);
-    let later_default = DeviceListSyncAdapter::snapshot_change(
-        "phone-default-again",
-        phone,
-        "0202020202020202",
-        hlc(2_000),
-    );
-    registry.apply_change(&later_default, &store).await.unwrap();
-    assert_eq!(
-        read_device_list(windows.path()).devices[0].friendly_name,
-        "razr"
-    );
-}
-
-#[tokio::test]
-async fn legacy_generated_default_with_main_cursor_accepts_saved_name_baseline() {
-    let mac = tempfile::tempdir().unwrap();
-    let windows = tempfile::tempdir().unwrap();
-    let mut phone = sample_device(2, "razr");
-    phone.label = "android".into();
-    phone.public_key = [9; 32];
-    write_pre_upgrade_device_list(mac.path(), vec![phone.clone()]);
-    phone.friendly_name = "android-02020202".into();
-    write_pre_upgrade_device_list(windows.path(), vec![phone]);
-    let (registry, store) = registry_with_adapter(windows.path()).await;
-    store
-        .set_record_cursor(
-            "device_list:0202020202020202",
-            &rua_sync::merge_store::live_cursor(hlc(200), None),
-        )
-        .unwrap();
-    let exporter = DeviceListSyncAdapter::new(mac.path().to_path_buf(), "mac");
-    for change in exporter.export_records().await.unwrap() {
-        registry.apply_change(&change, &store).await.unwrap();
-    }
-    assert_eq!(
-        read_device_list(windows.path()).devices[0].friendly_name,
-        "razr"
-    );
-    let explicit = DeviceListSyncAdapter::rename_change(
-        "explicit-name",
-        "0202020202020202",
-        "My Phone",
-        "windows",
-        hlc(300),
-    );
-    registry.apply_change(&explicit, &store).await.unwrap();
-    for change in exporter.export_records().await.unwrap() {
-        registry.apply_change(&change, &store).await.unwrap();
-    }
-    assert_eq!(
-        read_device_list(windows.path()).devices[0].friendly_name,
-        "My Phone"
-    );
-}
-
-#[tokio::test]
-async fn legacy_saved_custom_name_retains_frontier_and_does_not_gain_export_time() {
-    let data = tempfile::tempdir().unwrap();
-    write_pre_upgrade_device_list(data.path(), vec![sample_device(1, "My Mac")]);
-    let (registry, store) = registry_with_adapter(data.path()).await;
-    store
-        .set_record_cursor(
-            "device_list:0101010101010101",
-            &rua_sync::merge_store::live_cursor(hlc(200), None),
-        )
-        .unwrap();
-    let exporter = DeviceListSyncAdapter::new(data.path().to_path_buf(), "mac");
-    let first = exporter.export_records().await.unwrap();
-    let baseline = read_device_list(data.path()).name_records["0101010101010101"].clone();
-    let delayed = DeviceListSyncAdapter::rename_change(
-        "legacy-delayed",
-        "0101010101010101",
-        "old name",
-        "peer",
-        hlc(100),
-    );
-    assert_eq!(
-        registry
-            .apply_change(&delayed, &store)
-            .await
-            .unwrap()
-            .status,
-        RegistryApplyStatus::Skipped
-    );
-    let control = rua_sync::control_store::SyncControlStore::from_data_dir(data.path());
-    let mut list = control.read_device_list().unwrap();
-    list.devices[0].last_seen_ms += 100;
-    control.write_device_list(&list).unwrap();
-    let second = exporter.export_records().await.unwrap();
-    assert_eq!(
-        first[0].payload["name_record"],
-        second[0].payload["name_record"]
-    );
-    assert_eq!(
-        read_device_list(data.path()).name_records["0101010101010101"],
-        baseline
-    );
-    assert_eq!(
-        read_device_list(data.path()).devices[0].friendly_name,
-        "My Mac"
-    );
-}
-
-#[tokio::test]
-async fn conflicting_legacy_custom_baselines_do_not_overwrite_saved_local_name() {
-    let sender = tempfile::tempdir().unwrap();
-    let receiver = tempfile::tempdir().unwrap();
-    write_pre_upgrade_device_list(sender.path(), vec![sample_device(1, "Old Hostname")]);
-    write_pre_upgrade_device_list(receiver.path(), vec![sample_device(1, "My Mac")]);
-    let (registry, store) = registry_with_adapter(receiver.path()).await;
-    let exporter = DeviceListSyncAdapter::new(sender.path().to_path_buf(), "observer");
-    for change in exporter.export_records().await.unwrap() {
-        registry.apply_change(&change, &store).await.unwrap();
-    }
-    assert_eq!(
-        read_device_list(receiver.path()).devices[0].friendly_name,
-        "My Mac"
-    );
-}
-
 async fn registry_with_adapter(data_dir: &std::path::Path) -> (SyncRegistry, MergeStore) {
     let merge_dir = data_dir.join("merge");
     let merge_store = MergeStore::open(&merge_dir).unwrap();
@@ -573,7 +404,7 @@ async fn full_export_does_not_turn_a_stale_default_name_into_a_rename() {
 }
 
 #[tokio::test]
-async fn legacy_main_cursor_without_name_cursor_does_not_allow_stale_owner_rename() {
+async fn stale_snapshot_does_not_replace_a_newer_presence_row() {
     let data = tempfile::tempdir().unwrap();
     write_device_list(data.path(), vec![sample_device(1, "My Mac")]);
     let (registry, merge_store) = registry_with_adapter(data.path()).await;
@@ -584,7 +415,7 @@ async fn legacy_main_cursor_without_name_cursor_does_not_allow_stale_owner_renam
         )
         .unwrap();
     let stale = DeviceListSyncAdapter::snapshot_change(
-        "legacy-stale-owner",
+        "stale-owner",
         sample_device(1, "default-hostname"),
         "0101010101010101",
         hlc(100),
@@ -723,44 +554,36 @@ async fn concurrent_local_renames_converge_using_committed_revisions() {
 }
 
 #[tokio::test]
-async fn legacy_name_frontier_rejects_delayed_rename_then_accepts_new_commit() {
+async fn snapshot_without_name_record_does_not_create_name_authority() {
     let data = tempfile::tempdir().unwrap();
-    write_device_list(data.path(), vec![sample_device(1, "My Mac")]);
     let (registry, store) = registry_with_adapter(data.path()).await;
-    store
-        .set_record_cursor(
-            "device_list:0101010101010101",
-            &rua_sync::merge_store::live_cursor(hlc(200), None),
-        )
-        .unwrap();
-    // A legacy rename has no embedded name record.
-    let mut stale = DeviceListSyncAdapter::rename_change(
-        "legacy-rename",
+    let snapshot = DeviceListSyncAdapter::snapshot_change(
+        "unversioned-snapshot",
+        sample_device(1, "observed default"),
+        "observer",
+        hlc(300),
+    );
+    registry.apply_change(&snapshot, &store).await.unwrap();
+    let list = read_device_list(data.path());
+    assert_eq!(list.devices[0].friendly_name, "observed default");
+    assert!(list.name_records.is_empty());
+
+    // Name facts are ordered by their own revision, independent of the
+    // presence frontier recorded by the snapshot above.
+    let rename = DeviceListSyncAdapter::rename_change(
+        "explicit-name",
         "0101010101010101",
-        "old name",
+        "My Phone",
         "peer",
         hlc(100),
     );
-    stale.payload.as_object_mut().unwrap().remove("name_record");
     assert_eq!(
-        registry.apply_change(&stale, &store).await.unwrap().status,
-        RegistryApplyStatus::Skipped
+        registry.apply_change(&rename, &store).await.unwrap().status,
+        RegistryApplyStatus::Applied
     );
     assert_eq!(
         read_device_list(data.path()).devices[0].friendly_name,
-        "My Mac"
-    );
-    let fresh = DeviceListSyncAdapter::rename_change(
-        "new-commit",
-        "0101010101010101",
-        "New Mac",
-        "peer",
-        hlc(250),
-    );
-    registry.apply_change(&fresh, &store).await.unwrap();
-    assert_eq!(
-        read_device_list(data.path()).devices[0].friendly_name,
-        "New Mac"
+        "My Phone"
     );
 }
 

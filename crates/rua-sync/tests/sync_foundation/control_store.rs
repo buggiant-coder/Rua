@@ -141,7 +141,7 @@ fn pairing_merges_latest_name_facts_without_restoring_membership() {
 }
 
 #[test]
-fn pairing_commit_imports_legacy_saved_name_before_replacing_observed_default() {
+fn legacy_entry_names_are_not_imported_as_name_records() {
     let temp = tempfile::tempdir().unwrap();
     let store = SyncControlStore::from_data_dir(temp.path());
     std::fs::create_dir_all(store.device_list_path().parent().unwrap()).unwrap();
@@ -151,30 +151,20 @@ fn pairing_commit_imports_legacy_saved_name_before_replacing_observed_default() 
         store.device_list_path(),
         serde_json::to_vec(&serde_json::json!({
             "devices": [saved],
+            "name_schema_version": 0,
             "future_pairing_metadata": true,
         }))
         .unwrap(),
     )
     .unwrap();
-    let mut observed = sample_device();
-    observed.friendly_name = "android-01010101".into();
-    let mut pairing_result = DeviceList {
-        devices: vec![observed],
-        ..Default::default()
-    };
 
-    let current = store.read_device_list().unwrap();
-    pairing_result.merge_name_facts_from(&current);
-    store.write_device_list(&pairing_result).unwrap();
-
-    let committed = store.read_device_list().unwrap();
-    assert_eq!(committed.devices[0].friendly_name, "razr");
-    assert_eq!(
-        committed.name_records["0101010101010101"].friendly_name,
-        "razr"
+    let list = store.read_device_list().unwrap();
+    assert_eq!(list.devices[0].friendly_name, "razr");
+    assert!(
+        list.name_records.is_empty(),
+        "a bare entry name is not a current NameRecord and must not be imported"
     );
-    assert_eq!(committed.name_schema_version, 1);
-    assert_eq!(committed.extra["future_pairing_metadata"], true);
+    assert_eq!(list.extra["future_pairing_metadata"], true);
 }
 
 #[test]
