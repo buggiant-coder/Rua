@@ -8,11 +8,7 @@ import type {
 import { extractFriendlyMessage } from "@/utils/error";
 import { toast } from "@/ui";
 
-import {
-  readProjectSort,
-  sortProjects,
-  PROJECT_SORT_KEY,
-} from "@/layouts/ConversationNavigation/projectSort";
+import { sortProjects } from "@/layouts/ConversationNavigation/projectSort";
 
 export function useProjectSidebar(
   projects: ProjectDescriptor[] = [],
@@ -37,29 +33,7 @@ export function useProjectSidebar(
     refreshing.current = true;
     const request = ++version.current;
     try {
-      let next = await projectsApi.getSidebar();
-      if (next.revision === "empty") {
-        let legacy: string | null = null;
-        try {
-          legacy = localStorage.getItem("rua_navigation_project_sort");
-        } catch {
-          /* Browser cache is optional. */
-        }
-        if (
-          legacy === "name" ||
-          legacy === "created_at" ||
-          legacy === "last_activity_at"
-        ) {
-          try {
-            next = await projectsApi.updateSidebar(next.revision, {
-              action: "set_sort",
-              sort: legacy,
-            });
-          } catch {
-            next = await projectsApi.getSidebar();
-          }
-        }
-      }
+      const next = await projectsApi.getSidebar();
       if (request !== version.current || busy.current) return;
       current.current = next;
       setSnapshot((old) => (old?.revision === next.revision ? old : next));
@@ -126,7 +100,7 @@ export function useProjectSidebar(
     [refresh],
   );
   const update = (action: ProjectSidebarAction) => commit([action]);
-  const sort = snapshot?.sort ?? readProjectSort();
+  const sort = snapshot?.sort ?? "last_activity_at";
   const sortedProjects = useMemo(
     () =>
       sortProjects(
@@ -148,15 +122,6 @@ export function useProjectSidebar(
   };
   const areaOf = (id: string) =>
     snapshot?.items[id]?.pinned ? "pinned" : sectionOf(id) ?? "";
-  useEffect(() => {
-    if (!snapshot) return;
-    try {
-      localStorage.setItem(PROJECT_SORT_KEY, sort);
-    } catch {
-      /* Optional cache. */
-    }
-  }, [sort, snapshot]);
-
   const moveProject = (
     id: string,
     target: { area: string; projectId: string | null },

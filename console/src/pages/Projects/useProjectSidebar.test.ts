@@ -19,7 +19,6 @@ const projects = ["a", "b", "c"].map((id) => ({
 let server: ProjectSidebarSnapshot;
 beforeEach(() => {
   vi.resetAllMocks();
-  localStorage.clear();
   server = {
     revision: "r1",
     sort: "name",
@@ -60,6 +59,53 @@ async function setup() {
   );
   return hook;
 }
+const LEGACY_SORT_KEY = "rua_navigation_project_sort";
+
+it("does not import a legacy browser sort preference into an empty sidebar", async () => {
+  const getItem = vi.spyOn(Storage.prototype, "getItem");
+  try {
+    server = { ...server, revision: "empty", sort: "last_activity_at" };
+    const hook = renderHook(() => useProjectSidebar(projects, "en"));
+    await waitFor(() =>
+      expect(hook.result.current.snapshot?.revision).toBe("empty"),
+    );
+    expect(getItem).not.toHaveBeenCalledWith(LEGACY_SORT_KEY);
+    expect(projectsApi.updateSidebar).not.toHaveBeenCalled();
+    expect(hook.result.current.sort).toBe("last_activity_at");
+  } finally {
+    getItem.mockRestore();
+  }
+});
+
+it("does not mirror the sort preference into browser storage", async () => {
+  const setItem = vi.spyOn(Storage.prototype, "setItem");
+  try {
+    const { result } = await setup();
+    await act(async () => {
+      await result.current.update({ action: "set_sort", sort: "created_at" });
+    });
+    expect(setItem).not.toHaveBeenCalledWith(
+      LEGACY_SORT_KEY,
+      expect.anything(),
+    );
+  } finally {
+    setItem.mockRestore();
+  }
+});
+
+it("persists sort changes through the server sidebar API", async () => {
+  const { result } = await setup();
+  await act(async () => {
+    expect(
+      await result.current.update({ action: "set_sort", sort: "created_at" }),
+    ).toBe(true);
+  });
+  expect(projectsApi.updateSidebar).toHaveBeenCalledWith("r1", {
+    action: "set_sort",
+    sort: "created_at",
+  });
+});
+
 it("uses the committed revision for cross-section reorder and preserves visible automatic order", async () => {
   const { result } = await setup();
   await act(async () => {
