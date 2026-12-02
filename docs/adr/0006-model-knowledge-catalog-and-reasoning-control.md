@@ -105,12 +105,22 @@ OpenAI-compatible effort、Anthropic thinking、Gemini thinkingConfig 或
 
 不适用于目标 adapter 的字段必须被消费或移除，不能盲目透传。
 
+### 6. Provider 协议类型只接受已知值
+
+`ProviderConfig::chat_model` 缺失时仍按 OpenAI-compatible Chat Completions
+（`OpenAIChatModel`）处理，以保持既有配置兼容；但显式给出的未知
+`chat_model` 类型不再被猜测为 OpenAI-compatible。Provider 创建与更新边界
+（`create_provider_from_config`）返回配置错误，HTTP 层保持
+`{"detail": ...}` 错误体，并在文案中给出未知类型和
+`OpenAIChatModel` 这一显式入口。OpenAI-compatible 协议支持本身不变。
+
 ## Hard invariants
 
 - Catalog 是缺失 capability 的补全来源；物化后的 Provider config 和 Chat
   slot 承担各自的持久化 authority，每次 Model Call 不重新查询 catalog。
 - Catalog 只填缺失值，不覆盖显式用户配置。
 - 未知模型不得被猜测为支持 Reasoning Control。
+- `chat_model` 只接受已知协议类型；未知显式值必须报配置错误，不得静默回退。
 - Chat reasoning preference 必须绑定 provider/model identity。
 - 模型切换不得继承旧模型的 effort 或 budget。
 - authority Device 必须验证模型存在和强度合法性。
@@ -128,6 +138,8 @@ Chat model slot 是该 Chat 后续 Turn 选择的持久化 snapshot。
 Conversation Authority 是 mutation 与执行前验证 authority。
 
 catalog miss 只减少自动补全，不使模型配置失败。
+Provider 协议类型未知属于配置错误：创建或更新在该边界失败，不注册
+运行时 Provider 实例。
 目标 Provider/model 不存在、strength 不支持、budget range 无效时，
 Chat mutation 必须失败且保持旧 slot。
 provider adapter 的 wire 构造失败属于 Model Call failure，不回写 catalog。
@@ -137,6 +149,7 @@ provider adapter 的 wire 构造失败属于 Model Call failure，不回写 cata
 - Provider 配置只有一个磁盘读写入口与同一把按文件写锁。
 - 普通读取不再隐式改写配置；旧格式在下一次显式创建、导入或更新时规范化。
 - 模型发现和手工添加得到一致的能力补全。
+- 未知 Provider 协议在配置边界立即报错，而不是以 OpenAI-compatible 语义误发请求。
 - Chat 可以独立选择推理强度，而不修改全局 Provider model config。
 - 跨设备控制以实际执行 Device 的模型可用性为准。
 - Provider 差异被限制在 adapter，而 Chat/API 使用统一概念。

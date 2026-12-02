@@ -1,4 +1,4 @@
-use llm_multiplex::ModelInfo;
+use llm_multiplex::{LlmError, ModelInfo};
 use rua_provider::config_loader::{ProviderConfig, ProviderConfigLoader, ProviderModelEntry};
 use rua_provider::manager::{
     apply_model_catalog_defaults_for_new_model, create_provider_from_config, PluginProviderSpec,
@@ -59,6 +59,40 @@ fn make_provider_config(models: Vec<ProviderModelEntry>) -> ProviderConfig {
         thinking_budget_range: None,
         extra: Default::default(),
     }
+}
+
+#[test]
+fn unknown_chat_model_type_is_rejected_instead_of_falling_back() {
+    let mut config = make_provider_config(Vec::new());
+    config.chat_model = Some("OpenAIChatModelV2".into());
+
+    let error = match create_provider_from_config(&config) {
+        Ok(_) => panic!("unknown chat_model type must not silently create a provider"),
+        Err(error) => error,
+    };
+
+    assert!(
+        matches!(error, LlmError::Config { .. }),
+        "unknown chat_model type must be a configuration error, got {error:?}"
+    );
+    let message = error.to_string();
+    assert!(
+        message.contains("OpenAIChatModelV2") && message.contains("chat_model type"),
+        "error must name the offending chat_model type, got {message:?}"
+    );
+}
+
+#[test]
+fn missing_chat_model_still_defaults_to_openai_chat_model() {
+    let mut config = make_provider_config(Vec::new());
+    config.chat_model = None;
+
+    let provider = match create_provider_from_config(&config) {
+        Ok(provider) => provider,
+        Err(error) => panic!("missing chat_model must keep the OpenAI-compatible default: {error}"),
+    };
+
+    assert_eq!(provider.info().id, "test-provider");
 }
 
 #[test]
