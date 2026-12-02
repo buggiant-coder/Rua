@@ -5,10 +5,9 @@ use async_trait::async_trait;
 use rand::RngCore;
 
 use crate::hlc::HlcTimestamp;
-use crate::merge_store::{live_cursor, tombstone_cursor, MergeStore};
+use crate::merge_store::MergeStore;
 use crate::opaque_replica_log::SyncChange;
-use crate::sidecar::LwwDecision;
-use crate::sync_registry::{sync_cursor_record_id, ApplyOutcome, DomainSyncAdapter};
+use crate::sync_registry::{ApplyOutcome, DomainSyncAdapter};
 use crate::{SyncError, SyncResult};
 
 pub const AGENT_TEMPLATE_DOMAIN: &str = "agent_template";
@@ -130,56 +129,40 @@ impl DomainSyncAdapter for AgentTemplateSyncAdapter {
         change: &SyncChange,
         merge_store: &MergeStore,
     ) -> SyncResult<ApplyOutcome> {
-        if change.domain != AGENT_TEMPLATE_DOMAIN {
-            return Err(SyncError::Store(format!(
-                "agent-template adapter received wrong domain: {}",
-                change.domain
-            )));
-        }
         validate_template_id(&change.record_id)?;
-        let cursor_id = sync_cursor_record_id(AGENT_TEMPLATE_DOMAIN, &change.record_id);
-        let is_delete = change.kind == AGENT_TEMPLATE_KIND_DELETE;
-        let decision = merge_store.resolve_lww(&cursor_id, change.hlc, is_delete)?;
-        if decision == LwwDecision::Skip {
-            return Ok(ApplyOutcome::Skipped);
-        }
 
-        let path = self.file_path();
-        let mut file = read_templates_file(&path)?;
-        let root = file
-            .as_object_mut()
-            .ok_or_else(|| SyncError::Store("agent_templates.json root must be object".into()))?;
-        root.entry("version")
-            .or_insert_with(|| serde_json::Value::Number(1.into()));
-        let templates = root
-            .entry("templates")
-            .or_insert_with(|| serde_json::Value::Object(Default::default()));
-        let templates = templates.as_object_mut().ok_or_else(|| {
-            SyncError::Store("agent_templates.json templates must be object".into())
-        })?;
+        crate::lww_record::apply(
+            change,
+            merge_store,
+            AGENT_TEMPLATE_DOMAIN,
+            &change.record_id,
+            |is_delete| {
+                Box::pin(async move {
+                    let path = self.file_path();
+                    let mut file = read_templates_file(&path)?;
+                    let root = file.as_object_mut().ok_or_else(|| {
+                        SyncError::Store("agent_templates.json root must be object".into())
+                    })?;
+                    root.entry("version")
+                        .or_insert_with(|| serde_json::Value::Number(1.into()));
+                    let templates = root
+                        .entry("templates")
+                        .or_insert_with(|| serde_json::Value::Object(Default::default()));
+                    let templates = templates.as_object_mut().ok_or_else(|| {
+                        SyncError::Store("agent_templates.json templates must be object".into())
+                    })?;
 
-        if is_delete {
-            templates.remove(&change.record_id);
-            rua_config::atomic_write_json(&path, &file)?;
-            return Ok(ApplyOutcome::Applied {
-                cursor: tombstone_cursor(change.hlc, None),
-            });
-        }
-        if change.kind != AGENT_TEMPLATE_KIND_UPSERT && change.kind != AGENT_TEMPLATE_KIND_SNAPSHOT
-        {
-            return Err(SyncError::Store(format!(
-                "unsupported agent-template change kind: {}",
-                change.kind
-            )));
-        }
-
-        let merged = change.payload.clone();
-        templates.insert(change.record_id.clone(), merged.clone());
-        rua_config::atomic_write_json(&path, &file)?;
-
-        Ok(ApplyOutcome::Applied {
-            cursor: live_cursor(change.hlc, None),
-        })
+                    if is_delete {
+                        templates.remove(&change.record_id);
+                    } else {
+                        templates.insert(change.record_id.clone(), change.payload.clone());
+                    }
+                    rua_config::atomic_write_json(&path, &file)?;
+                    Ok(())
+                })
+            },
+        )
+        .await
     }
 }
 

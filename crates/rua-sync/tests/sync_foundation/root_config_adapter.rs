@@ -702,3 +702,41 @@ async fn inbound_security_delete_preserves_other_config_sections() {
     );
     assert_eq!(file["agents"]["profiles"]["local"]["id"], "local");
 }
+
+#[tokio::test]
+async fn stale_remote_delete_is_skipped_and_keeps_newer_root_config_settings() {
+    let data = tempfile::tempdir().unwrap();
+    let secret = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+    let adapter = Arc::new(RootConfigSyncAdapter::new(
+        data.path().to_path_buf(),
+        secret.path().to_path_buf(),
+        "device-b",
+    ));
+    let mut registry = SyncRegistry::new();
+    registry.register(adapter).unwrap();
+
+    let newer = RootConfigSyncAdapter::upsert_change(
+        "op-settings-newer",
+        ROOT_CONFIG_RECORD_SETTINGS,
+        serde_json::json!({"language": "zh"}),
+        "device-b",
+        hlc(200),
+    );
+    registry.apply_change(&newer, &merge_store).await.unwrap();
+
+    let stale = RootConfigSyncAdapter::delete_change(
+        "op-settings-stale",
+        ROOT_CONFIG_RECORD_SETTINGS,
+        "device-a",
+        hlc(100),
+    );
+    let result = registry.apply_change(&stale, &merge_store).await.unwrap();
+
+    assert_eq!(result.status, RegistryApplyStatus::Skipped);
+    let file: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(data.path().join("settings.json")).unwrap())
+            .unwrap();
+    assert_eq!(file["language"], "zh");
+}

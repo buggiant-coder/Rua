@@ -72,13 +72,17 @@ Only after adapter success may the sidecar advance the applied operation and
 record cursor. Inbound apply must not emit a new outbound fact for the same
 change.
 
-Ordinary whole-record LWW domains (provider secrets and the shared MCP catalog)
-share one application path: kind validation, LWW comparison, delete/write
-dispatch, and cursor advancement live in `rua-sync::lww_record::apply`.
-Adapters keep record-id validation, portable projection/localization, and the
-canonical commit. A local record that exists but cannot be read is an apply
-failure, never a merge base: the cursor stays unadvanced so the existing
-inbound inbox retries the change after the local state is repaired.
+Ordinary whole-record LWW domains share one application path: kind validation,
+LWW comparison, delete/write dispatch, and cursor advancement live in
+`rua-sync::lww_record::apply`. Provider secrets, the shared MCP catalog, agent
+templates, agent security, and root-config records all use it; adapters keep
+record-id validation, portable projection/localization, domain-specific merges
+of device-local sections, and the canonical commit. `root_config:default_model`
+advances the cursor without touching local state because it is retained only to
+consume older replica entries. For the domains that merge against a local record
+(provider secrets and the shared MCP catalog), a record that exists but cannot
+be read is an apply failure, never a merge base: the cursor stays unadvanced so
+the existing inbound inbox retries the change after the local state is repaired.
 
 ### D6 - Full Export is the recovery publication path
 

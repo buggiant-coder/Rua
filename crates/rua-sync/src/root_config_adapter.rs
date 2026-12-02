@@ -5,10 +5,9 @@ use async_trait::async_trait;
 use rand::RngCore;
 
 use crate::hlc::HlcTimestamp;
-use crate::merge_store::{live_cursor, tombstone_cursor, MergeStore};
+use crate::merge_store::MergeStore;
 use crate::opaque_replica_log::SyncChange;
-use crate::sidecar::LwwDecision;
-use crate::sync_registry::{sync_cursor_record_id, ApplyOutcome, DomainSyncAdapter};
+use crate::sync_registry::{ApplyOutcome, DomainSyncAdapter};
 use crate::{SyncError, SyncResult};
 
 pub const ROOT_CONFIG_DOMAIN: &str = "root_config";
@@ -196,53 +195,39 @@ impl DomainSyncAdapter for RootConfigSyncAdapter {
         change: &SyncChange,
         merge_store: &MergeStore,
     ) -> SyncResult<ApplyOutcome> {
-        if change.domain != ROOT_CONFIG_DOMAIN {
-            return Err(SyncError::Store(format!(
-                "root-config adapter received wrong domain: {}",
-                change.domain
-            )));
-        }
+        // Resolving the path also rejects record ids this adapter does not own.
         let path = self.record_path(&change.record_id)?;
-        let cursor_id = sync_cursor_record_id(ROOT_CONFIG_DOMAIN, &change.record_id);
-        let is_delete = change.kind == ROOT_CONFIG_KIND_DELETE;
-        let decision = merge_store.resolve_lww(&cursor_id, change.hlc, is_delete)?;
-        if decision == LwwDecision::Skip {
-            return Ok(ApplyOutcome::Skipped);
-        }
-        if change.record_id == ROOT_CONFIG_RECORD_DEFAULT_MODEL {
-            let cursor = if is_delete {
-                tombstone_cursor(change.hlc, None)
-            } else {
-                live_cursor(change.hlc, None)
-            };
-            return Ok(ApplyOutcome::Applied { cursor });
-        }
 
-        if is_delete {
-            delete_record_value(&change.record_id, &path)?;
-            return Ok(ApplyOutcome::Applied {
-                cursor: tombstone_cursor(change.hlc, None),
-            });
-        }
-        if change.kind != ROOT_CONFIG_KIND_UPSERT && change.kind != ROOT_CONFIG_KIND_SNAPSHOT {
-            return Err(SyncError::Store(format!(
-                "unsupported root-config change kind: {}",
-                change.kind
-            )));
-        }
+        crate::lww_record::apply(
+            change,
+            merge_store,
+            ROOT_CONFIG_DOMAIN,
+            &change.record_id,
+            |is_delete| {
+                Box::pin(async move {
+                    // Retained only to consume older replica entries without
+                    // changing local state.
+                    if change.record_id == ROOT_CONFIG_RECORD_DEFAULT_MODEL {
+                        return Ok(());
+                    }
+                    if is_delete {
+                        delete_record_value(&change.record_id, &path)?;
+                        return Ok(());
+                    }
 
-        let merged = if change.record_id == ROOT_CONFIG_RECORD_AGENTS {
-            let local = read_raw_agents_registry(&path)?
-                .unwrap_or_else(|| serde_json::Value::Object(Default::default()));
-            merge_agents_registry(&local, &change.payload, &self.data_dir)
-        } else {
-            change.payload.clone()
-        };
-        write_record_value(&change.record_id, &path, &merged)?;
-
-        Ok(ApplyOutcome::Applied {
-            cursor: live_cursor(change.hlc, None),
-        })
+                    let merged = if change.record_id == ROOT_CONFIG_RECORD_AGENTS {
+                        let local = read_raw_agents_registry(&path)?
+                            .unwrap_or_else(|| serde_json::Value::Object(Default::default()));
+                        merge_agents_registry(&local, &change.payload, &self.data_dir)
+                    } else {
+                        change.payload.clone()
+                    };
+                    write_record_value(&change.record_id, &path, &merged)?;
+                    Ok(())
+                })
+            },
+        )
+        .await
     }
 }
 

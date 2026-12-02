@@ -178,6 +178,43 @@ async fn inbound_agent_security_delete_removes_security_json() {
     assert!(!security_json(data.path(), "agent-a").exists());
 }
 
+#[tokio::test]
+async fn stale_remote_delete_is_skipped_and_keeps_newer_security_policy() {
+    let data = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+    let adapter = Arc::new(AgentSecuritySyncAdapter::new(
+        data.path().to_path_buf(),
+        "device-b",
+    ));
+    let mut registry = SyncRegistry::new();
+    registry.register(adapter).unwrap();
+
+    let newer = AgentSecuritySyncAdapter::upsert_change(
+        "op-security-newer",
+        "agent-a",
+        serde_json::json!({"tool_guard": {"approval_mode": "strict"}}),
+        "device-b",
+        hlc(200),
+    );
+    registry.apply_change(&newer, &merge_store).await.unwrap();
+
+    let stale = AgentSecuritySyncAdapter::delete_change(
+        "op-security-stale",
+        "agent-a",
+        "device-a",
+        hlc(100),
+    );
+    let result = registry.apply_change(&stale, &merge_store).await.unwrap();
+
+    assert_eq!(result.status, RegistryApplyStatus::Skipped);
+    let disk: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(security_json(data.path(), "agent-a")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(disk["tool_guard"]["approval_mode"], "strict");
+}
+
 #[test]
 fn builders_create_expected_kinds() {
     let upsert = AgentSecuritySyncAdapter::upsert_change(
