@@ -279,22 +279,14 @@ impl WorkspaceRuntime {
 
         *self.state.write().await = WorkspaceLifecycleState::RuntimeReady;
 
-        let interval = {
-            let config =
-                crate::config::LayeredConfig::for_workspace(&self.ctx.rua_root, &self.root);
-            let hours = config
-                .merged()
-                .ok()
-                .and_then(|v| v.get("maintenance_interval_hours")?.as_f64())
-                .unwrap_or(6.0);
-            if !hours.is_finite() || hours <= 0.0 {
+        let interval = match crate::config::resolve_maintenance_interval(
+            &crate::config::MaintenanceConfigSources::for_workspace(&self.ctx.rua_root, &self.root),
+        ) {
+            Ok(interval) => interval,
+            Err(error) => {
                 *self.state.write().await = WorkspaceLifecycleState::Failed;
-                return Err(WorkspaceError::config_invalid(
-                    "Maintenance interval must be positive and finite",
-                ));
+                return Err(error);
             }
-            std::time::Duration::try_from_secs_f64(hours * 3600.0)
-                .map_err(|error| WorkspaceError::config_invalid(error.to_string()))?
         };
         self.spawn_maintenance_task(interval);
 
@@ -1673,20 +1665,9 @@ impl WorkspaceRuntime {
                 "Workspace is unavailable",
             ));
         }
-        let value = crate::config::LayeredConfig::for_workspace(&self.ctx.rua_root, &self.root)
-            .merged()
-            .map_err(|error| WorkspaceError::config_invalid(error.to_string()))?;
-        let hours = value
-            .get("maintenance_interval_hours")
-            .and_then(serde_json::Value::as_f64)
-            .unwrap_or(6.0);
-        if !hours.is_finite() || hours <= 0.0 {
-            return Err(WorkspaceError::config_invalid(
-                "Maintenance interval must be positive and finite",
-            ));
-        }
-        let interval = std::time::Duration::try_from_secs_f64(hours * 3600.0)
-            .map_err(|error| WorkspaceError::config_invalid(error.to_string()))?;
+        let interval = crate::config::resolve_maintenance_interval(
+            &crate::config::MaintenanceConfigSources::for_workspace(&self.ctx.rua_root, &self.root),
+        )?;
         if *self
             .maintenance_interval
             .lock()

@@ -198,3 +198,31 @@ async fn agent_maintenance_preserves_shared_chat_storage_when_index_rows_are_mis
         "Stop reported maintenance failures: {failed:?}"
     );
 }
+
+#[tokio::test]
+async fn invalid_maintenance_configuration_is_reported_on_reconfiguration() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = RuaRoot::new(dir.path());
+    let agent_id = "maintenance-invalid";
+    let workspace = test_helpers::agent_workspace(&root, agent_id);
+    workspace.ensure().unwrap();
+    let workspace_dir = workspace.as_path().to_path_buf();
+    let context = test_helpers::test_context(dir.path().to_path_buf());
+    let rt = WorkspaceRuntime::new(
+        agent_id,
+        "Maintenance",
+        workspace,
+        PlatformProfile::Desktop,
+        context,
+    );
+    rt.initialize_for_platform().await.unwrap();
+
+    std::fs::write(workspace_dir.join("agent.json"), b"{not valid json").unwrap();
+    let error = rt
+        .apply_maintenance_configuration()
+        .await
+        .expect_err("invalid maintenance config must be reported");
+    assert_eq!(error.kind, rua_workspace::WorkspaceErrorKind::ConfigInvalid);
+
+    rt.stop().await;
+}
