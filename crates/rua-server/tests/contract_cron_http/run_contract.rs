@@ -10,7 +10,7 @@ async fn run_missing_job_returns_fastapi_detail_404() {
     let resp = request(
         &app.app,
         Method::POST,
-        "/api/cron/jobs/missing-cron-job/run",
+        "/api/agents/default/cron/jobs/missing-cron-job/run",
         None,
         Some("default"),
     )
@@ -32,7 +32,7 @@ async fn run_text_job_returns_started_without_waiting_for_completion() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/cron/jobs",
+        &format!("/api/agents/{agent_id}/cron/jobs"),
         Some(json!({
             "name": "contract cron manual run",
             "enabled": true,
@@ -65,7 +65,7 @@ async fn run_text_job_returns_started_without_waiting_for_completion() {
     let run = request(
         &app.app,
         Method::POST,
-        &format!("/api/cron/jobs/{job_id}/run"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}/run"),
         None,
         Some(agent_id),
     )
@@ -76,7 +76,7 @@ async fn run_text_job_returns_started_without_waiting_for_completion() {
     let delete = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         None,
         Some(agent_id),
     )
@@ -90,10 +90,34 @@ async fn cron_bound_agent_heartbeat_continue_selected_chat_without_changing_disp
     use axum::Router;
     use serde_json::Value;
     use std::time::Duration;
+    use tower::ServiceExt;
     use wiremock::{matchers::method, Mock, MockServer, ResponseTemplate};
 
+    async fn send(
+        router: &Router,
+        method: Method,
+        path: &str,
+        body: Option<Value>,
+    ) -> axum::response::Response {
+        let mut builder = axum::extract::Request::builder()
+            .method(method)
+            .uri(path)
+            .header("authorization", "Bearer fixture-token");
+        let body = match body {
+            Some(value) => {
+                builder = builder.header("content-type", "application/json");
+                axum::body::Body::from(value.to_string())
+            }
+            None => axum::body::Body::empty(),
+        };
+        router
+            .clone()
+            .oneshot(builder.body(body).expect("request"))
+            .await
+            .expect("oneshot")
+    }
     async fn call(router: &Router, method: Method, path: &str, body: Option<Value>) -> Value {
-        let response = request(router, method, path, body, None).await;
+        let response = send(router, method, path, body).await;
         let status = response.status();
         let value = read_json(response).await;
         assert!(status.is_success(), "{path}: {status} {value}");
@@ -132,7 +156,10 @@ async fn cron_bound_agent_heartbeat_continue_selected_chat_without_changing_disp
         .expect("Cron terminal dispatch")
     }
 
-    let test = build_app();
+    let mut test = build_app();
+    test.state.auth = std::sync::Arc::new(rua_server::auth::AuthService::new_with_token(
+        "fixture-token".into(),
+    ));
     let app = rua_server::router::build_app(test.state.clone(), None);
     let model = MockServer::start().await;
     let body = [
@@ -199,7 +226,18 @@ async fn cron_bound_agent_heartbeat_continue_selected_chat_without_changing_disp
         "/api/agents/default/cron/jobs/{}",
         job["id"].as_str().unwrap()
     );
-    create_agent(&app, "cron-photo", "Photo agent").await;
+    let created_agent = send(
+        &app,
+        Method::POST,
+        "/api/agents",
+        Some(json!({
+            "id": "cron-photo",
+            "name": "Photo agent",
+            "description": ""
+        })),
+    )
+    .await;
+    assert_eq!(created_agent.status(), StatusCode::CREATED);
     call(
         &app,
         Method::PATCH,
@@ -342,11 +380,10 @@ async fn cron_bound_agent_heartbeat_continue_selected_chat_without_changing_disp
         .as_str()
         .unwrap()
         .contains("Scheduled Chat not found"));
-    let heartbeat = request(
+    let heartbeat = send(
         &app,
         Method::POST,
         "/api/agents/default/config/heartbeat/run",
-        None,
         None,
     )
     .await;

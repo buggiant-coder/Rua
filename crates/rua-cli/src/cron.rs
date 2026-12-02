@@ -143,7 +143,7 @@ async fn run_async(
 
     match args.command {
         CronCommands::List => {
-            let resp = client.get(&cron_jobs_endpoint()).await?;
+            let resp = client.get(&cron_jobs_endpoint(client.agent_id())).await?;
             match format {
                 OutputFormat::Json => crate::output::print_json(&resp),
                 OutputFormat::Human => {
@@ -181,7 +181,9 @@ async fn run_async(
             }
         }
         CronCommands::Get { job_id } => {
-            let resp = client.get(&cron_job_endpoint(&job_id)).await?;
+            let resp = client
+                .get(&cron_job_endpoint(client.agent_id(), &job_id))
+                .await?;
             match format {
                 OutputFormat::Json => crate::output::print_json(&resp),
                 OutputFormat::Human => {
@@ -355,7 +357,9 @@ async fn run_async(
                     other => anyhow::bail!("Unsupported task type: {other}"),
                 }
             };
-            let resp = client.post(&cron_jobs_endpoint(), &body).await?;
+            let resp = client
+                .post(&cron_jobs_endpoint(client.agent_id()), &body)
+                .await?;
             match format {
                 OutputFormat::Json => crate::output::print_json(&resp),
                 OutputFormat::Human => {
@@ -401,7 +405,9 @@ async fn run_async(
                 let content = std::fs::read_to_string(&path)?;
                 serde_json::from_str(&content)?
             } else {
-                client.get(&cron_job_endpoint(&job_id)).await?
+                client
+                    .get(&cron_job_endpoint(client.agent_id(), &job_id))
+                    .await?
             };
 
             if let Some(name) = name {
@@ -524,7 +530,9 @@ async fn run_async(
             }
             body["id"] = serde_json::json!(job_id);
 
-            let resp = client.put(&cron_job_endpoint(&job_id), &body).await?;
+            let resp = client
+                .put(&cron_job_endpoint(client.agent_id(), &job_id), &body)
+                .await?;
             match format {
                 OutputFormat::Json => crate::output::print_json(&resp),
                 OutputFormat::Human => println!("Updated cron job: {job_id}"),
@@ -532,7 +540,9 @@ async fn run_async(
         }
         CronCommands::Pause { job_id } => {
             let body = serde_json::json!({"enabled": false});
-            let resp = client.put(&cron_job_endpoint(&job_id), &body).await?;
+            let resp = client
+                .put(&cron_job_endpoint(client.agent_id(), &job_id), &body)
+                .await?;
             match format {
                 OutputFormat::Json => crate::output::print_json(&resp),
                 OutputFormat::Human => println!("Cron job '{job_id}' paused."),
@@ -540,14 +550,18 @@ async fn run_async(
         }
         CronCommands::Resume { job_id } => {
             let body = serde_json::json!({"enabled": true});
-            let resp = client.put(&cron_job_endpoint(&job_id), &body).await?;
+            let resp = client
+                .put(&cron_job_endpoint(client.agent_id(), &job_id), &body)
+                .await?;
             match format {
                 OutputFormat::Json => crate::output::print_json(&resp),
                 OutputFormat::Human => println!("Cron job '{job_id}' resumed."),
             }
         }
         CronCommands::Delete { job_id } => {
-            let resp = client.delete(&cron_job_endpoint(&job_id)).await?;
+            let resp = client
+                .delete(&cron_job_endpoint(client.agent_id(), &job_id))
+                .await?;
             match format {
                 OutputFormat::Json => crate::output::print_json(&resp),
                 OutputFormat::Human => println!("Cron job '{job_id}' deleted."),
@@ -555,14 +569,18 @@ async fn run_async(
         }
         CronCommands::Run { job_id } => {
             let body = serde_json::json!({});
-            let resp = client.post(&cron_job_run_endpoint(&job_id), &body).await?;
+            let resp = client
+                .post(&cron_job_run_endpoint(client.agent_id(), &job_id), &body)
+                .await?;
             match format {
                 OutputFormat::Json => crate::output::print_json(&resp),
                 OutputFormat::Human => println!("Cron job '{job_id}' triggered."),
             }
         }
         CronCommands::State { job_id } => {
-            let resp = client.get(&cron_job_state_endpoint(&job_id)).await?;
+            let resp = client
+                .get(&cron_job_state_endpoint(client.agent_id(), &job_id))
+                .await?;
             match format {
                 OutputFormat::Json => crate::output::print_json(&resp),
                 OutputFormat::Human => {
@@ -575,18 +593,26 @@ async fn run_async(
     Ok(())
 }
 
-pub fn cron_jobs_endpoint() -> String {
-    "/api/cron/jobs".to_string()
+pub fn cron_jobs_endpoint(agent_id: &str) -> String {
+    cron_path_segments(&["api", "agents", agent_id, "cron", "jobs"])
 }
 
-pub fn cron_job_endpoint(job_id: &str) -> String {
-    format!("/api/cron/jobs/{job_id}")
+pub fn cron_job_endpoint(agent_id: &str, job_id: &str) -> String {
+    cron_path_segments(&["api", "agents", agent_id, "cron", "jobs", job_id])
 }
 
-pub fn cron_job_run_endpoint(job_id: &str) -> String {
-    format!("/api/cron/jobs/{job_id}/run")
+pub fn cron_job_run_endpoint(agent_id: &str, job_id: &str) -> String {
+    format!("{}/run", cron_job_endpoint(agent_id, job_id))
 }
 
-pub fn cron_job_state_endpoint(job_id: &str) -> String {
-    format!("/api/cron/jobs/{job_id}/state")
+pub fn cron_job_state_endpoint(agent_id: &str, job_id: &str) -> String {
+    format!("{}/state", cron_job_endpoint(agent_id, job_id))
+}
+
+fn cron_path_segments(parts: &[&str]) -> String {
+    let mut url = reqwest::Url::parse("http://localhost").expect("valid base URL");
+    url.path_segments_mut()
+        .expect("base URL supports path segments")
+        .extend(parts);
+    url.path().to_string()
 }

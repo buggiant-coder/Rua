@@ -8,7 +8,6 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use rua_server::endpoints::cron;
-use rua_server::middleware::agent_context_middleware;
 use rua_server::AppState;
 
 fn seed_default_agent(tmp: &TempDir) {
@@ -51,14 +50,7 @@ fn build_sync_enabled_state(tmp: &TempDir) -> AppState {
 
 fn build_app(state: AppState) -> Router {
     Router::new()
-        .nest(
-            "/api",
-            cron::root_router().merge(cron::agent_scoped_router()),
-        )
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            agent_context_middleware,
-        ))
+        .nest("/api", cron::agent_scoped_router())
         .with_state(state)
 }
 
@@ -155,9 +147,9 @@ fn create_payload(name: &str, cron: &str) -> Value {
 async fn create_job_and_get_id(app: &Router, payload: Value) -> String {
     let resp = app
         .clone()
-        .oneshot(req("POST", "/api/cron/jobs", Some(payload)))
+        .oneshot(req("POST", "/api/agents/default/cron/jobs", Some(payload)))
         .await
-        .expect("send POST /cron/jobs");
+        .expect("send POST /agents/default/cron/jobs");
     assert_eq!(resp.status(), StatusCode::CREATED);
     let body = read_json(resp).await;
     body["id"].as_str().expect("id").to_string()
@@ -166,9 +158,9 @@ async fn create_job_and_get_id(app: &Router, payload: Value) -> String {
 async fn list_ids(app: &Router) -> Vec<String> {
     let resp = app
         .clone()
-        .oneshot(req("GET", "/api/cron/jobs", None))
+        .oneshot(req("GET", "/api/agents/default/cron/jobs", None))
         .await
-        .expect("send GET /cron/jobs");
+        .expect("send GET /agents/default/cron/jobs");
     assert_eq!(resp.status(), StatusCode::OK);
     let body = read_json(resp).await;
     body.as_array()
@@ -196,7 +188,11 @@ async fn pause_then_simulated_restart_keeps_paused() {
 
     let resp = app
         .clone()
-        .oneshot(req("POST", &format!("/api/cron/jobs/{job_id}/pause"), None))
+        .oneshot(req(
+            "POST",
+            &format!("/api/agents/default/cron/jobs/{job_id}/pause"),
+            None,
+        ))
         .await
         .expect("send pause");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -212,7 +208,11 @@ async fn pause_then_simulated_restart_keeps_paused() {
 
     let resp = app2
         .clone()
-        .oneshot(req("GET", &format!("/api/cron/jobs/{job_id}"), None))
+        .oneshot(req(
+            "GET",
+            &format!("/api/agents/default/cron/jobs/{job_id}"),
+            None,
+        ))
         .await
         .expect("send GET after restart");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -238,14 +238,18 @@ async fn resume_then_simulated_restart_keeps_active() {
 
     let _ = app
         .clone()
-        .oneshot(req("POST", &format!("/api/cron/jobs/{job_id}/pause"), None))
+        .oneshot(req(
+            "POST",
+            &format!("/api/agents/default/cron/jobs/{job_id}/pause"),
+            None,
+        ))
         .await
         .unwrap();
     let resp = app
         .clone()
         .oneshot(req(
             "POST",
-            &format!("/api/cron/jobs/{job_id}/resume"),
+            &format!("/api/agents/default/cron/jobs/{job_id}/resume"),
             None,
         ))
         .await
@@ -275,7 +279,7 @@ async fn add_job_appears_in_list_immediately() {
     let ids = list_ids(&app).await;
     assert!(
         ids.contains(&job_id),
-        "POST /cron/jobs must show up in next GET /cron/jobs immediately; got {ids:?}"
+        "POST /agents/default/cron/jobs must show up in next GET /agents/default/cron/jobs immediately; got {ids:?}"
     );
 }
 
@@ -290,7 +294,11 @@ async fn delete_job_disappears_from_list_immediately() {
 
     let resp = app
         .clone()
-        .oneshot(req("DELETE", &format!("/api/cron/jobs/{job_id}"), None))
+        .oneshot(req(
+            "DELETE",
+            &format!("/api/agents/default/cron/jobs/{job_id}"),
+            None,
+        ))
         .await
         .expect("send DELETE");
     assert_eq!(resp.status(), StatusCode::OK);
@@ -298,7 +306,7 @@ async fn delete_job_disappears_from_list_immediately() {
     let ids = list_ids(&app).await;
     assert!(
         !ids.contains(&job_id),
-        "DELETE /cron/jobs/{{id}} must hide it from the next GET; got {ids:?}"
+        "DELETE /agents/default/cron/jobs/{{id}} must hide it from the next GET; got {ids:?}"
     );
 }
 
@@ -314,7 +322,7 @@ async fn update_job_persists_to_disk() {
         .clone()
         .oneshot(req(
             "PUT",
-            &format!("/api/cron/jobs/{job_id}"),
+            &format!("/api/agents/default/cron/jobs/{job_id}"),
             Some(json!({ "name": "renamed-on-disk" })),
         ))
         .await
@@ -327,7 +335,7 @@ async fn update_job_persists_to_disk() {
     assert_eq!(
         json["jobs"][&job_id]["name"].as_str(),
         Some("renamed-on-disk"),
-        "PUT /cron/jobs/{{id}} must persist to disk; got {raw}"
+        "PUT /agents/default/cron/jobs/{{id}} must persist to disk; got {raw}"
     );
 }
 
@@ -345,7 +353,7 @@ async fn cron_job_lifecycle_does_not_emit_v4_when_sync_enabled() {
         .clone()
         .oneshot(req(
             "PUT",
-            &format!("/api/cron/jobs/{job_id}"),
+            &format!("/api/agents/default/cron/jobs/{job_id}"),
             Some(json!({ "name": "device-local-cron-updated" })),
         ))
         .await
@@ -354,14 +362,22 @@ async fn cron_job_lifecycle_does_not_emit_v4_when_sync_enabled() {
 
     let resp = app
         .clone()
-        .oneshot(req("POST", &format!("/api/cron/jobs/{job_id}/pause"), None))
+        .oneshot(req(
+            "POST",
+            &format!("/api/agents/default/cron/jobs/{job_id}/pause"),
+            None,
+        ))
         .await
         .expect("send pause");
     assert_eq!(resp.status(), StatusCode::OK);
 
     let resp = app
         .clone()
-        .oneshot(req("DELETE", &format!("/api/cron/jobs/{job_id}"), None))
+        .oneshot(req(
+            "DELETE",
+            &format!("/api/agents/default/cron/jobs/{job_id}"),
+            None,
+        ))
         .await
         .expect("send DELETE");
     assert_eq!(resp.status(), StatusCode::OK);

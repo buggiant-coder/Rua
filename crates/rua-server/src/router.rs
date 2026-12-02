@@ -254,7 +254,6 @@ fn api_routes(state: &AppState) -> Router<AppState> {
         .merge(endpoints::envs::router())
         .merge(endpoints::prompt_library::router())
         .merge(endpoints::token_usage::router())
-        .merge(endpoints::cron::root_router())
         .merge(endpoints::cron::agent_scoped_router())
         .merge(endpoints::local_models::router())
         .merge(endpoints::local_models_download_stream::router())

@@ -6,7 +6,7 @@ use super::support::{build_app, create_agent, cron_payload, delete_agent, read_j
 use rua_server::services::chat_index::{self, ChatIndexEntry};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
+async fn agent_scoped_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let app = build_app();
     let agent_id = "integ_cron_header_contract";
     create_agent(&app.app, agent_id, "Cron header contract").await;
@@ -14,7 +14,7 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let empty = request(
         &app.app,
         Method::GET,
-        "/api/cron/jobs",
+        &format!("/api/agents/{agent_id}/cron/jobs"),
         None,
         Some(agent_id),
     )
@@ -25,7 +25,7 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/cron/jobs",
+        &format!("/api/agents/{agent_id}/cron/jobs"),
         Some(cron_payload("contract cron v1")),
         Some(agent_id),
     )
@@ -48,13 +48,13 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
         .join("jobs.json");
     assert!(
         jobs_path.exists(),
-        "root cron create must write into the request agent workspace"
+        "cron create must write into the path agent workspace"
     );
 
     let list = request(
         &app.app,
         Method::GET,
-        "/api/cron/jobs",
+        &format!("/api/agents/{agent_id}/cron/jobs"),
         None,
         Some(agent_id),
     )
@@ -67,7 +67,7 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let get = request(
         &app.app,
         Method::GET,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         None,
         Some(agent_id),
     )
@@ -84,7 +84,7 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let update = request(
         &app.app,
         Method::PUT,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         Some(json!({
             "name": "contract cron v2",
             "schedule": {
@@ -106,7 +106,7 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let state = request(
         &app.app,
         Method::GET,
-        &format!("/api/cron/jobs/{job_id}/state"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}/state"),
         None,
         Some(agent_id),
     )
@@ -125,7 +125,7 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let history = request(
         &app.app,
         Method::GET,
-        &format!("/api/cron/jobs/{job_id}/history"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}/history"),
         None,
         Some(agent_id),
     )
@@ -136,7 +136,7 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let delete = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         None,
         Some(agent_id),
     )
@@ -150,7 +150,7 @@ async fn root_cron_jobs_lifecycle_uses_rust_public_contract_shape() {
     let delete_again = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         None,
         Some(agent_id),
     )
@@ -173,7 +173,7 @@ async fn cron_pause_and_resume_are_persisted_as_job_state_not_response_flags() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/cron/jobs",
+        &format!("/api/agents/{agent_id}/cron/jobs"),
         Some(cron_payload("contract cron pause")),
         Some(agent_id),
     )
@@ -187,7 +187,7 @@ async fn cron_pause_and_resume_are_persisted_as_job_state_not_response_flags() {
     let pause = request(
         &app.app,
         Method::POST,
-        &format!("/api/cron/jobs/{job_id}/pause"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}/pause"),
         None,
         Some(agent_id),
     )
@@ -200,7 +200,7 @@ async fn cron_pause_and_resume_are_persisted_as_job_state_not_response_flags() {
     let reenable = request(
         &app.app,
         Method::PUT,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         Some(json!({ "enabled": true })),
         Some(agent_id),
     )
@@ -223,7 +223,7 @@ async fn cron_pause_and_resume_are_persisted_as_job_state_not_response_flags() {
     let resume = request(
         &app.app,
         Method::POST,
-        &format!("/api/cron/jobs/{job_id}/resume"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}/resume"),
         None,
         Some(agent_id),
     )
@@ -236,7 +236,7 @@ async fn cron_pause_and_resume_are_persisted_as_job_state_not_response_flags() {
     let delete = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         None,
         Some(agent_id),
     )
@@ -254,7 +254,7 @@ async fn cron_create_accepts_qwenpaw_once_repeat_runtime_shape() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/cron/jobs",
+        &format!("/api/agents/{agent_id}/cron/jobs"),
         Some(json!({
             "name": "qwenpaw once repeat",
             "enabled": true,
@@ -406,17 +406,18 @@ async fn cron_dispatch_targets_keep_platform_routes_separate_from_saved_chat_ids
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cron_routes_are_isolated_by_header_and_path_agent_scope() {
+async fn cron_routes_are_isolated_by_path_agent_scope() {
     let app = build_app();
     let alpha_agent = "integ_cron_alpha_contract";
     let beta_agent = "integ_cron_beta_contract";
     create_agent(&app.app, alpha_agent, "Cron alpha contract").await;
     create_agent(&app.app, beta_agent, "Cron beta contract").await;
 
+    let alpha_base = format!("/api/agents/{alpha_agent}/cron/jobs");
     let alpha_create = request(
         &app.app,
         Method::POST,
-        "/api/cron/jobs",
+        &alpha_base,
         Some(cron_payload("contract cron alpha")),
         Some(alpha_agent),
     )
@@ -442,14 +443,7 @@ async fn cron_routes_are_isolated_by_header_and_path_agent_scope() {
         .expect("job id")
         .to_owned();
 
-    let alpha_list = request(
-        &app.app,
-        Method::GET,
-        "/api/cron/jobs",
-        None,
-        Some(alpha_agent),
-    )
-    .await;
+    let alpha_list = request(&app.app, Method::GET, &alpha_base, None, Some(alpha_agent)).await;
     assert_eq!(alpha_list.status(), StatusCode::OK);
     let alpha_ids: Vec<_> = read_json(alpha_list)
         .await
@@ -472,13 +466,13 @@ async fn cron_routes_are_isolated_by_header_and_path_agent_scope() {
     assert_eq!(
         beta_ids,
         vec![beta_job_id.clone()],
-        "path-scoped cron list must prefer the path agent over X-Agent-Id"
+        "path-scoped cron list must stay isolated to the path agent"
     );
 
     let alpha_gets_beta = request(
         &app.app,
         Method::GET,
-        &format!("/api/cron/jobs/{beta_job_id}"),
+        &format!("{alpha_base}/{beta_job_id}"),
         None,
         Some(alpha_agent),
     )
@@ -498,7 +492,7 @@ async fn cron_routes_are_isolated_by_header_and_path_agent_scope() {
     let alpha_delete = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/cron/jobs/{alpha_job_id}"),
+        &format!("{alpha_base}/{alpha_job_id}"),
         None,
         Some(alpha_agent),
     )
@@ -526,10 +520,11 @@ async fn cron_mutation_routes_do_not_cross_agent_scope() {
     create_agent(&app.app, owner_agent, "Cron owner scope").await;
     create_agent(&app.app, other_agent, "Cron other scope").await;
 
+    let owner_base = format!("/api/agents/{owner_agent}/cron/jobs");
     let owner_create = request(
         &app.app,
         Method::POST,
-        "/api/cron/jobs",
+        &owner_base,
         Some(cron_payload("contract cron owned")),
         Some(owner_agent),
     )
@@ -573,7 +568,7 @@ async fn cron_mutation_routes_do_not_cross_agent_scope() {
     let owner_get = request(
         &app.app,
         Method::GET,
-        &format!("/api/cron/jobs/{owner_job_id}"),
+        &format!("{owner_base}/{owner_job_id}"),
         None,
         Some(owner_agent),
     )
@@ -586,7 +581,7 @@ async fn cron_mutation_routes_do_not_cross_agent_scope() {
     let owner_delete = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/cron/jobs/{owner_job_id}"),
+        &format!("{owner_base}/{owner_job_id}"),
         None,
         Some(owner_agent),
     )
@@ -605,7 +600,7 @@ async fn cron_update_roundtrips_dispatch_target_and_meta() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/cron/jobs",
+        &format!("/api/agents/{agent_id}/cron/jobs"),
         Some(cron_payload("contract cron dispatch update")),
         Some(agent_id),
     )
@@ -622,7 +617,7 @@ async fn cron_update_roundtrips_dispatch_target_and_meta() {
     let update = request(
         &app.app,
         Method::PUT,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         Some(json!({
             "dispatch": {
                 "type": "channel",
@@ -660,7 +655,7 @@ async fn cron_update_roundtrips_dispatch_target_and_meta() {
     let get = request(
         &app.app,
         Method::GET,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         None,
         Some(agent_id),
     )
@@ -672,11 +667,41 @@ async fn cron_update_roundtrips_dispatch_target_and_meta() {
     let delete = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/cron/jobs/{job_id}"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}"),
         None,
         Some(agent_id),
     )
     .await;
     assert_eq!(delete.status(), StatusCode::OK);
+    delete_agent(&app.app, agent_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retired_root_cron_routes_return_404() {
+    let app = build_app();
+    let agent_id = "integ_cron_retired_root";
+    create_agent(&app.app, agent_id, "Cron retired root").await;
+
+    for (method, uri) in [
+        (Method::GET, "/api/cron/jobs"),
+        (Method::POST, "/api/cron/jobs"),
+        (Method::GET, "/api/cron/dispatch-targets"),
+        (Method::GET, "/api/cron/jobs/some-job"),
+        (Method::PUT, "/api/cron/jobs/some-job"),
+        (Method::DELETE, "/api/cron/jobs/some-job"),
+        (Method::POST, "/api/cron/jobs/some-job/pause"),
+        (Method::POST, "/api/cron/jobs/some-job/resume"),
+        (Method::POST, "/api/cron/jobs/some-job/run"),
+        (Method::GET, "/api/cron/jobs/some-job/state"),
+        (Method::GET, "/api/cron/jobs/some-job/history"),
+    ] {
+        let resp = request(&app.app, method.clone(), uri, None, Some(agent_id)).await;
+        assert_eq!(
+            resp.status(),
+            StatusCode::NOT_FOUND,
+            "{method} {uri} must be retired"
+        );
+    }
+
     delete_agent(&app.app, agent_id).await;
 }

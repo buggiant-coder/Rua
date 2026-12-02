@@ -8,7 +8,6 @@ use tempfile::TempDir;
 use tower::ServiceExt;
 
 use rua_server::endpoints::cron;
-use rua_server::middleware::agent_context_middleware;
 use rua_server::AppState;
 
 fn build_app() -> (Router, TempDir) {
@@ -17,11 +16,7 @@ fn build_app() -> (Router, TempDir) {
     std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     let app = Router::new()
-        .nest("/api", cron::root_router())
-        .layer(axum::middleware::from_fn_with_state(
-            state.clone(),
-            agent_context_middleware,
-        ))
+        .nest("/api", cron::agent_scoped_router())
         .with_state(state);
     (app, tmp)
 }
@@ -60,10 +55,14 @@ async fn cron_endpoints_full_crud_cycle() {
 
     let resp = app
         .clone()
-        .oneshot(req(Method::GET, "/api/cron/jobs", None))
+        .oneshot(req(Method::GET, "/api/agents/default/cron/jobs", None))
         .await
         .expect("list empty");
-    assert_eq!(resp.status(), StatusCode::OK, "GET /cron/jobs (empty)");
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "GET /agents/default/cron/jobs (empty)"
+    );
     let body = read_json(resp).await;
     assert!(body.is_array(), "list response must be JSON array");
     assert_eq!(
@@ -81,10 +80,18 @@ async fn cron_endpoints_full_crud_cycle() {
     });
     let resp = app
         .clone()
-        .oneshot(req(Method::POST, "/api/cron/jobs", Some(create_body)))
+        .oneshot(req(
+            Method::POST,
+            "/api/agents/default/cron/jobs",
+            Some(create_body),
+        ))
         .await
         .expect("create");
-    assert_eq!(resp.status(), StatusCode::CREATED, "POST /cron/jobs");
+    assert_eq!(
+        resp.status(),
+        StatusCode::CREATED,
+        "POST /agents/default/cron/jobs"
+    );
     let created = read_json(resp).await;
     let job_id = created["id"].as_str().expect("id").to_string();
     assert_eq!(created["name"], "feat-704 smoke");
@@ -92,7 +99,7 @@ async fn cron_endpoints_full_crud_cycle() {
 
     let resp = app
         .clone()
-        .oneshot(req(Method::GET, "/api/cron/jobs", None))
+        .oneshot(req(Method::GET, "/api/agents/default/cron/jobs", None))
         .await
         .expect("list after create");
     let body = read_json(resp).await;
@@ -111,12 +118,16 @@ async fn cron_endpoints_full_crud_cycle() {
         .clone()
         .oneshot(req(
             Method::PUT,
-            &format!("/api/cron/jobs/{job_id}"),
+            &format!("/api/agents/default/cron/jobs/{job_id}"),
             Some(update_body),
         ))
         .await
         .expect("update");
-    assert_eq!(resp.status(), StatusCode::OK, "PUT /cron/jobs/{{id}}");
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "PUT /agents/default/cron/jobs/{{id}}"
+    );
     let updated = read_json(resp).await;
     assert_eq!(updated["name"], "feat-704 smoke renamed");
     assert_eq!(updated["schedule"]["cron"], "*/15 * * * *");
@@ -127,7 +138,7 @@ async fn cron_endpoints_full_crud_cycle() {
         .clone()
         .oneshot(req(
             Method::POST,
-            &format!("/api/cron/jobs/{job_id}/run"),
+            &format!("/api/agents/default/cron/jobs/{job_id}/run"),
             None,
         ))
         .await
@@ -152,18 +163,22 @@ async fn cron_endpoints_full_crud_cycle() {
         .clone()
         .oneshot(req(
             Method::DELETE,
-            &format!("/api/cron/jobs/{job_id}"),
+            &format!("/api/agents/default/cron/jobs/{job_id}"),
             None,
         ))
         .await
         .expect("delete");
-    assert_eq!(resp.status(), StatusCode::OK, "DELETE /cron/jobs/{{id}}");
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "DELETE /agents/default/cron/jobs/{{id}}"
+    );
     let body = read_json(resp).await;
     assert_eq!(body["success"], true);
 
     let resp = app
         .clone()
-        .oneshot(req(Method::GET, "/api/cron/jobs", None))
+        .oneshot(req(Method::GET, "/api/agents/default/cron/jobs", None))
         .await
         .expect("list final");
     let body = read_json(resp).await;
@@ -173,7 +188,7 @@ async fn cron_endpoints_full_crud_cycle() {
         .clone()
         .oneshot(req(
             Method::DELETE,
-            &format!("/api/cron/jobs/{job_id}"),
+            &format!("/api/agents/default/cron/jobs/{job_id}"),
             None,
         ))
         .await
@@ -193,7 +208,11 @@ async fn cron_create_writes_jobs_json_in_workspace() {
     });
     let resp = app
         .clone()
-        .oneshot(req(Method::POST, "/api/cron/jobs", Some(create_body)))
+        .oneshot(req(
+            Method::POST,
+            "/api/agents/default/cron/jobs",
+            Some(create_body),
+        ))
         .await
         .expect("create");
     assert_eq!(resp.status(), StatusCode::CREATED);

@@ -2,7 +2,7 @@ use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use rua_core::RuaError;
 use serde::Deserialize;
 use std::collections::BTreeSet;
@@ -15,27 +15,11 @@ use rua_config::types::cron::{
 
 use crate::endpoints::dto;
 use crate::errors::ApiError;
-use crate::extractors::AgentExtractorContext;
 use crate::services::chat_index;
 use crate::services::cron_dispatch_history::{
     record_cron_dispatch_result, CronDispatchHistoryEntry, CronDispatchHistoryStore,
 };
 use crate::state::AppState;
-
-pub fn root_router() -> Router<AppState> {
-    Router::new()
-        .route("/cron/jobs", get(list_jobs).post(create_job))
-        .route("/cron/dispatch-targets", get(list_dispatch_targets))
-        .route(
-            "/cron/jobs/{jobId}",
-            get(get_job).put(update_job).delete(delete_job),
-        )
-        .route("/cron/jobs/{jobId}/pause", post(pause_job))
-        .route("/cron/jobs/{jobId}/resume", post(resume_job))
-        .route("/cron/jobs/{jobId}/run", post(run_job))
-        .route("/cron/jobs/{jobId}/state", get(get_job_state))
-        .route("/cron/jobs/{jobId}/history", get(get_job_history))
-}
 
 pub fn agent_scoped_router() -> Router<AppState> {
     Router::new()
@@ -889,95 +873,6 @@ async fn do_get_job_history(state: &AppState, agent_id: &str, job_id: &str) -> R
         Ok(Some(_)) | Ok(None) => cron_job_not_found(job_id),
         Err(e) => map_cells_error(e).into_response(),
     }
-}
-
-async fn list_jobs(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-) -> Response {
-    do_list_jobs(&state, &ctx.agent_id).await
-}
-
-async fn list_dispatch_targets(
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Query(query): Query<DispatchTargetsQuery>,
-) -> Response {
-    do_list_dispatch_targets(&ctx.agent_id, &ctx.runtime.chat_workspace_dir(), query).await
-}
-
-async fn get_job(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(job_id): Path<String>,
-) -> Response {
-    do_get_job(&state, &ctx.agent_id, &job_id).await
-}
-
-async fn create_job(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Json(body): Json<dto::CronJobCreate>,
-) -> Response {
-    do_create_job(&state, &ctx.agent_id, body).await
-}
-
-async fn update_job(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(job_id): Path<String>,
-    Json(body): Json<dto::CronJobUpdate>,
-) -> Response {
-    do_update_job(&state, &ctx.agent_id, &job_id, body).await
-}
-
-async fn delete_job(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(job_id): Path<String>,
-) -> Response {
-    do_delete_job(&state, &ctx.agent_id, &job_id).await
-}
-
-async fn pause_job(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(job_id): Path<String>,
-) -> Response {
-    do_set_paused(&state, &ctx.agent_id, &job_id, true).await
-}
-
-async fn resume_job(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(job_id): Path<String>,
-) -> Response {
-    do_set_paused(&state, &ctx.agent_id, &job_id, false).await
-}
-
-async fn run_job(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(job_id): Path<String>,
-    body: Option<Json<dto::CronJobRunOverride>>,
-) -> Response {
-    let run_override = body.map(|Json(b)| b);
-    do_run_job(&state, &ctx.agent_id, &job_id, run_override).await
-}
-
-async fn get_job_state(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(job_id): Path<String>,
-) -> Response {
-    do_get_job_state(&state, &ctx.agent_id, &job_id).await
-}
-
-async fn get_job_history(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(job_id): Path<String>,
-) -> Response {
-    do_get_job_history(&state, &ctx.agent_id, &job_id).await
 }
 
 async fn list_jobs_agent(State(state): State<AppState>, Path(agent_id): Path<String>) -> Response {

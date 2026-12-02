@@ -15,7 +15,7 @@ async fn cron_state_returns_durable_channel_dispatch_history() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/cron/jobs",
+        &format!("/api/agents/{agent_id}/cron/jobs"),
         Some(cron_payload("contract cron dispatch history")),
         Some(agent_id),
     )
@@ -67,7 +67,7 @@ async fn cron_state_returns_durable_channel_dispatch_history() {
     let state = request(
         &app.app,
         Method::GET,
-        &format!("/api/cron/jobs/{job_id}/state"),
+        &format!("/api/agents/{agent_id}/cron/jobs/{job_id}/state"),
         None,
         Some(agent_id),
     )

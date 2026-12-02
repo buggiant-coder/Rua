@@ -121,13 +121,22 @@ fn chats_use_agent_as_an_encoded_filter_and_chat_id_as_the_locator() {
 }
 
 #[test]
-fn cron_endpoints_stay_root_scoped_and_use_api_client_agent_header() {
-    assert_eq!(cron_jobs_endpoint(), "/api/cron/jobs");
-    assert_eq!(cron_job_endpoint("job-1"), "/api/cron/jobs/job-1");
-    assert_eq!(cron_job_run_endpoint("job-1"), "/api/cron/jobs/job-1/run");
+fn cron_endpoints_use_explicit_encoded_agent_paths() {
     assert_eq!(
-        cron_job_state_endpoint("job-1"),
-        "/api/cron/jobs/job-1/state"
+        cron_jobs_endpoint("agent/a"),
+        "/api/agents/agent%2Fa/cron/jobs"
+    );
+    assert_eq!(
+        cron_job_endpoint("agent/a", "job-1"),
+        "/api/agents/agent%2Fa/cron/jobs/job-1"
+    );
+    assert_eq!(
+        cron_job_run_endpoint("agent/a", "job-1"),
+        "/api/agents/agent%2Fa/cron/jobs/job-1/run"
+    );
+    assert_eq!(
+        cron_job_state_endpoint("agent/a", "job-1"),
+        "/api/agents/agent%2Fa/cron/jobs/job-1/state"
     );
 }
 
