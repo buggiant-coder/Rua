@@ -79,7 +79,7 @@ pub use profile::{AgentProfile, AttachmentRef, ModelSlotRef, SecurityContext};
 pub use profile_store::AgentProfileStore;
 pub use prompt::{PromptBuilder, PromptVariables};
 pub use reactive_compaction::ContextOverflowDetector;
-pub use registry::{AgentRegistry, FileAgentRegistry, MockAgentRegistry, ResolvedAgent};
+pub use registry::ResolvedAgent;
 pub use runtime::ReactAgentRuntime;
 
 pub use toolkit::{build_core_toolkit_with_recall, register_mcp_tools};

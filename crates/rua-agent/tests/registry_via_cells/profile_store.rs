@@ -111,3 +111,85 @@ async fn missing_malformed_and_mismatched_agent_configs_are_errors_without_write
         assert_eq!(fs::read(path).unwrap(), before);
     }
 }
+
+#[tokio::test]
+async fn load_reads_fresh_config_after_external_edit() {
+    let tmp = TempDir::new().unwrap();
+    write_agent_json(
+        tmp.path(),
+        "zeta",
+        json!({"id":"zeta","name":"Zeta-Initial","language":"en"}),
+    );
+    let cells = make_cells(tmp.path());
+    let store = AgentProfileStore::new(tmp.path().to_path_buf());
+
+    let before = store
+        .load_agent_config_via_cells(&cells, Some("zeta"))
+        .await
+        .expect("initial load");
+    assert_eq!(before.name, "Zeta-Initial");
+
+    write_agent_json(
+        tmp.path(),
+        "zeta",
+        json!({
+            "id": "zeta",
+            "name": "Zeta-Externally-Edited",
+            "language": "ja",
+            "running": {"max_iters": 77}
+        }),
+    );
+
+    let after = store
+        .load_agent_config_via_cells(&cells, Some("zeta"))
+        .await
+        .expect("load after external edit");
+    assert_eq!(
+        after.name, "Zeta-Externally-Edited",
+        "loading must surface external disk edits instead of serving stale state"
+    );
+    assert_eq!(after.language, "ja");
+    assert_eq!(after.running.max_iters, 77);
+}
+
+#[tokio::test]
+async fn target_agent_does_not_inherit_default_prompt_or_model() {
+    let tmp = TempDir::new().unwrap();
+    write_agent_json(
+        tmp.path(),
+        "default",
+        json!({
+            "id": "default",
+            "name": "default-baseline",
+            "language": "zh",
+            "system_prompt_files": ["BASE.md", "TOOLS.md"],
+            "default_model": {"provider_id": "openai", "model": "gpt-4"}
+        }),
+    );
+    write_agent_json(
+        tmp.path(),
+        "overlay-target",
+        json!({
+            "id": "overlay-target",
+            "name": "Overlay Target Display",
+            "language": "en"
+        }),
+    );
+
+    let store = AgentProfileStore::new(tmp.path().to_path_buf());
+    let merged = store
+        .load_agent_config_via_cells(&make_cells(tmp.path()), Some("overlay-target"))
+        .await
+        .expect("merge load");
+    assert_eq!(merged.id, "overlay-target");
+    assert_eq!(merged.name, "Overlay Target Display");
+    assert_eq!(merged.language, "en");
+    assert!(
+        merged.system_prompt_files.is_empty(),
+        "target Agent owns its Prompt selection"
+    );
+    assert!(
+        merged.default_model.is_none(),
+        "another Agent's model is not a default overlay"
+    );
+}
