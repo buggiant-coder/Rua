@@ -89,6 +89,69 @@ async fn configuration_compare_and_swap_rejects_stale_epoch_without_mutation() {
     assert_eq!(after.metadata.title, "late history update");
 }
 
+#[tokio::test]
+async fn commit_config_returns_the_persisted_configuration_and_header() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkspaceSessionStore::new(dir.path());
+    let mut initial = header("config-commit");
+    initial.extra.insert(
+        "hook_configuration".into(),
+        json!({
+            "epoch": "one",
+            "model": {"provider_id": "fixture", "model": "before"},
+        }),
+    );
+    store
+        .save_chat_header_with_configuration(&initial)
+        .await
+        .unwrap();
+
+    let candidate = json!({
+        "epoch": "two",
+        "model": {"provider_id": "fixture", "model": "after"},
+    });
+    let committed = store
+        .commit_config("config-commit", "one", candidate.clone())
+        .await
+        .unwrap();
+    assert_eq!(committed.configuration, candidate);
+    assert_eq!(
+        committed.header.extra["hook_configuration"], candidate,
+        "the returned header must carry the value that was committed"
+    );
+    assert_eq!(
+        committed.header.extra["model"],
+        json!({"provider_id": "fixture", "model": "after"}),
+        "the returned header must be projected from the committed configuration"
+    );
+    let stored = store
+        .load_chat_header("config-commit")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.extra["hook_configuration"], candidate);
+
+    // A stale writer cannot overwrite the committed value.
+    assert!(store
+        .commit_config("config-commit", "one", json!({"epoch": "three"}))
+        .await
+        .is_err());
+    // A commit must advance the epoch.
+    assert!(store
+        .commit_config("config-commit", "two", json!({"epoch": "two"}))
+        .await
+        .is_err());
+    assert_eq!(
+        store
+            .load_chat_header("config-commit")
+            .await
+            .unwrap()
+            .unwrap()
+            .extra["hook_configuration"],
+        candidate
+    );
+}
+
 fn message(message_id: &str, role: &str, text: &str) -> NewConversationMessage {
     NewConversationMessage {
         message_id: message_id.to_string(),

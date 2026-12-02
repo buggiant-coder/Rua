@@ -2933,59 +2933,53 @@ async fn update_chat_core(
             rua_core::CHAT_COLLABORATION_MODE_META_KEY.to_string(),
             serde_json::json!(updated.collaboration_mode),
         );
-        if body.collaboration_mode.is_some() {
-            if let Some(configuration) = header
-                .extra
-                .get_mut(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-                .and_then(serde_json::Value::as_object_mut)
-            {
-                configuration.insert(
-                    "collaboration_mode".to_string(),
-                    serde_json::json!(updated.collaboration_mode),
-                );
-                configuration.insert(
-                    "epoch".to_string(),
-                    serde_json::json!(format!("hook-config-{}", uuid::Uuid::new_v4())),
-                );
-            }
-        }
         header.metadata.last_activity_at = updated.updated_at.to_rfc3339();
+        // Collaboration mode is Chat configuration, so it goes through the same
+        // single commit entry as the other configuration updates. The commit
+        // returns the value it wrote; nothing re-reads the header afterwards.
+        let mut committed_configuration = None;
         if body.collaboration_mode.is_some() {
-            if let (Some(epoch), Some(configuration)) = (
+            if let (Some(epoch), Some(value)) = (
                 previous_epoch.as_deref(),
                 header
                     .extra
-                    .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY),
+                    .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                    .cloned(),
             ) {
-                if let Err(error) = store
-                    .replace_chat_configuration(chat_id, epoch, configuration.clone())
+                let mut candidate =
+                    match crate::services::product_hooks::ChatHookConfiguration::from_persisted(
+                        value,
+                    ) {
+                        Ok(configuration) => configuration,
+                        Err(error) => return ApiError::Internal(error).into_response(),
+                    };
+                candidate.collaboration_mode = serde_json::json!(updated.collaboration_mode);
+                candidate.epoch = rua_session::store::next_chat_configuration_epoch();
+                if let Err(message) = candidate.validate() {
+                    return ApiError::Core(rua_core::RuaError::Validation { message })
+                        .into_response();
+                }
+                match store
+                    .commit_config(
+                        chat_id,
+                        epoch,
+                        serde_json::to_value(&candidate).unwrap_or_default(),
+                    )
                     .await
                 {
-                    return ApiError::from(error).into_response();
+                    Ok(_) => committed_configuration = Some(candidate),
+                    Err(error) => return ApiError::from(error).into_response(),
                 }
             }
         }
         if let Err(e) = store.save_chat_header(&header).await {
             return ApiError::from(e).into_response();
         }
-        if body.collaboration_mode.is_some() {
-            if let Some(value) = header
-                .extra
-                .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-            {
-                match serde_json::from_value(value.clone()) {
-                    Ok(configuration) => {
-                        state
-                            .product_hooks
-                            .adopt_chat_configuration(&configuration_address, configuration)
-                            .await
-                    }
-                    Err(error) => {
-                        return ApiError::Internal(format!("invalid Chat configuration: {error}"))
-                            .into_response()
-                    }
-                }
-            }
+        if let Some(configuration) = committed_configuration {
+            state
+                .product_hooks
+                .adopt_chat_configuration(&configuration_address, configuration)
+                .await;
         }
     }
 

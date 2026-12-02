@@ -994,7 +994,7 @@ impl ProductHookService {
             .map(|binding| binding.definition_revision.clone())
             .collect();
         let snapshot = ChatHookConfiguration {
-            epoch: format!("hook-config-{}", uuid::Uuid::new_v4()),
+            epoch: rua_session::store::next_chat_configuration_epoch(),
             running_config: materialization.running_config,
             security_config: materialization.security_config,
             extra: serde_json::Map::new(),

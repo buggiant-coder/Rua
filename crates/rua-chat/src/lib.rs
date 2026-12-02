@@ -349,7 +349,7 @@ impl ChatService {
                         configuration.insert(key.to_string(), value.clone());
                         configuration.insert(
                             "epoch".to_string(),
-                            serde_json::json!(format!("hook-config-{}", uuid::Uuid::new_v4())),
+                            serde_json::json!(rua_session::store::next_chat_configuration_epoch()),
                         );
                     }
                 }

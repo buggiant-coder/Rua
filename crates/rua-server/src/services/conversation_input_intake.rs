@@ -2891,7 +2891,7 @@ impl ConversationInputIntake {
             capabilities
                 .extra
                 .insert(rua_session::EXECUTION_DIRECTORY_KEY.into(), value);
-            next.epoch = format!("config-{}", uuid::Uuid::new_v4());
+            next.epoch = rua_session::store::next_chat_configuration_epoch();
             next.validate()?;
         }
         let created = crate::services::chat_context::create_managed_directory(&directory).await?;
@@ -6487,13 +6487,19 @@ impl ConversationInputIntake {
             candidate.collaboration_mode = current.collaboration_mode.clone();
         }
         candidate.validate()?;
-        if update.is_some() {
-            operation.replace(&candidate).await?;
-        }
-        let collaboration = store
-            .load_chat_header(address.chat_id().as_str())
-            .await
-            .map_err(|error| error.to_string())?
+        let committed_header = if update.is_some() {
+            Some(operation.replace(&candidate).await?.header)
+        } else {
+            None
+        };
+        let persisted = match committed_header {
+            Some(header) => Some(header),
+            None => store
+                .load_chat_header(address.chat_id().as_str())
+                .await
+                .map_err(|error| error.to_string())?,
+        };
+        let collaboration = persisted
             .and_then(|header| {
                 header
                     .extra
