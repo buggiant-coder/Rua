@@ -25,14 +25,6 @@ pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
         exit_condition: "Remove after ACP clients and contract_acp_http use only /api/agents/{agentId}/acp/**.",
     },
     CompatRouteEntry {
-        surface: "cron",
-        status: CompatRouteStatus::Active,
-        compat_routes: &["/api/cron/**"],
-        canonical_routes: &["/api/agents/{agentId}/cron/**"],
-        retention_reason: "Older cron job management clients use root /cron routes and expect the server to bind jobs to the extracted/default agent workspace.",
-        exit_condition: "Remove after cron clients and contract_cron_http use only /api/agents/{agentId}/cron/**.",
-    },
-    CompatRouteEntry {
         surface: "security_approvals",
         status: CompatRouteStatus::Active,
         compat_routes: &[
