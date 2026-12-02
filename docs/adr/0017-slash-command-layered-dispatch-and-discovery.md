@@ -72,8 +72,8 @@ Agent runtime 再使用同一个 ConversationCommandRegistry 和完整 context �
 
 ACP lifecycle 的用户入口是 Agent/Project Chat-scoped HTTP routes，
 并通过 Conversation Authority 路由到实际执行 Device。
-legacy `/acp`、`/noacp`、`/acph`、`/acpr` handler 类型保留用于兼容，
-但不注册进默认 visible Control registry，也不进入 Discovery API。
+旧的 `/acp`、`/noacp`、`/acph`、`/acpr` slash handler 已删除；
+Control registry 只注册 `/stop` 与 `/skills`。
 
 ### 5. Channel Priority Registry 只负责排队
 
@@ -106,7 +106,7 @@ metadata 从 Conversation、Daemon 和默认 Control registries 构造并排序�
 Web Console 以该 endpoint 为 slash autocomplete 的唯一 source。
 
 Discovery 只列 visible command。ACP Chat Mode 的 HTTP lifecycle controls
-和 hidden legacy slash handlers 不得泄漏到列表。
+不得泄漏到列表。
 
 ### 7. Command outcome 是短路结果
 
@@ -125,8 +125,8 @@ Command 返回 `CommandOutcome`，包含 events、`last` 与 typed outcome kind�
 - Priority Registry 不得执行命令或持有业务 context。
 - 前缀匹配必须尊重 token boundary 和最长匹配。
 - Discovery metadata 必须来自 backend registries。
-- legacy `/acp`、`/noacp`、`/acph`、`/acpr` handler 不得进入默认
-  visible registry 或 Discovery API。
+- ACP lifecycle 只能经 Chat-scoped HTTP routes；不得恢复 legacy
+  `/acp`、`/noacp`、`/acph`、`/acpr` slash handlers。
 - unknown slash command 不得落入 LLM 当普通消息处理。
 
 ## Authority, persistence, and failure boundaries
