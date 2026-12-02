@@ -512,7 +512,7 @@ fn transport_stats_namespace_and_membership_projection_preserves_all_attributed_
 }
 
 #[test]
-fn transport_stats_preserves_legacy_evidence_and_current_peer_history_on_scoped_writes() {
+fn transport_stats_scoped_reads_ignore_legacy_unscoped_evidence() {
     use rua_server::sync_peer_directory::{
         load_transport_stats_for_network, record_transport_cycle_for_network,
     };
@@ -547,24 +547,23 @@ fn transport_stats_preserves_legacy_evidence_and_current_peer_history_on_scoped_
         measured_transport_cycle(&current, 100, [7, 3, 100, 200, 30, 40], false),
     );
     let projected = load_transport_stats_for_network(tmp.path(), Some("network-a"), &DESKTOP);
-    assert_eq!(projected.rolling.cycles, 3);
-    assert_eq!(projected.rolling.failures, 1);
+    assert_eq!(projected.rolling.cycles, 1);
+    assert_eq!(projected.rolling.failures, 0);
     assert_eq!(projected.rolling.events_received, 7);
     assert_eq!(projected.rolling.events_sent, 3);
     assert_eq!(projected.rolling.direct_tx_bytes, 100);
     assert_eq!(projected.rolling.direct_rx_bytes, 200);
     assert_eq!(projected.rolling.relay_tx_bytes, 30);
     assert_eq!(projected.rolling.relay_rx_bytes, 40);
-    assert_eq!(projected.peers[&current].cycles, 3);
-    assert_eq!(projected.peers[&current].direct_bytes, 600);
-    assert_eq!(projected.peers[&current].relay_bytes, 100);
+    assert_eq!(projected.peers.len(), 1);
+    assert_eq!(projected.peers[&current].cycles, 1);
+    assert_eq!(projected.peers[&current].direct_bytes, 300);
+    assert_eq!(projected.peers[&current].relay_bytes, 70);
     let retained: serde_json::Value =
         serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(retained["rolling"]["cycles"], 26_803);
-    assert_eq!(retained["legacy_unscoped"]["rolling"], legacy["rolling"]);
-    assert_eq!(
-        retained["legacy_unscoped"]["peers"][&unrelated],
-        legacy["peers"][&unrelated]
+    assert!(
+        retained.get("legacy_unscoped").is_none(),
+        "scoped writes must not snapshot unscoped statistics"
     );
     assert_eq!(
         retained["future_stats_metadata"],
@@ -604,9 +603,9 @@ fn transport_stats_scoped_clear_does_not_restore_a_legacy_active_cycle() {
     let retained: serde_json::Value =
         serde_json::from_slice(&std::fs::read(tmp.path().join("transport_stats.json")).unwrap())
             .unwrap();
-    assert_eq!(
-        retained["legacy_unscoped"]["active_cycle"]["peer_node_id"],
-        peer
+    assert!(
+        retained.get("legacy_unscoped").is_none(),
+        "scoped writes must not snapshot unscoped statistics"
     );
 }
 
