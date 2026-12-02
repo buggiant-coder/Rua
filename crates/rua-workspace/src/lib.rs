@@ -16,7 +16,9 @@ pub mod service_manager;
 pub mod services;
 pub mod task_tool_execution;
 
-pub use config::{deep_merge, merge_layers, ConfigLayer, LayeredConfig};
+pub use config::{
+    resolve_maintenance_interval, MaintenanceConfigSources, DEFAULT_MAINTENANCE_INTERVAL_HOURS,
+};
 pub use context::WorkspaceContext;
 pub use error::{WorkspaceError, WorkspaceErrorKind};
 pub use files::{FileContentRecord, FileManager, FileRecord};

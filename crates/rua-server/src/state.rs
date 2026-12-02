@@ -12,8 +12,8 @@ use rua_channel::core::console::ConsoleChatFacade;
 use rua_channel::core::ChannelManager;
 use rua_tunnel::CloudflareTunnelDriver;
 use rua_workspace::{
-    AgentResolver, DefaultWorkspaceRegistry, LayeredConfig, PlatformProfile, RuaRoot,
-    WorkspaceContext, WorkspaceRegistry,
+    AgentResolver, DefaultWorkspaceRegistry, PlatformProfile, RuaRoot, WorkspaceContext,
+    WorkspaceRegistry,
 };
 
 use chrono::{DateTime, Utc};
@@ -904,10 +904,6 @@ impl AppState {
         let workspace_context_ref = Arc::clone(&workspace_context);
 
         let workspace_root = RuaRoot::from_paths(data_dir.clone(), secret_dir.clone());
-        let active_workspace_root = workspace_root
-            .agent_workspace(&active_agent_id)
-            .expect("active Agent Workspace Root must be valid");
-        let _layered_config = LayeredConfig::for_workspace(&data_dir, &active_workspace_root);
         let default_registry = Arc::new(DefaultWorkspaceRegistry::new(
             workspace_root.clone(),
             PlatformProfile::Desktop,
