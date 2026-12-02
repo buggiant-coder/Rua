@@ -5,10 +5,9 @@ use async_trait::async_trait;
 use rand::RngCore;
 
 use crate::hlc::HlcTimestamp;
-use crate::merge_store::{live_cursor, tombstone_cursor, MergeStore};
+use crate::merge_store::MergeStore;
 use crate::opaque_replica_log::SyncChange;
-use crate::sidecar::LwwDecision;
-use crate::sync_registry::{sync_cursor_record_id, ApplyOutcome, DomainSyncAdapter};
+use crate::sync_registry::{ApplyOutcome, DomainSyncAdapter};
 use crate::{SyncError, SyncResult};
 
 pub const AGENT_SECURITY_DOMAIN: &str = "agent_security";
@@ -157,49 +156,35 @@ impl DomainSyncAdapter for AgentSecuritySyncAdapter {
         change: &SyncChange,
         merge_store: &MergeStore,
     ) -> SyncResult<ApplyOutcome> {
-        if change.domain != AGENT_SECURITY_DOMAIN {
-            return Err(SyncError::Store(format!(
-                "agent security adapter received wrong domain: {}",
-                change.domain
-            )));
-        }
         validate_agent_id(&change.record_id)?;
 
-        let cursor_id = sync_cursor_record_id(AGENT_SECURITY_DOMAIN, &change.record_id);
-        let is_delete = change.kind == AGENT_SECURITY_KIND_DELETE;
-        let decision = merge_store.resolve_lww(&cursor_id, change.hlc, is_delete)?;
-        if decision == LwwDecision::Skip {
-            return Ok(ApplyOutcome::Skipped);
-        }
+        crate::lww_record::apply(
+            change,
+            merge_store,
+            AGENT_SECURITY_DOMAIN,
+            &change.record_id,
+            |is_delete| {
+                Box::pin(async move {
+                    let path = self.security_path(&change.record_id)?;
+                    if is_delete {
+                        match rua_config::remove_file_committed(&path) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(e.into()),
+                        }
+                        return Ok(());
+                    }
 
-        let path = self.security_path(&change.record_id)?;
-        if is_delete {
-            match rua_config::remove_file_committed(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-            return Ok(ApplyOutcome::Applied {
-                cursor: tombstone_cursor(change.hlc, None),
-            });
-        }
-        if change.kind != AGENT_SECURITY_KIND_UPSERT && change.kind != AGENT_SECURITY_KIND_SNAPSHOT
-        {
-            return Err(SyncError::Store(format!(
-                "unsupported agent security change kind: {}",
-                change.kind
-            )));
-        }
-
-        let merged = strip_device_local_security(change.payload.clone());
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        rua_config::atomic_write_json(&path, &merged)?;
-
-        Ok(ApplyOutcome::Applied {
-            cursor: live_cursor(change.hlc, None),
-        })
+                    let merged = strip_device_local_security(change.payload.clone());
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    rua_config::atomic_write_json(&path, &merged)?;
+                    Ok(())
+                })
+            },
+        )
+        .await
     }
 }
 

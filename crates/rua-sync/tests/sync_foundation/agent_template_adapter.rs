@@ -256,3 +256,40 @@ async fn inbound_delete_removes_template() {
     .unwrap();
     assert!(file["templates"].get("writer").is_none());
 }
+
+#[tokio::test]
+async fn stale_remote_delete_is_skipped_and_keeps_newer_local_template() {
+    let data = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+    let adapter = Arc::new(AgentTemplateSyncAdapter::new(
+        data.path().to_path_buf(),
+        "device-b",
+    ));
+    let mut registry = SyncRegistry::new();
+    registry.register(adapter).unwrap();
+
+    let newer = AgentTemplateSyncAdapter::upsert_change(
+        "op-template-newer",
+        "writer",
+        serde_json::json!({"name": "Newer Writer"}),
+        "device-b",
+        hlc(200),
+    );
+    registry.apply_change(&newer, &merge_store).await.unwrap();
+
+    let stale = AgentTemplateSyncAdapter::delete_change(
+        "op-template-stale",
+        "writer",
+        "device-a",
+        hlc(100),
+    );
+    let result = registry.apply_change(&stale, &merge_store).await.unwrap();
+
+    assert_eq!(result.status, RegistryApplyStatus::Skipped);
+    let file: serde_json::Value = serde_json::from_str(
+        &std::fs::read_to_string(data.path().join("agent_templates.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(file["templates"]["writer"]["name"], "Newer Writer");
+}
