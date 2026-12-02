@@ -4,8 +4,8 @@ use tracing::{debug, warn};
 
 use llm_multiplex::ChatModel;
 
-use crate::config_loader::ProviderConfigLoader;
 use crate::manager::create_provider_from_config;
+use crate::ProviderConfigLoader;
 
 pub struct ResolvedModel {
     pub provider_id: String,

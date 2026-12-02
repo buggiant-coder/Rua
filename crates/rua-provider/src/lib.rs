@@ -28,7 +28,10 @@ mod secret_field_io;
 pub mod usage_recording;
 
 pub use cells::{ProviderCell, ProviderCells};
-pub use config_loader::{DefaultModel, ProviderConfig, ProviderConfigLoader, ProviderModelEntry};
+pub use config_loader::{
+    protocol_thinking_param_style, DefaultModel, ProviderBaseUrlOption, ProviderConfig,
+    ProviderConfigLoader, ProviderModelEntry,
+};
 pub use error::ErrorKind;
 pub use fallback::{FallbackChatModel, FallbackMode, FallbackPolicy, FallbackResolver};
 pub use input_guard::InputLimitChatModel;

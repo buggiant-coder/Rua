@@ -1,40 +1,253 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, OnceLock};
 
+use dashmap::DashMap;
 use llm_multiplex::LlmError;
-use rua_config::encrypted_io::EncryptedFieldIO;
+use rua_config::encrypted_io::{EncryptedFieldIO, EncryptedFileIO};
 use rua_config::secret_projection::{SecretFieldPolicy, SecretProjectionMatch};
+use tokio::sync::Mutex;
+use tracing::{debug, warn};
 
-use crate::config_loader::ProviderConfig;
+use crate::{DefaultModel, ProviderConfig};
 
-pub(crate) struct ProviderRead {
-    pub config: ProviderConfig,
-    pub needs_rewrite: bool,
+fn provider_locks() -> &'static DashMap<PathBuf, Arc<Mutex<()>>> {
+    static LOCKS: OnceLock<DashMap<PathBuf, Arc<Mutex<()>>>> = OnceLock::new();
+    LOCKS.get_or_init(DashMap::new)
 }
 
-pub(crate) fn read_provider_config(
+fn lock_for(path: &Path) -> Arc<Mutex<()>> {
+    Arc::clone(
+        provider_locks()
+            .entry(path.to_path_buf())
+            .or_insert_with(|| Arc::new(Mutex::new(())))
+            .value(),
+    )
+}
+
+/// The only owner of provider configuration disk access: reading, writing,
+/// deleting, per-file serialization, and secret encryption/decryption.
+///
+/// Both `ProviderConfigLoader` (manager/sync/CLI) and `ProviderCells`
+/// (server HTTP/OAuth) delegate here, so the lock and on-disk format are
+/// shared process-wide. Reads never rewrite files; normalization to the
+/// current format happens on create/import/update writes.
+pub(crate) struct ProviderStore {
+    providers_dir: PathBuf,
+    default_model_path: Option<PathBuf>,
+    key: Option<[u8; 32]>,
+}
+
+impl ProviderStore {
+    pub(crate) fn new(providers_dir: impl Into<PathBuf>, key: Option<[u8; 32]>) -> Self {
+        Self {
+            providers_dir: providers_dir.into(),
+            default_model_path: None,
+            key,
+        }
+    }
+
+    pub(crate) fn for_secret_dir(secret_dir: impl Into<PathBuf>, key: Option<[u8; 32]>) -> Self {
+        let secret_dir = secret_dir.into();
+        Self {
+            providers_dir: secret_dir.join("providers").join("providers"),
+            default_model_path: Some(secret_dir.join("providers").join("default_model.json")),
+            key,
+        }
+    }
+
+    pub(crate) fn path_for(&self, provider_id: &str) -> PathBuf {
+        self.providers_dir.join(format!("{provider_id}.json"))
+    }
+
+    pub(crate) async fn read(&self, provider_id: &str) -> Result<Option<ProviderConfig>, LlmError> {
+        let path = self.path_for(provider_id);
+        let lock = lock_for(&path);
+        let _guard = lock.lock().await;
+        self.read_path(&path, provider_id)
+    }
+
+    pub(crate) async fn list(&self) -> Result<Vec<ProviderConfig>, LlmError> {
+        let mut configs = Vec::new();
+        let mut entries = match tokio::fs::read_dir(&self.providers_dir).await {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(configs),
+            Err(err) => {
+                return Err(LlmError::Config {
+                    message: format!(
+                        "failed to read providers directory {}: {err}",
+                        self.providers_dir.display()
+                    ),
+                });
+            }
+        };
+
+        while let Ok(Some(entry)) = entries.next_entry().await {
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            let Some(provider_id) = path.file_stem().and_then(|stem| stem.to_str()) else {
+                continue;
+            };
+            let lock = lock_for(&path);
+            let _guard = lock.lock().await;
+            match self.read_path(&path, provider_id) {
+                Ok(Some(config)) => {
+                    debug!(provider_id = %provider_id, "listed provider from disk");
+                    configs.push(config);
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    warn!(
+                        path = %path.display(),
+                        error = %err,
+                        "skipping invalid provider config"
+                    );
+                }
+            }
+        }
+
+        Ok(configs)
+    }
+
+    pub(crate) async fn save(
+        &self,
+        provider_id: &str,
+        config: &ProviderConfig,
+    ) -> Result<ProviderConfig, LlmError> {
+        let path = self.path_for(provider_id);
+        let lock = lock_for(&path);
+        let _guard = lock.lock().await;
+
+        let mut config = config.clone();
+        config.apply_model_defaults();
+        write_provider_config(&path, &config, self.key.as_ref())
+            .map_err(|err| provider_config_error("write", provider_id, &path, err))?;
+
+        debug!(provider_id, path = %path.display(), "saved provider config");
+        Ok(config)
+    }
+
+    pub(crate) async fn update<F>(
+        &self,
+        provider_id: &str,
+        mutator: F,
+    ) -> Result<ProviderConfig, LlmError>
+    where
+        F: FnOnce(Option<ProviderConfig>) -> ProviderConfig + Send,
+    {
+        let path = self.path_for(provider_id);
+        let lock = lock_for(&path);
+        let _guard = lock.lock().await;
+
+        let existing = self.read_path(&path, provider_id)?;
+        let mut config = mutator(existing);
+        config.apply_model_defaults();
+        write_provider_config(&path, &config, self.key.as_ref())
+            .map_err(|err| provider_config_error("write", provider_id, &path, err))?;
+
+        debug!(provider_id, path = %path.display(), "updated provider config");
+        Ok(config)
+    }
+
+    pub(crate) async fn delete(&self, provider_id: &str) -> Result<(), LlmError> {
+        let path = self.path_for(provider_id);
+        let lock = lock_for(&path);
+        let _guard = lock.lock().await;
+
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => {
+                return Err(provider_config_error("delete", provider_id, &path, err));
+            }
+        }
+
+        debug!(provider_id, path = %path.display(), "deleted provider config");
+        Ok(())
+    }
+
+    pub(crate) async fn load_default_model(&self) -> Result<DefaultModel, LlmError> {
+        let path = self.default_model_path()?;
+        EncryptedFileIO::read_json(path, self.key.as_ref()).map_err(|err| LlmError::Config {
+            message: format!(
+                "failed to read default_model.json at {}: {err}",
+                path.display()
+            ),
+        })
+    }
+
+    pub(crate) async fn save_default_model(&self, active: &DefaultModel) -> Result<(), LlmError> {
+        let path = self.default_model_path()?;
+        EncryptedFileIO::write_json(path, active, None).map_err(|err| LlmError::Config {
+            message: format!(
+                "failed to write default_model.json at {}: {err}",
+                path.display()
+            ),
+        })?;
+        debug!(path = %path.display(), "saved default model");
+        Ok(())
+    }
+
+    pub(crate) async fn delete_default_model(&self) -> Result<(), LlmError> {
+        let path = self.default_model_path()?;
+        if path.exists() {
+            tokio::fs::remove_file(&path)
+                .await
+                .map_err(|err| LlmError::Config {
+                    message: format!(
+                        "failed to delete default_model.json at {}: {err}",
+                        path.display()
+                    ),
+                })?;
+            debug!(path = %path.display(), "deleted default_model.json");
+        }
+        Ok(())
+    }
+
+    fn read_path(
+        &self,
+        path: &Path,
+        provider_id: &str,
+    ) -> Result<Option<ProviderConfig>, LlmError> {
+        match read_provider_config(path, self.key.as_ref()) {
+            Ok(config) => Ok(Some(config)),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(err) => Err(provider_config_error("read", provider_id, path, err)),
+        }
+    }
+
+    fn default_model_path(&self) -> Result<&Path, LlmError> {
+        self.default_model_path
+            .as_deref()
+            .ok_or_else(|| LlmError::Config {
+                message: "provider store was not created from a secret directory".into(),
+            })
+    }
+}
+
+fn provider_config_error(
+    action: &str,
+    provider_id: &str,
     path: &Path,
-    key: Option<&[u8; 32]>,
-) -> std::io::Result<ProviderRead> {
+    err: std::io::Error,
+) -> LlmError {
+    LlmError::Config {
+        message: format!(
+            "failed to {action} provider config '{provider_id}' at {}: {err}",
+            path.display()
+        ),
+    }
+}
+
+fn read_provider_config(path: &Path, key: Option<&[u8; 32]>) -> std::io::Result<ProviderConfig> {
     let bytes = std::fs::read(path)?;
     let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-    let mut needs_rewrite = key.is_some()
-        && contains_plaintext_secret_fields(
-            &value,
-            &ProviderSecretFieldPolicy,
-            &mut Vec::new(),
-            None,
-        );
     let read = decrypt_secret_fields(value, key)?;
-    let mut config: ProviderConfig =
-        serde_json::from_value(read.value).map_err(std::io::Error::other)?;
-    needs_rewrite |= config.apply_model_defaults();
-    Ok(ProviderRead {
-        config,
-        needs_rewrite,
-    })
+    serde_json::from_value(read.value).map_err(std::io::Error::other)
 }
 
-pub(crate) fn write_provider_config(
+fn write_provider_config(
     path: &Path,
     config: &ProviderConfig,
     key: Option<&[u8; 32]>,
@@ -43,19 +256,11 @@ pub(crate) fn write_provider_config(
         std::fs::create_dir_all(parent)?;
     }
 
-    let mut config = config.clone();
-    config.apply_model_defaults();
-    let value = serde_json::to_value(&config).map_err(std::io::Error::other)?;
+    let value = serde_json::to_value(config).map_err(std::io::Error::other)?;
     let value = encrypt_secret_fields(&value, key, &config.id)?;
     rua_config::atomic_write_json(path, &value)?;
     chmod_600(path)?;
     Ok(())
-}
-
-pub(crate) fn llm_config_error(action: &str, path: &Path, err: std::io::Error) -> LlmError {
-    LlmError::Config {
-        message: format!("{action} at {} failed: {err}", path.display()),
-    }
 }
 
 fn decrypt_secret_fields(
@@ -76,33 +281,6 @@ fn encrypt_secret_fields(
         provider_id,
         &ProviderSecretFieldPolicy,
     )
-}
-
-fn contains_plaintext_secret_fields(
-    value: &serde_json::Value,
-    policy: &dyn SecretFieldPolicy,
-    path: &mut Vec<String>,
-    current_key: Option<&str>,
-) -> bool {
-    if EncryptedFieldIO::is_encrypted_value(value) {
-        return false;
-    }
-    if policy.classify(path, current_key, value).is_some() {
-        return true;
-    }
-
-    match value {
-        serde_json::Value::Array(items) => items
-            .iter()
-            .any(|item| contains_plaintext_secret_fields(item, policy, path, None)),
-        serde_json::Value::Object(obj) => obj.iter().any(|(field, field_value)| {
-            path.push(field.clone());
-            let contains = contains_plaintext_secret_fields(field_value, policy, path, Some(field));
-            path.pop();
-            contains
-        }),
-        _ => false,
-    }
 }
 
 struct ProviderSecretFieldPolicy;

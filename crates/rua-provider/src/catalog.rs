@@ -5,7 +5,7 @@ use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-use crate::config_loader::ProviderConfig;
+use crate::ProviderConfig;
 
 #[derive(Deserialize)]
 struct Catalog {

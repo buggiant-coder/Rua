@@ -6,7 +6,7 @@ use llm_multiplex::{
     ChatModel, ConnectionStatus, EventStream, LlmError, ModelInfo, Provider, ProviderInfo,
 };
 
-use crate::config_loader::ProviderConfig;
+use crate::ProviderConfig;
 
 /// Applies persisted model defaults uniformly across all protocol adapters.
 pub(crate) struct ConfiguredProvider {
