@@ -25,24 +25,6 @@ pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
         exit_condition: "Remove after ACP clients and contract_acp_http use only /api/agents/{agentId}/acp/**.",
     },
     CompatRouteEntry {
-        surface: "files",
-        status: CompatRouteStatus::Active,
-        compat_routes: &[
-            "/api/agent/files/**",
-            "/api/agent/subdirs-info",
-            "/api/agent/subdirs/**",
-            "/api/agent/system-prompt-files/**",
-        ],
-        canonical_routes: &[
-            "/api/agents/{agentId}/files/**",
-            "/api/agents/{agentId}/subdirs-info",
-            "/api/agents/{agentId}/subdirs/**",
-            "/api/agents/{agentId}/system-prompt-files/**",
-        ],
-        retention_reason: "Python/WebUI file-management calls still use root /agent/* file routes and rely on default/header agent context.",
-        exit_condition: "Remove after file-management clients and contract_files_http use only agent-scoped file routes.",
-    },
-    CompatRouteEntry {
         surface: "cron",
         status: CompatRouteStatus::Active,
         compat_routes: &["/api/cron/**"],

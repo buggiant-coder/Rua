@@ -23,7 +23,7 @@ fn build_app() -> (Router, TempDir) {
     );
 
     let app = Router::new()
-        .nest("/api", files::root_router())
+        .nest("/api", files::agent_scoped_router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             agent_context_middleware,
@@ -52,7 +52,7 @@ fn build_sync_enabled_app() -> (Router, AppState, TempDir) {
     );
 
     let app = Router::new()
-        .nest("/api", files::root_router())
+        .nest("/api", files::agent_scoped_router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             agent_context_middleware,
@@ -125,7 +125,7 @@ async fn write_workspace_prompt_sync_disabled() {
     let (app, _tmp) = build_app();
     let req = json_req(
         Method::PUT,
-        "/api/agent/files/AGENT.md",
+        "/api/agents/default/files/AGENT.md",
         Some(r##"{"content":"# Updated Prompt"}"##),
     );
     let resp = app.oneshot(req).await.unwrap();
@@ -140,7 +140,7 @@ async fn write_workspace_prompt_emits_agent_prompt_file_v4_when_sync_enabled() {
     let resp = app
         .oneshot(json_req(
             Method::PUT,
-            "/api/agent/files/AGENT.md",
+            "/api/agents/default/files/AGENT.md",
             Some(&format!(
                 r#"{{"content":{}}}"#,
                 serde_json::to_string(content).unwrap()
@@ -173,7 +173,7 @@ async fn rename_and_delete_workspace_file_emit_agent_prompt_file_v4_when_sync_en
         .clone()
         .oneshot(json_req(
             Method::PUT,
-            &format!("/api/agent/files/{original}"),
+            &format!("/api/agents/default/files/{original}"),
             Some(&format!(
                 r#"{{"content":{}}}"#,
                 serde_json::to_string(content).unwrap()
@@ -187,7 +187,7 @@ async fn rename_and_delete_workspace_file_emit_agent_prompt_file_v4_when_sync_en
         .clone()
         .oneshot(json_req(
             Method::POST,
-            &format!("/api/agent/files/{original}/rename"),
+            &format!("/api/agents/default/files/{original}/rename"),
             Some(&format!(r#"{{"new_name":"{renamed}"}}"#)),
         ))
         .await
@@ -219,7 +219,7 @@ async fn rename_and_delete_workspace_file_emit_agent_prompt_file_v4_when_sync_en
     let resp = app
         .oneshot(json_req(
             Method::DELETE,
-            &format!("/api/agent/files/{renamed}"),
+            &format!("/api/agents/default/files/{renamed}"),
             None,
         ))
         .await

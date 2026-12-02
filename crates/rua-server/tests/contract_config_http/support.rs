@@ -27,7 +27,6 @@ pub fn build_app() -> TestApp {
         .merge(config::agent_scoped_config_router())
         .merge(config_misc::router())
         .merge(envs::router())
-        .merge(files::root_router())
         .merge(files::agent_scoped_router())
         .merge(gap_fixes::agent_config_router())
         .merge(settings::router());
