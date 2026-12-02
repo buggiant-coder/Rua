@@ -5,17 +5,17 @@ use async_trait::async_trait;
 use rand::RngCore;
 
 use crate::hlc::HlcTimestamp;
-use crate::merge_store::{live_cursor, tombstone_cursor, MergeStore};
+use crate::lww_record;
+use crate::merge_store::MergeStore;
 use crate::opaque_replica_log::SyncChange;
-use crate::sidecar::LwwDecision;
-use crate::sync_registry::{sync_cursor_record_id, ApplyOutcome, DomainSyncAdapter};
+use crate::sync_registry::{ApplyOutcome, DomainSyncAdapter};
 use crate::{SyncError, SyncResult};
 
 pub const SHARED_MCP_DOMAIN: &str = "shared_mcp";
 pub const SHARED_MCP_RECORD_CATALOG: &str = "catalog";
-pub const SHARED_MCP_KIND_UPSERT: &str = "upsert";
-pub const SHARED_MCP_KIND_DELETE: &str = "delete";
-pub const SHARED_MCP_KIND_SNAPSHOT: &str = "snapshot";
+pub const SHARED_MCP_KIND_UPSERT: &str = lww_record::KIND_UPSERT;
+pub const SHARED_MCP_KIND_DELETE: &str = lww_record::KIND_DELETE;
+pub const SHARED_MCP_KIND_SNAPSHOT: &str = lww_record::KIND_SNAPSHOT;
 const SHARED_MCP_CLIENT_PREFIX: &str = "client/";
 
 pub struct SharedMcpSyncAdapter {
@@ -129,13 +129,16 @@ impl SharedMcpSyncAdapter {
         .map_err(|e| SyncError::Store(format!("encrypt shared MCP for local disk: {e}")))
     }
 
-    fn read_logical_or_empty(&self) -> SyncResult<serde_json::Value> {
-        let path = self.path();
-        let value = std::fs::read_to_string(&path)
-            .ok()
-            .and_then(|content| serde_json::from_str::<serde_json::Value>(&content).ok())
-            .unwrap_or_else(|| serde_json::json!({ "clients": {} }));
-        self.normalize_for_sync(&value)
+    /// Reads the catalog, distinguishing "no local file yet" from "the local
+    /// file exists but cannot be read". Only the former may use an empty base.
+    fn read_logical(&self) -> SyncResult<Option<serde_json::Value>> {
+        let content = match std::fs::read_to_string(self.path()) {
+            Ok(content) => content,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.into()),
+        };
+        let value: serde_json::Value = serde_json::from_str(&content)?;
+        self.normalize_for_sync(&value).map(Some)
     }
 }
 
@@ -168,12 +171,6 @@ impl DomainSyncAdapter for SharedMcpSyncAdapter {
         change: &SyncChange,
         merge_store: &MergeStore,
     ) -> SyncResult<ApplyOutcome> {
-        if change.domain != SHARED_MCP_DOMAIN {
-            return Err(SyncError::Store(format!(
-                "shared MCP adapter received wrong domain: {}",
-                change.domain
-            )));
-        }
         if let Some(client_key) = change.record_id.strip_prefix(SHARED_MCP_CLIENT_PREFIX) {
             return self
                 .apply_client_change(client_key, change, merge_store)
@@ -187,41 +184,33 @@ impl DomainSyncAdapter for SharedMcpSyncAdapter {
             )));
         }
 
-        let cursor_id = sync_cursor_record_id(SHARED_MCP_DOMAIN, SHARED_MCP_RECORD_CATALOG);
-        let is_delete = change.kind == SHARED_MCP_KIND_DELETE;
-        let decision = merge_store.resolve_lww(&cursor_id, change.hlc, is_delete)?;
-        if decision == LwwDecision::Skip {
-            return Ok(ApplyOutcome::Skipped);
-        }
+        lww_record::apply(
+            change,
+            merge_store,
+            SHARED_MCP_DOMAIN,
+            SHARED_MCP_RECORD_CATALOG,
+            |is_delete| {
+                Box::pin(async move {
+                    let path = self.path();
+                    if is_delete {
+                        match std::fs::remove_file(&path) {
+                            Ok(()) => {}
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                            Err(e) => return Err(e.into()),
+                        }
+                        return Ok(());
+                    }
 
-        let path = self.path();
-        if is_delete {
-            match std::fs::remove_file(&path) {
-                Ok(()) => {}
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                Err(e) => return Err(e.into()),
-            }
-            return Ok(ApplyOutcome::Applied {
-                cursor: tombstone_cursor(change.hlc, None),
-            });
-        }
-        if change.kind != SHARED_MCP_KIND_UPSERT && change.kind != SHARED_MCP_KIND_SNAPSHOT {
-            return Err(SyncError::Store(format!(
-                "unsupported shared MCP change kind: {}",
-                change.kind
-            )));
-        }
-
-        let merged = change.payload.clone();
-        let disk_value = self.encrypt_for_local(&merged)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        rua_config::atomic_write_json(&path, &disk_value)?;
-
-        Ok(ApplyOutcome::Applied {
-            cursor: live_cursor(change.hlc, None),
-        })
+                    let disk_value = self.encrypt_for_local(&change.payload)?;
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    rua_config::atomic_write_json(&path, &disk_value)?;
+                    Ok(())
+                })
+            },
+        )
+        .await
     }
 }
 
@@ -245,29 +234,34 @@ impl SharedMcpSyncAdapter {
             )));
         }
 
-        let cursor_id = sync_cursor_record_id(SHARED_MCP_DOMAIN, &change.record_id);
-        let decision = merge_store.resolve_lww(&cursor_id, change.hlc, true)?;
-        if decision == LwwDecision::Skip {
-            return Ok(ApplyOutcome::Skipped);
-        }
+        lww_record::apply(
+            change,
+            merge_store,
+            SHARED_MCP_DOMAIN,
+            &change.record_id,
+            |is_delete| {
+                Box::pin(async move {
+                    debug_assert!(is_delete);
+                    let path = self.path();
+                    let mut logical = self
+                        .read_logical()?
+                        .unwrap_or_else(|| serde_json::json!({ "clients": {} }));
+                    if let Some(clients) = logical
+                        .get_mut("clients")
+                        .and_then(|clients| clients.as_object_mut())
+                    {
+                        clients.remove(client_key);
+                    }
 
-        let path = self.path();
-        let mut logical = self.read_logical_or_empty()?;
-        if let Some(clients) = logical
-            .get_mut("clients")
-            .and_then(|clients| clients.as_object_mut())
-        {
-            clients.remove(client_key);
-        }
-
-        let disk_value = self.encrypt_for_local(&logical)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        rua_config::atomic_write_json(&path, &disk_value)?;
-
-        Ok(ApplyOutcome::Applied {
-            cursor: tombstone_cursor(change.hlc, None),
-        })
+                    let disk_value = self.encrypt_for_local(&logical)?;
+                    if let Some(parent) = path.parent() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                    rua_config::atomic_write_json(&path, &disk_value)?;
+                    Ok(())
+                })
+            },
+        )
+        .await
     }
 }
