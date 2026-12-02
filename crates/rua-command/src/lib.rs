@@ -10,9 +10,8 @@ pub use acp_chat::{
     AcpChatSessionManager, ACP_RESERVED_COMMANDS,
 };
 pub use control::{
-    build_control_registry, AcpCommand, AcpRCommand, AcphCommand, ApprovalService, ControlCommand,
-    ControlCommandRegistry, ControlContext, NoAcpCommand, QueueClearer, SessionCanceller,
-    SkillsCommand, SkillsLister, StopCommand,
+    build_control_registry, ApprovalService, ControlCommand, ControlCommandRegistry,
+    ControlContext, QueueClearer, SessionCanceller, SkillsCommand, SkillsLister, StopCommand,
 };
 pub use conversation::{
     ContextCompactorSeam, ConversationCommand, ConversationCommandRegistry, ConversationContext,
