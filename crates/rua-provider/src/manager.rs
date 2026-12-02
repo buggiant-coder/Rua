@@ -10,7 +10,7 @@ use llm_multiplex::{
     OpenAiCompatibleConfig, OpenAiCompatibleProvider, ProbeResult, Provider, ProviderInfo,
 };
 
-use crate::config_loader::{
+use crate::{
     protocol_thinking_param_style, DefaultModel, ProviderBaseUrlOption, ProviderConfig,
     ProviderConfigLoader, ProviderModelEntry,
 };
@@ -205,14 +205,14 @@ impl ProviderTemplate {
             .unwrap_or_default()
     }
 
-    pub fn preset_model_entries(&self) -> Vec<crate::config_loader::ProviderModelEntry> {
+    pub fn preset_model_entries(&self) -> Vec<ProviderModelEntry> {
         self.preset_models
             .iter()
             .map(|id| self.preset_model_entry(id))
             .collect()
     }
 
-    pub fn preset_model_entry(&self, id: &str) -> crate::config_loader::ProviderModelEntry {
+    pub fn preset_model_entry(&self, id: &str) -> ProviderModelEntry {
         if let Some(mut model) = crate::catalog::provider(self.id)
             .and_then(|provider| provider.models.iter().find(|model| model.id == id))
             .cloned()
@@ -224,7 +224,7 @@ impl ProviderTemplate {
         if self.preset_model_is_free(id) {
             extra.insert("is_free".into(), serde_json::Value::Bool(true));
         }
-        let mut model = crate::config_loader::ProviderModelEntry {
+        let mut model = ProviderModelEntry {
             id: id.to_string(),
             name: self.preset_model_name(id).unwrap_or(id).to_string(),
             supports_multimodal: None,
@@ -352,7 +352,7 @@ pub struct PluginProviderSpec {
 pub struct ProviderManager {
     providers: DashMap<String, Arc<dyn Provider>>,
     default_model: RwLock<Option<DefaultModel>>,
-    config_loader: Option<ProviderConfigLoader>,
+    config_store: Option<ProviderConfigLoader>,
 }
 
 impl ProviderManager {
@@ -360,7 +360,7 @@ impl ProviderManager {
         Self {
             providers: DashMap::new(),
             default_model: RwLock::new(None),
-            config_loader: None,
+            config_store: None,
         }
     }
 
@@ -368,7 +368,7 @@ impl ProviderManager {
         Self {
             providers: DashMap::new(),
             default_model: RwLock::new(None),
-            config_loader: Some(loader),
+            config_store: Some(loader),
         }
     }
 
@@ -395,12 +395,9 @@ impl ProviderManager {
             return Ok(provider);
         }
 
-        let loader = self
-            .config_loader
-            .as_ref()
-            .ok_or_else(|| LlmError::Config {
-                message: format!("provider '{provider_id}' not registered"),
-            })?;
+        let loader = self.config_store.as_ref().ok_or_else(|| LlmError::Config {
+            message: format!("provider '{provider_id}' not registered"),
+        })?;
         let config = loader.load_provider(provider_id).await?;
         let provider = create_provider_from_config(&config)?;
         self.register(Arc::clone(&provider));
@@ -459,12 +456,9 @@ impl ProviderManager {
     }
 
     pub async fn load_from_config(&self) -> Result<(), LlmError> {
-        let loader = self
-            .config_loader
-            .as_ref()
-            .ok_or_else(|| LlmError::Config {
-                message: "no config loader configured".into(),
-            })?;
+        let loader = self.config_store.as_ref().ok_or_else(|| LlmError::Config {
+            message: "no config loader configured".into(),
+        })?;
 
         match loader.load_default_model().await {
             Ok(active) => {
@@ -520,7 +514,7 @@ impl ProviderManager {
     pub async fn resolve_default_model(
         &self,
     ) -> Result<crate::resolver::ResolvedModel, crate::resolver::Unavailable> {
-        let loader = self.config_loader.as_ref().ok_or_else(|| {
+        let loader = self.config_store.as_ref().ok_or_else(|| {
             crate::resolver::Unavailable::NoDefaultModel {
                 detail: "no config loader configured".into(),
             }
@@ -545,10 +539,10 @@ impl ProviderManager {
         &self,
         spec: &PluginProviderSpec,
     ) -> Result<(), LlmError> {
-        let models: Vec<crate::config_loader::ProviderModelEntry> = spec
+        let models: Vec<ProviderModelEntry> = spec
             .preset_models
             .iter()
-            .map(|id| crate::config_loader::ProviderModelEntry {
+            .map(|id| ProviderModelEntry {
                 id: id.clone(),
                 name: id.clone(),
                 supports_multimodal: None,
@@ -609,7 +603,7 @@ impl ProviderManager {
             extra: Default::default(),
         };
 
-        if let Some(loader) = &self.config_loader {
+        if let Some(loader) = &self.config_store {
             if let Ok(existing) = loader.load_provider(&spec.id).await {
                 if !existing.api_key.is_empty() {
                     config.api_key = existing.api_key;
@@ -626,7 +620,7 @@ impl ProviderManager {
         let provider = create_provider_from_config(&config)?;
         self.register(provider);
 
-        if let Some(loader) = &self.config_loader {
+        if let Some(loader) = &self.config_store {
             if let Err(e) = loader.save_provider(&config).await {
                 warn!(provider_id = %spec.id, error = %e, "failed to persist plugin provider config");
             }
@@ -645,14 +639,14 @@ impl ProviderManager {
         }
     }
 
-    fn require_config_loader(&self) -> Result<&ProviderConfigLoader, LlmError> {
-        self.config_loader.as_ref().ok_or_else(|| LlmError::Config {
+    fn require_config_store(&self) -> Result<&ProviderConfigLoader, LlmError> {
+        self.config_store.as_ref().ok_or_else(|| LlmError::Config {
             message: "no config loader configured".into(),
         })
     }
 
     pub async fn reload_provider(&self, provider_id: &str) -> Result<(), LlmError> {
-        let loader = self.require_config_loader()?;
+        let loader = self.require_config_store()?;
         let config = loader.load_provider(provider_id).await?;
         let provider = create_provider_from_config(&config)?;
         self.register(provider);
@@ -661,7 +655,7 @@ impl ProviderManager {
     }
 
     pub async fn clear_default_model(&self) -> Result<(), LlmError> {
-        if let Some(loader) = &self.config_loader {
+        if let Some(loader) = &self.config_store {
             loader.delete_default_model_file().await?;
         }
         *self.default_model.write().await = None;
@@ -685,7 +679,7 @@ impl ProviderManager {
             });
         }
 
-        if let Some(loader) = &self.config_loader {
+        if let Some(loader) = &self.config_store {
             loader.save_default_model(&active).await?;
         }
 
@@ -703,7 +697,7 @@ impl ProviderManager {
     pub async fn openrouter(
         &self,
     ) -> Result<crate::openrouter::OpenRouterExtendedClient, LlmError> {
-        let loader = self.require_config_loader()?;
+        let loader = self.require_config_store()?;
         let config = loader
             .load_provider("openrouter")
             .await
@@ -736,7 +730,7 @@ impl ProviderManager {
     ) -> Option<u64> {
         self.get(provider_id)?;
 
-        if let Some(loader) = &self.config_loader {
+        if let Some(loader) = &self.config_store {
             if let Ok(config) = loader.load_provider(provider_id).await {
                 for model in config.all_models() {
                     if model.id == model_id {
@@ -839,7 +833,7 @@ impl ProviderManager {
         model_id: &str,
         request_kwargs: &serde_json::Map<String, serde_json::Value>,
     ) -> Result<serde_json::Map<String, serde_json::Value>, LlmError> {
-        let loader = self.require_config_loader()?;
+        let loader = self.require_config_store()?;
         let config = loader
             .load_provider(provider_id)
             .await
@@ -991,7 +985,7 @@ impl ProviderManager {
         model_id: &str,
         provider: &Arc<dyn Provider>,
     ) {
-        let Some(loader) = &self.config_loader else {
+        let Some(loader) = &self.config_store else {
             return;
         };
 

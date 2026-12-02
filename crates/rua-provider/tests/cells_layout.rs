@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use cell_store::FileSystemCellStore;
-use rua_provider::config_loader::{ProviderConfig, ProviderModelEntry};
+use rua_provider::config_loader::{ProviderConfig, ProviderConfigLoader, ProviderModelEntry};
 use rua_provider::manager::ProviderManager;
 use rua_provider::ProviderCells;
 use tempfile::TempDir;
@@ -358,7 +358,33 @@ async fn encrypted_cell_write_does_not_store_plaintext_secret() {
 }
 
 #[tokio::test]
-async fn encrypted_cell_read_migrates_legacy_plaintext_file() {
+async fn encrypted_cell_read_leaves_legacy_plaintext_file_untouched() {
+    let h = make_encrypted_harness();
+    std::fs::create_dir_all(&h.base_dir).expect("create providers dir");
+    let path = h.base_dir.join("dashscope.json");
+    let mut config = make_provider_config("dashscope");
+    config.api_key = "legacy-secret-key".into();
+    let original = serde_json::to_vec_pretty(&config).expect("serialize plaintext");
+    std::fs::write(&path, &original).expect("seed plaintext provider");
+
+    let read_plaintext = h
+        .cells
+        .cell("dashscope")
+        .read()
+        .await
+        .expect("read legacy plaintext")
+        .expect("provider exists");
+    assert_eq!(read_plaintext.api_key, "legacy-secret-key");
+
+    let after_read = std::fs::read(&path).expect("read provider after cell read");
+    assert_eq!(
+        after_read, original,
+        "reading a legacy plaintext provider must not rewrite its file"
+    );
+}
+
+#[tokio::test]
+async fn encrypted_cell_update_encrypts_legacy_plaintext_file() {
     let h = make_encrypted_harness();
     std::fs::create_dir_all(&h.base_dir).expect("create providers dir");
     let path = h.base_dir.join("dashscope.json");
@@ -370,23 +396,76 @@ async fn encrypted_cell_read_migrates_legacy_plaintext_file() {
     )
     .expect("seed plaintext provider");
 
-    let read_plaintext = h
+    let updated = h
         .cells
         .cell("dashscope")
-        .read()
+        .update(|existing| {
+            let mut config = existing.expect("provider exists");
+            config.name = "Updated".into();
+            config
+        })
         .await
-        .expect("read legacy plaintext")
-        .expect("provider exists");
-    assert_eq!(read_plaintext.api_key, "legacy-secret-key");
+        .expect("update legacy plaintext");
+    assert_eq!(updated.api_key, "legacy-secret-key");
 
-    let bytes = std::fs::read(&path).expect("read migrated file");
+    let bytes = std::fs::read(&path).expect("read updated file");
     let on_disk: serde_json::Value = serde_json::from_slice(&bytes).expect("provider json");
-    assert_eq!(on_disk["id"], "dashscope");
-    assert_eq!(on_disk["name"], "Test dashscope");
+    assert_eq!(on_disk["name"], "Updated");
     assert_eq!(on_disk["api_key"]["rua_encrypted"], true);
     assert!(
         !String::from_utf8_lossy(&bytes).contains("legacy-secret-key"),
-        "migrated provider file must not contain the old plaintext key"
+        "an explicit update must persist the encrypted current format"
+    );
+}
+
+#[tokio::test]
+async fn loader_and_cells_share_one_provider_store() {
+    let tmp = TempDir::new().expect("tempdir");
+    let base_dir = tmp.path().join("providers/providers");
+    let key = [11_u8; 32];
+    let loader = ProviderConfigLoader::with_key(tmp.path(), key);
+    let manager = Arc::new(ProviderManager::new());
+    let cells = ProviderCells::with_key(
+        Arc::new(FileSystemCellStore::new()),
+        Arc::clone(&manager),
+        base_dir,
+        key,
+    );
+
+    let mut config = make_provider_config("shared");
+    config.api_key = "sk-shared-secret".into();
+    loader
+        .save_provider(&config)
+        .await
+        .expect("save via loader");
+
+    let read_via_cells = cells
+        .cell("shared")
+        .read()
+        .await
+        .expect("read via cells")
+        .expect("provider exists");
+    assert_eq!(read_via_cells.api_key, "sk-shared-secret");
+
+    cells
+        .cell("shared")
+        .update(|existing| {
+            let mut config = existing.expect("provider exists");
+            config.name = "Updated via cells".into();
+            config
+        })
+        .await
+        .expect("update via cells");
+
+    let reloaded = loader
+        .load_provider("shared")
+        .await
+        .expect("load via loader");
+    assert_eq!(reloaded.name, "Updated via cells");
+    assert_eq!(reloaded.api_key, "sk-shared-secret");
+    assert!(
+        manager.get("shared").is_some(),
+        "cells update must still register the runtime instance"
     );
 }
 

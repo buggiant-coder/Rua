@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use llm_multiplex::{OpenAiCompatibleConfig, OpenAiCompatibleProvider, Provider};
 
-use crate::config_loader::ProviderConfig;
 use crate::openrouter_extended::{self, ExtendedModel, FilterCriteria, UpstreamProvider};
+use crate::ProviderConfig;
 use llm_multiplex::LlmError;
 
 const DEFAULT_REFERER: &str = "https://rua.dev";

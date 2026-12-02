@@ -31,7 +31,8 @@ reasoning style、effort options 和 thinking budget range。
 通用 model capability baseline 还可提供 context window、最大输出和
 多模态能力。
 
-Provider 配置创建、导入和读取时将缺失的已知模型能力与默认值物化到配置；
+Provider 配置创建、导入和显式更新时将缺失的已知模型能力与默认值物化到配置；
+普通读取不写回、不迁移旧格式，只按磁盘上的当前内容返回。
 创建或更新 Chat model slot 时仍可读取 Catalog，作为显式
 Provider/model 配置缺失时的 fallback。它不拥有 Provider 凭据，
 不保存用户选择，也不持续在每次 Model Call 时覆盖已经物化的 Chat slot。
@@ -52,8 +53,9 @@ Catalog miss 不阻止添加模型。未知模型只使用保守基础 fallback�
 - 其它 `generate_kwargs`.
 
 显式用户值优先于 catalog。`ProviderConfig::apply_model_defaults` 在配置
-ingress 调用 `model_knowledge::apply_missing_defaults`，物化并持久化缺失的
-reasoning 字段。`apply_model_catalog_defaults_for_new_model` 仍只补 context
+ingress（新建、导入、显式更新）调用
+`model_knowledge::apply_missing_defaults`，物化并持久化缺失的 reasoning
+字段；普通读取不调用它。`apply_model_catalog_defaults_for_new_model` 仍只补 context
 window、输出上限和多模态等通用 capability。未知且没有显式能力配置的
 模型不获得 reasoning 默认值；后续 catalog 更新不覆盖已保存的值。
 
@@ -132,6 +134,8 @@ provider adapter 的 wire 构造失败属于 Model Call failure，不回写 cata
 
 ## Consequences
 
+- Provider 配置只有一个磁盘读写入口与同一把按文件写锁。
+- 普通读取不再隐式改写配置；旧格式在下一次显式创建、导入或更新时规范化。
 - 模型发现和手工添加得到一致的能力补全。
 - Chat 可以独立选择推理强度，而不修改全局 Provider model config。
 - 跨设备控制以实际执行 Device 的模型可用性为准。
@@ -152,7 +156,11 @@ provider adapter 的 wire 构造失败属于 Model Call failure，不回写 cata
 当前实现路径：
 
 - 模型知识：`crates/rua-provider/src/model_knowledge.rs`
-- model 配置 DTO：`crates/rua-provider/src/config_loader.rs`
+- Provider 配置唯一磁盘入口：`crates/rua-provider/src/secret_field_io.rs`
+  （`ProviderStore`，统一读/写/删除、锁与加密；读不迁移）
+- model 配置 DTO 与 manager/sync/CLI 兼容入口：
+  `crates/rua-provider/src/config_loader.rs`
+- server HTTP/OAuth 入口：`crates/rua-provider/src/cells.rs`（委托同一 Store）
 - 通用 capability default 与有效 kwargs：
   `crates/rua-provider/src/manager.rs`
 - Chat model DTO：`crates/rua-server/src/endpoints/dto/mod.rs`

@@ -1,14 +1,13 @@
 use std::path::{Path, PathBuf};
 
-use rua_config::encrypted_io::EncryptedFileIO;
 use rua_config::serde_helpers::deserialize_null_default;
 use serde::{Deserialize, Serialize};
-use tracing::{debug, warn};
+use tracing::debug;
 
 use llm_multiplex::LlmError;
 
 use crate::redaction::redact_provider_secret;
-use crate::secret_field_io::{llm_config_error, read_provider_config, write_provider_config};
+use crate::secret_field_io::ProviderStore;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DefaultModel {
@@ -244,22 +243,22 @@ impl ProviderConfig {
 
 pub struct ProviderConfigLoader {
     secret_dir: PathBuf,
-
-    key: Option<[u8; 32]>,
+    store: ProviderStore,
 }
 
 impl ProviderConfigLoader {
     pub fn new(secret_dir: impl Into<PathBuf>) -> Self {
-        Self {
-            secret_dir: secret_dir.into(),
-            key: None,
-        }
+        Self::with_optional_key(secret_dir.into(), None)
     }
 
     pub fn with_key(secret_dir: impl Into<PathBuf>, key: [u8; 32]) -> Self {
+        Self::with_optional_key(secret_dir.into(), Some(key))
+    }
+
+    fn with_optional_key(secret_dir: PathBuf, key: Option<[u8; 32]>) -> Self {
         Self {
-            secret_dir: secret_dir.into(),
-            key: Some(key),
+            store: ProviderStore::for_secret_dir(&secret_dir, key),
+            secret_dir,
         }
     }
 
@@ -273,98 +272,34 @@ impl ProviderConfigLoader {
     }
 
     pub async fn load_default_model(&self) -> Result<DefaultModel, LlmError> {
-        let path = self.secret_dir.join("providers").join("default_model.json");
-        debug!(path = %path.display(), "loading default_model");
-
-        let active: DefaultModel =
-            EncryptedFileIO::read_json(&path, self.key.as_ref()).map_err(|e| LlmError::Config {
-                message: format!(
-                    "failed to read default_model.json at {}: {e}",
-                    path.display()
-                ),
-            })?;
-
+        let active = self.store.load_default_model().await?;
         debug!(
             provider_id = %active.provider_id,
             model = %active.model,
             "loaded active model"
         );
-
         Ok(active)
     }
 
     pub async fn load_provider(&self, provider_id: &str) -> Result<ProviderConfig, LlmError> {
-        let path = self
-            .secret_dir
-            .join("providers")
-            .join("providers")
-            .join(format!("{provider_id}.json"));
-
-        debug!(path = %path.display(), provider_id, "loading provider config");
-
-        let read =
-            read_provider_config(&path, self.key.as_ref()).map_err(|e| LlmError::Config {
+        let Some(config) = self.store.read(provider_id).await? else {
+            return Err(LlmError::Config {
                 message: format!(
-                    "failed to read provider config for '{}' at {}: {e}",
-                    provider_id,
-                    path.display()
+                    "provider '{provider_id}' not found at {}",
+                    self.store.path_for(provider_id).display()
                 ),
-            })?;
-        if read.needs_rewrite {
-            write_provider_config(&path, &read.config, self.key.as_ref())
-                .map_err(|e| llm_config_error("migrate provider api_key", &path, e))?;
-        }
-        let config = read.config;
+            });
+        };
 
         debug!(summary = %config.redacted_summary(), "loaded provider config");
-
         Ok(config)
     }
 
     pub async fn load_all_providers(&self) -> Result<Vec<ProviderConfig>, LlmError> {
-        let providers_dir = self.secret_dir.join("providers").join("providers");
-
-        if !providers_dir.exists() {
-            debug!(path = %providers_dir.display(), "providers directory not found");
-            return Ok(Vec::new());
+        let configs = self.store.list().await?;
+        for config in &configs {
+            debug!(summary = %config.redacted_summary(), "loaded provider");
         }
-
-        let mut configs = Vec::new();
-        let mut entries =
-            tokio::fs::read_dir(&providers_dir)
-                .await
-                .map_err(|e| LlmError::Config {
-                    message: format!(
-                        "failed to read providers directory {}: {e}",
-                        providers_dir.display()
-                    ),
-                })?;
-
-        while let Ok(Some(entry)) = entries.next_entry().await {
-            let path = entry.path();
-            if path.extension().and_then(|e| e.to_str()) != Some("json") {
-                continue;
-            }
-
-            match read_provider_config(&path, self.key.as_ref()) {
-                Ok(read) => {
-                    if read.needs_rewrite {
-                        if let Err(e) =
-                            write_provider_config(&path, &read.config, self.key.as_ref())
-                        {
-                            warn!(path = %path.display(), error = %e, "failed to migrate provider api_key");
-                        }
-                    }
-                    let config = read.config;
-                    debug!(summary = %config.redacted_summary(), "loaded provider");
-                    configs.push(config);
-                }
-                Err(e) => {
-                    warn!(path = %path.display(), error = %e, "skipping invalid provider config");
-                }
-            }
-        }
-
         Ok(configs)
     }
 
@@ -372,35 +307,12 @@ impl ProviderConfigLoader {
         &self.secret_dir
     }
 
-    fn providers_dir(&self) -> PathBuf {
-        self.secret_dir.join("providers").join("providers")
-    }
-
     pub async fn save_provider(&self, config: &ProviderConfig) -> Result<(), LlmError> {
-        let path = self.providers_dir().join(format!("{}.json", config.id));
-
-        write_provider_config(&path, config, self.key.as_ref()).map_err(|e| LlmError::Config {
-            message: format!(
-                "failed to write provider config for '{}' at {}: {e}",
-                config.id,
-                path.display()
-            ),
-        })?;
-
-        debug!(provider_id = %config.id, path = %path.display(), "saved provider config");
-        Ok(())
+        self.store.save(&config.id, config).await.map(|_| ())
     }
 
     pub async fn save_default_model(&self, active: &DefaultModel) -> Result<(), LlmError> {
-        let path = self.secret_dir.join("providers").join("default_model.json");
-
-        EncryptedFileIO::write_json(&path, active, None).map_err(|e| LlmError::Config {
-            message: format!(
-                "failed to write default_model.json at {}: {e}",
-                path.display()
-            ),
-        })?;
-
+        self.store.save_default_model(active).await?;
         debug!(
             provider_id = %active.provider_id,
             model = %active.model,
@@ -410,40 +322,11 @@ impl ProviderConfigLoader {
     }
 
     pub async fn delete_default_model_file(&self) -> Result<(), LlmError> {
-        let path = self.secret_dir.join("providers").join("default_model.json");
-
-        if path.exists() {
-            tokio::fs::remove_file(&path)
-                .await
-                .map_err(|e| LlmError::Config {
-                    message: format!(
-                        "failed to delete default_model.json at {}: {e}",
-                        path.display()
-                    ),
-                })?;
-            debug!(path = %path.display(), "deleted default_model.json");
-        }
-
-        Ok(())
+        self.store.delete_default_model().await
     }
 
     pub async fn delete_provider_file(&self, provider_id: &str) -> Result<(), LlmError> {
-        let path = self.providers_dir().join(format!("{provider_id}.json"));
-
-        if path.exists() {
-            tokio::fs::remove_file(&path)
-                .await
-                .map_err(|e| LlmError::Config {
-                    message: format!(
-                        "failed to delete provider config for '{}' at {}: {e}",
-                        provider_id,
-                        path.display()
-                    ),
-                })?;
-            debug!(provider_id, path = %path.display(), "deleted provider config file");
-        }
-
-        Ok(())
+        self.store.delete(provider_id).await
     }
 }
 

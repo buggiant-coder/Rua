@@ -1,4 +1,4 @@
-use crate::config_loader::ProviderModelEntry;
+use crate::ProviderModelEntry;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ReasoningStyle {

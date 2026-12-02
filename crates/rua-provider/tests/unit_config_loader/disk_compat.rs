@@ -435,3 +435,39 @@ async fn dashscope_effort_thinking_fields_do_not_project_to_extra_body() {
         .get("enable_thinking")
         .is_none());
 }
+
+#[tokio::test]
+async fn load_provider_does_not_rewrite_legacy_plaintext_or_materialize_defaults() {
+    let dir = tempfile::tempdir().unwrap();
+    let providers_dir = dir.path().join("providers/providers");
+    std::fs::create_dir_all(&providers_dir).unwrap();
+    let payload = serde_json::json!({
+        "id": "anthropic",
+        "name": "Anthropic",
+        "base_url": "https://api.anthropic.com",
+        "api_key": "legacy-anthropic-secret",
+        "chat_model": "AnthropicChatModel",
+        "template_id": "anthropic",
+        "models": [
+            {"id": "claude-opus-4-7"}
+        ]
+    });
+    let path = providers_dir.join("anthropic.json");
+    let original = serde_json::to_vec_pretty(&payload).unwrap();
+    std::fs::write(&path, &original).unwrap();
+
+    let loader = ProviderConfigLoader::with_key(dir.path(), [4_u8; 32]);
+    let loaded = loader.load_provider("anthropic").await.unwrap();
+
+    assert_eq!(loaded.api_key, "legacy-anthropic-secret");
+    assert!(
+        loaded.models[0].thinking_param_style.is_none(),
+        "ordinary reads must not materialize model defaults"
+    );
+
+    let after_read = std::fs::read(&path).unwrap();
+    assert_eq!(
+        after_read, original,
+        "ordinary reads must not rewrite legacy plaintext or add defaults"
+    );
+}
