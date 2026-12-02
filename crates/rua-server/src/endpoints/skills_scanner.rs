@@ -80,19 +80,10 @@ pub async fn scanner_manual_scan_handler(State(state): State<AppState>) -> Respo
                 .unwrap_or("unknown")
                 .to_string();
             let source = format!("workspace:{agent_id}");
-            let skills_dir = {
-                let preferred = ws.join("skills");
-                if preferred.is_dir() {
-                    preferred
-                } else {
-                    let legacy = ws.join("skill");
-                    if legacy.is_dir() {
-                        legacy
-                    } else {
-                        continue;
-                    }
-                }
-            };
+            let skills_dir = rua_skills::channels::workspace_skills_dir(&ws);
+            if !skills_dir.is_dir() {
+                continue;
+            }
             if let Ok(skill_entries) = std::fs::read_dir(&skills_dir) {
                 for se in skill_entries.filter_map(|e| e.ok()) {
                     if se.file_type().map(|t| t.is_dir()).unwrap_or(false) {

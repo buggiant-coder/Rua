@@ -982,7 +982,7 @@ impl EffectiveCapabilityResolver {
         if let Some(ws_dir) = workspace_dir {
             let effective = rua_skills::channels::resolve_effective_skills(ws_dir, channel);
             if !effective.is_empty() {
-                let skills_root = resolve_workspace_skills_dir(ws_dir);
+                let skills_root = rua_skills::channels::workspace_skills_dir(ws_dir);
 
                 for name in &effective {
                     let skill_dir = skills_root.join(name);
@@ -2194,18 +2194,6 @@ fn extract_contract_user_content(
         }
         (!msg.content.is_empty()).then(|| msg.content.clone())
     })
-}
-
-fn resolve_workspace_skills_dir(workspace_dir: &Path) -> PathBuf {
-    let preferred = workspace_dir.join("skills");
-    if preferred.exists() {
-        return preferred;
-    }
-    let legacy = workspace_dir.join("skill");
-    if legacy.exists() {
-        return legacy;
-    }
-    preferred
 }
 
 pub fn build_default_toolkit() -> Arc<AgentToolkit> {

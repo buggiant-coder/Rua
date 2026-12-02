@@ -165,3 +165,42 @@ fn write_skill_md(dir: &Path, name: &str, description: &str) {
     let body = format!("---\nname: {name}\ndescription: {description}\n---\n# {name}\n");
     fs::write(dir.join("SKILL.md"), body).unwrap();
 }
+
+#[test]
+fn resolve_effective_skills_ignores_legacy_skill_dir_without_renaming_it() {
+    let dir = TempDir::new().unwrap();
+    let workspace = dir.path();
+    let legacy_root = workspace.join("skill");
+    write_skill_md(&legacy_root.join("alpha"), "alpha", "Alpha");
+
+    let manifest = json!({
+        "schema_version": "workspace-skill-manifest.v1",
+        "version": 1,
+        "skills": {
+            "alpha": {
+                "enabled": true,
+                "channels": ["all"],
+                "source": "customized",
+                "metadata": {"name": "alpha", "source": "customized"}
+            }
+        }
+    });
+    fs::write(
+        workspace.join("skill.json"),
+        serde_json::to_string_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+
+    assert!(
+        resolve_effective_skills(workspace, "console").is_empty(),
+        "legacy skill/ directory must not be read"
+    );
+    assert!(
+        workspace.join("skill").is_dir(),
+        "legacy skill/ directory must be left untouched (no read-time rename)"
+    );
+    assert!(
+        !workspace.join("skills").exists(),
+        "read path must not create or migrate skills/"
+    );
+}
