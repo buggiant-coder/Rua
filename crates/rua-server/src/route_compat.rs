@@ -17,14 +17,6 @@ pub struct CompatRouteEntry {
 
 pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
     CompatRouteEntry {
-        surface: "acp",
-        status: CompatRouteStatus::Active,
-        compat_routes: &["/api/acp/**"],
-        canonical_routes: &["/api/agents/{agentId}/acp/**"],
-        retention_reason: "ACP root routes preserve compatibility with clients created before agent-scoped ACP paths existed.",
-        exit_condition: "Remove after ACP clients and contract_acp_http use only /api/agents/{agentId}/acp/**.",
-    },
-    CompatRouteEntry {
         surface: "security_approvals",
         status: CompatRouteStatus::Active,
         compat_routes: &[

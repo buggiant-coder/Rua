@@ -104,7 +104,7 @@ describe("useACP", () => {
     });
 
     expect(checkRunnerMock).not.toHaveBeenCalled();
-    expect(toggleRunnerMock).toHaveBeenCalledWith("claude");
+    expect(toggleRunnerMock).toHaveBeenCalledWith("default", "claude");
     expect(toastMock.success).toHaveBeenCalledWith("acp.enableSuccess");
   });
 
@@ -135,7 +135,7 @@ describe("useACP", () => {
     });
 
     expect(installed).toBe(true);
-    expect(startRunnerInstallMock).toHaveBeenCalledWith("codex");
+    expect(startRunnerInstallMock).toHaveBeenCalledWith("default", "codex");
     expect(getRunnerInstallTaskMock).not.toHaveBeenCalled();
     expect(result.current.installTasks.codex).toMatchObject({
       task_id: "task-1",
@@ -169,14 +169,14 @@ describe("useACP", () => {
 
     expect(created).toBe(true);
     expect(updated).toBe(true);
-    expect(createRunnerMock).toHaveBeenCalledWith({
+    expect(createRunnerMock).toHaveBeenCalledWith("default", {
       key: "custom",
       command: "custom-acp",
     });
-    expect(updateRunnerMock).toHaveBeenCalledWith("custom", {
+    expect(updateRunnerMock).toHaveBeenCalledWith("default", "custom", {
       enabled: false,
     });
-    expect(deleteRunnerMock).toHaveBeenCalledWith("custom");
+    expect(deleteRunnerMock).toHaveBeenCalledWith("default", "custom");
     expect(listRunnersMock).toHaveBeenCalledTimes(4);
   });
 });

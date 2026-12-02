@@ -8,51 +8,72 @@ import { acpApi } from "./acp";
 describe("acpApi Rust route canaries", () => {
   afterEach(() => vi.clearAllMocks());
 
-  it("uses Rust canonical ACP runner routes instead of QwenPaw config/acp aliases", async () => {
+  it("uses agent-scoped ACP runner routes instead of root acp aliases", async () => {
     const createBody = {
       key: "claude/code",
       command: "claude",
       args: ["--print"],
-    } as Parameters<typeof acpApi.createRunner>[0];
+    } as Parameters<typeof acpApi.createRunner>[1];
     const updateBody = {
       enabled: false,
-    } as Parameters<typeof acpApi.updateRunner>[1];
+    } as Parameters<typeof acpApi.updateRunner>[2];
 
-    await acpApi.listRunners();
-    await acpApi.createRunner(createBody);
-    await acpApi.getRunner("claude/code");
-    await acpApi.checkRunner("claude/code");
-    await acpApi.startRunnerInstall("claude/code");
-    await acpApi.getRunnerInstallTask("task/1");
-    await acpApi.updateRunner("claude/code", updateBody);
-    await acpApi.toggleRunner("claude/code");
-    await acpApi.deleteRunner("claude/code");
+    await acpApi.listRunners("agent/a");
+    await acpApi.createRunner("agent/a", createBody);
+    await acpApi.getRunner("agent/a", "claude/code");
+    await acpApi.checkRunner("agent/a", "claude/code");
+    await acpApi.startRunnerInstall("agent/a", "claude/code");
+    await acpApi.getRunnerInstallTask("agent/a", "task/1");
+    await acpApi.updateRunner("agent/a", "claude/code", updateBody);
+    await acpApi.toggleRunner("agent/a", "claude/code");
+    await acpApi.deleteRunner("agent/a", "claude/code");
 
-    expect(request).toHaveBeenNthCalledWith(1, "/acp");
-    expect(request).toHaveBeenNthCalledWith(2, "/acp", {
+    expect(request).toHaveBeenNthCalledWith(1, "/agents/agent%2Fa/acp");
+    expect(request).toHaveBeenNthCalledWith(2, "/agents/agent%2Fa/acp", {
       method: "POST",
       body: JSON.stringify(createBody),
     });
-    expect(request).toHaveBeenNthCalledWith(3, "/acp/claude%2Fcode");
-    expect(request).toHaveBeenNthCalledWith(4, "/acp/claude%2Fcode/check");
+    expect(request).toHaveBeenNthCalledWith(
+      3,
+      "/agents/agent%2Fa/acp/claude%2Fcode",
+    );
+    expect(request).toHaveBeenNthCalledWith(
+      4,
+      "/agents/agent%2Fa/acp/claude%2Fcode/check",
+    );
     expect(request).toHaveBeenNthCalledWith(
       5,
-      "/acp/claude%2Fcode/install/start",
+      "/agents/agent%2Fa/acp/claude%2Fcode/install/start",
       {
         method: "POST",
       },
     );
-    expect(request).toHaveBeenNthCalledWith(6, "/acp/install-tasks/task%2F1");
-    expect(request).toHaveBeenNthCalledWith(7, "/acp/claude%2Fcode", {
-      method: "PUT",
-      body: JSON.stringify(updateBody),
-    });
-    expect(request).toHaveBeenNthCalledWith(8, "/acp/claude%2Fcode/toggle", {
-      method: "PATCH",
-    });
-    expect(request).toHaveBeenNthCalledWith(9, "/acp/claude%2Fcode", {
-      method: "DELETE",
-    });
+    expect(request).toHaveBeenNthCalledWith(
+      6,
+      "/agents/agent%2Fa/acp/install-tasks/task%2F1",
+    );
+    expect(request).toHaveBeenNthCalledWith(
+      7,
+      "/agents/agent%2Fa/acp/claude%2Fcode",
+      {
+        method: "PUT",
+        body: JSON.stringify(updateBody),
+      },
+    );
+    expect(request).toHaveBeenNthCalledWith(
+      8,
+      "/agents/agent%2Fa/acp/claude%2Fcode/toggle",
+      {
+        method: "PATCH",
+      },
+    );
+    expect(request).toHaveBeenNthCalledWith(
+      9,
+      "/agents/agent%2Fa/acp/claude%2Fcode",
+      {
+        method: "DELETE",
+      },
+    );
   });
 
   it("passes target device ids through per-chat ACP lifecycle routes", async () => {

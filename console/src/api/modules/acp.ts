@@ -16,54 +16,86 @@ import type {
 } from "../types";
 
 export const acpApi = {
-  listRunners: () => request<ACPRunnerInfo[]>("/acp"),
+  listRunners: (agentId: string) =>
+    request<ACPRunnerInfo[]>(`/agents/${encodeURIComponent(agentId)}/acp`),
 
-  getRunner: (runnerKey: string) =>
-    request<ACPRunnerInfo>(`/acp/${encodeURIComponent(runnerKey)}`),
+  getRunner: (agentId: string, runnerKey: string) =>
+    request<ACPRunnerInfo>(
+      `/agents/${encodeURIComponent(agentId)}/acp/${encodeURIComponent(
+        runnerKey,
+      )}`,
+    ),
 
-  checkRunner: (runnerKey: string) =>
+  checkRunner: (agentId: string, runnerKey: string) =>
     request<ACPRunnerCheckResult>(
-      `/acp/${encodeURIComponent(runnerKey)}/check`,
+      `/agents/${encodeURIComponent(agentId)}/acp/${encodeURIComponent(
+        runnerKey,
+      )}/check`,
     ),
 
-  installRunner: (runnerKey: string) =>
+  installRunner: (agentId: string, runnerKey: string) =>
     request<ACPRunnerInstallResult>(
-      `/acp/${encodeURIComponent(runnerKey)}/install`,
+      `/agents/${encodeURIComponent(agentId)}/acp/${encodeURIComponent(
+        runnerKey,
+      )}/install`,
       { method: "POST" },
     ),
 
-  startRunnerInstall: (runnerKey: string) =>
+  startRunnerInstall: (agentId: string, runnerKey: string) =>
     request<ACPRunnerInstallTask>(
-      `/acp/${encodeURIComponent(runnerKey)}/install/start`,
+      `/agents/${encodeURIComponent(agentId)}/acp/${encodeURIComponent(
+        runnerKey,
+      )}/install/start`,
       { method: "POST" },
     ),
 
-  getRunnerInstallTask: (taskId: string) =>
+  getRunnerInstallTask: (agentId: string, taskId: string) =>
     request<ACPRunnerInstallTask>(
-      `/acp/install-tasks/${encodeURIComponent(taskId)}`,
+      `/agents/${encodeURIComponent(
+        agentId,
+      )}/acp/install-tasks/${encodeURIComponent(taskId)}`,
     ),
 
-  createRunner: (body: ACPRunnerCreateRequest) =>
-    request<ACPRunnerInfo>("/acp", {
+  createRunner: (agentId: string, body: ACPRunnerCreateRequest) =>
+    request<ACPRunnerInfo>(`/agents/${encodeURIComponent(agentId)}/acp`, {
       method: "POST",
       body: JSON.stringify(body),
     }),
 
-  updateRunner: (runnerKey: string, body: ACPRunnerUpdateRequest) =>
-    request<ACPRunnerInfo>(`/acp/${encodeURIComponent(runnerKey)}`, {
-      method: "PUT",
-      body: JSON.stringify(body),
-    }),
+  updateRunner: (
+    agentId: string,
+    runnerKey: string,
+    body: ACPRunnerUpdateRequest,
+  ) =>
+    request<ACPRunnerInfo>(
+      `/agents/${encodeURIComponent(agentId)}/acp/${encodeURIComponent(
+        runnerKey,
+      )}`,
+      {
+        method: "PUT",
+        body: JSON.stringify(body),
+      },
+    ),
 
-  toggleRunner: (runnerKey: string) =>
-    request<ACPRunnerInfo>(`/acp/${encodeURIComponent(runnerKey)}/toggle`, {
-      method: "PATCH",
-    }),
+  toggleRunner: (agentId: string, runnerKey: string) =>
+    request<ACPRunnerInfo>(
+      `/agents/${encodeURIComponent(agentId)}/acp/${encodeURIComponent(
+        runnerKey,
+      )}/toggle`,
+      {
+        method: "PATCH",
+      },
+    ),
 
-  deleteRunner: (runnerKey: string) =>
-    request<{ message: string }>(`/acp/${encodeURIComponent(runnerKey)}`, {
-      method: "DELETE",
-    }),
+  deleteRunner: (agentId: string, runnerKey: string) =>
+    request<{ message: string }>(
+      `/agents/${encodeURIComponent(agentId)}/acp/${encodeURIComponent(
+        runnerKey,
+      )}`,
+      {
+        method: "DELETE",
+      },
+    ),
 
   listChatRunners: (
     agentId: string | undefined,

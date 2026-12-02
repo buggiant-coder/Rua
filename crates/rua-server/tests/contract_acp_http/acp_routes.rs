@@ -419,10 +419,25 @@ fn builtin_acp_install_recipes_match_builtin_runner_keys() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_acp_list_backfills_builtin_runner_contract() {
+async fn root_acp_aliases_are_retired() {
+    let app = build_app();
+    for (method, path) in [
+        (Method::GET, "/api/acp"),
+        (Method::POST, "/api/acp"),
+        (Method::GET, "/api/acp/opencode"),
+        (Method::PATCH, "/api/acp/opencode/toggle"),
+        (Method::GET, "/api/acp/install-tasks/missing"),
+    ] {
+        let resp = request(&app.app, method, path, None, Some("default")).await;
+        assert_eq!(resp.status(), StatusCode::NOT_FOUND, "path: {path}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn agent_scoped_acp_list_backfills_builtin_runner_contract() {
     let app = build_app();
 
-    let resp = request(&app.app, Method::GET, "/api/acp", None, Some("default")).await;
+    let resp = request(&app.app, Method::GET, "/api/agents/default/acp", None, Some("default")).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = read_json(resp).await;
     let keys = runner_keys(&body);
@@ -494,13 +509,13 @@ async fn chat_scoped_acp_runners_use_chat_lifecycle_route() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_acp_crud_uses_header_selected_agent_and_rust_runner_shape() {
+async fn agent_scoped_acp_crud_uses_path_agent_and_rust_runner_shape() {
     let app = build_app();
 
     let create = request(
         &app.app,
         Method::POST,
-        "/api/acp",
+        "/api/agents/default/acp",
         Some(runner_body("contract_runner", "contract-cmd")),
         Some("default"),
     )
@@ -517,7 +532,7 @@ async fn root_acp_crud_uses_header_selected_agent_and_rust_runner_shape() {
     let get = request(
         &app.app,
         Method::GET,
-        "/api/acp/contract_runner",
+        "/api/agents/default/acp/contract_runner",
         None,
         Some("default"),
     )
@@ -530,7 +545,7 @@ async fn root_acp_crud_uses_header_selected_agent_and_rust_runner_shape() {
     let duplicate = request(
         &app.app,
         Method::POST,
-        "/api/acp",
+        "/api/agents/default/acp",
         Some(runner_body("contract_runner", "contract-cmd")),
         Some("default"),
     )
@@ -543,7 +558,7 @@ async fn root_acp_crud_uses_header_selected_agent_and_rust_runner_shape() {
     let delete = request(
         &app.app,
         Method::DELETE,
-        "/api/acp/contract_runner",
+        "/api/agents/default/acp/contract_runner",
         None,
         Some("default"),
     )
@@ -562,7 +577,7 @@ async fn acp_runner_update_merges_partial_body_without_clearing_command() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/acp",
+        "/api/agents/default/acp",
         Some(runner_body("partial_update_runner", "partial-cmd")),
         Some("default"),
     )
@@ -572,7 +587,7 @@ async fn acp_runner_update_merges_partial_body_without_clearing_command() {
     let update = request(
         &app.app,
         Method::PUT,
-        "/api/acp/partial_update_runner",
+        "/api/agents/default/acp/partial_update_runner",
         Some(json!({"trusted": true, "stdio_buffer_limit_bytes": null})),
         Some("default"),
     )
@@ -594,7 +609,7 @@ async fn acp_install_route_rejects_custom_runner_without_running_npm() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/acp",
+        "/api/agents/default/acp",
         Some(runner_body("custom_install_runner", "contract-cmd")),
         Some("default"),
     )
@@ -604,7 +619,7 @@ async fn acp_install_route_rejects_custom_runner_without_running_npm() {
     let install = request(
         &app.app,
         Method::POST,
-        "/api/acp/custom_install_runner/install",
+        "/api/agents/default/acp/custom_install_runner/install",
         None,
         Some("default"),
     )
@@ -617,7 +632,7 @@ async fn acp_install_route_rejects_custom_runner_without_running_npm() {
     let start = request(
         &app.app,
         Method::POST,
-        "/api/acp/custom_install_runner/install/start",
+        "/api/agents/default/acp/custom_install_runner/install/start",
         None,
         Some("default"),
     )
@@ -634,7 +649,7 @@ async fn acp_install_task_status_is_agent_scoped() {
     let missing = request(
         &app.app,
         Method::GET,
-        "/api/acp/install-tasks/missing-task",
+        "/api/agents/default/acp/install-tasks/missing-task",
         None,
         Some("default"),
     )
@@ -653,7 +668,7 @@ async fn acp_check_route_is_advisory_and_is_not_cached_on_runner_detail() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/acp",
+        "/api/agents/default/acp",
         Some(json!({
             "key": runner_key,
             "enabled": false,
@@ -676,7 +691,7 @@ async fn acp_check_route_is_advisory_and_is_not_cached_on_runner_detail() {
     let check = request(
         &app.app,
         Method::GET,
-        &format!("/api/acp/{runner_key}/check"),
+        &format!("/api/agents/default/acp/{runner_key}/check"),
         None,
         Some("default"),
     )
@@ -692,7 +707,7 @@ async fn acp_check_route_is_advisory_and_is_not_cached_on_runner_detail() {
     let detail = request(
         &app.app,
         Method::GET,
-        &format!("/api/acp/{runner_key}"),
+        &format!("/api/agents/default/acp/{runner_key}"),
         None,
         Some("default"),
     )
@@ -1412,7 +1427,7 @@ async fn unavailable_runner_configuration_can_be_enabled_updated_and_disabled_wi
     let create = request(
         &app.app,
         Method::POST,
-        "/api/acp",
+        "/api/agents/default/acp",
         Some(json!({
             "key": runner_key,
             "enabled": false,
@@ -1431,7 +1446,7 @@ async fn unavailable_runner_configuration_can_be_enabled_updated_and_disabled_wi
     let enable = request(
         &app.app,
         Method::PATCH,
-        &format!("/api/acp/{runner_key}/toggle"),
+        &format!("/api/agents/default/acp/{runner_key}/toggle"),
         None,
         Some("default"),
     )
@@ -1445,7 +1460,7 @@ async fn unavailable_runner_configuration_can_be_enabled_updated_and_disabled_wi
     let update = request(
         &app.app,
         Method::PUT,
-        &format!("/api/acp/{runner_key}"),
+        &format!("/api/agents/default/acp/{runner_key}"),
         Some(json!({
             "enabled": true,
             "command": "another-missing-rua-acp-agent",
@@ -1467,7 +1482,7 @@ async fn unavailable_runner_configuration_can_be_enabled_updated_and_disabled_wi
     let disable = request(
         &app.app,
         Method::PATCH,
-        &format!("/api/acp/{runner_key}/toggle"),
+        &format!("/api/agents/default/acp/{runner_key}/toggle"),
         None,
         Some("default"),
     )
@@ -1477,7 +1492,7 @@ async fn unavailable_runner_configuration_can_be_enabled_updated_and_disabled_wi
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn path_scoped_acp_routes_are_isolated_from_header_and_default_agent() {
+async fn path_scoped_acp_routes_are_isolated_per_agent() {
     let app = build_app();
     create_agent(&app.app, "acpagent1", "ACP scoped agent").await;
 
@@ -1502,17 +1517,17 @@ async fn path_scoped_acp_routes_are_isolated_from_header_and_default_agent() {
     assert_eq!(path_scoped.status(), StatusCode::OK);
     assert_eq!(read_json(path_scoped).await["command"], "scoped-cmd");
 
-    let default_root = request(
+    let other_agent = request(
         &app.app,
         Method::GET,
-        "/api/acp/scoped_runner",
+        "/api/agents/default/acp/scoped_runner",
         None,
-        Some("default"),
+        Some("acpagent1"),
     )
     .await;
-    assert_eq!(default_root.status(), StatusCode::NOT_FOUND);
+    assert_eq!(other_agent.status(), StatusCode::NOT_FOUND);
 
-    let header_scoped_root = request(
+    let retired_root = request(
         &app.app,
         Method::GET,
         "/api/acp/scoped_runner",
@@ -1520,8 +1535,7 @@ async fn path_scoped_acp_routes_are_isolated_from_header_and_default_agent() {
         Some("acpagent1"),
     )
     .await;
-    assert_eq!(header_scoped_root.status(), StatusCode::OK);
-    assert_eq!(read_json(header_scoped_root).await["key"], "scoped_runner");
+    assert_eq!(retired_root.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1579,69 +1593,37 @@ async fn same_acp_runner_key_can_diverge_across_agents() {
     let path_b_body = read_json(path_b).await;
     assert_eq!(path_b_body["key"], runner_key);
     assert_eq!(path_b_body["command"], "cmd-b");
-
-    let header_a = request(
-        &app.app,
-        Method::GET,
-        &format!("/api/acp/{runner_key}"),
-        None,
-        Some(agent_a),
-    )
-    .await;
-    assert_eq!(header_a.status(), StatusCode::OK);
-    assert_eq!(read_json(header_a).await["command"], "cmd-a");
-
-    let header_b = request(
-        &app.app,
-        Method::GET,
-        &format!("/api/acp/{runner_key}"),
-        None,
-        Some(agent_b),
-    )
-    .await;
-    assert_eq!(header_b.status(), StatusCode::OK);
-    assert_eq!(read_json(header_b).await["command"], "cmd-b");
-
-    let default_agent = request(
-        &app.app,
-        Method::GET,
-        &format!("/api/acp/{runner_key}"),
-        None,
-        Some("default"),
-    )
-    .await;
-    assert_eq!(default_agent.status(), StatusCode::NOT_FOUND);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn path_scoped_acp_update_and_builtin_toggle_use_path_agent_contract() {
     let app = build_app();
-    let header_agent = "acpagent_update_header";
-    let path_agent = "acpagent_update_path";
-    create_agent(&app.app, header_agent, "ACP update header").await;
-    create_agent(&app.app, path_agent, "ACP update path").await;
+    let agent_a = "acpagent_update_a";
+    let agent_b = "acpagent_update_b";
+    create_agent(&app.app, agent_a, "ACP update A").await;
+    create_agent(&app.app, agent_b, "ACP update B").await;
 
     let runner_key = "mutable_runner";
 
-    let create_header = request(
+    let create_a = request(
         &app.app,
         Method::POST,
-        "/api/acp",
-        Some(runner_body(runner_key, "header-cmd")),
-        Some(header_agent),
+        &format!("/api/agents/{agent_a}/acp"),
+        Some(runner_body(runner_key, "agent-a-cmd")),
+        Some("default"),
     )
     .await;
-    assert_eq!(create_header.status(), StatusCode::CREATED);
+    assert_eq!(create_a.status(), StatusCode::CREATED);
 
-    let create_path = request(
+    let create_b = request(
         &app.app,
         Method::POST,
-        &format!("/api/agents/{path_agent}/acp"),
+        &format!("/api/agents/{agent_b}/acp"),
         Some(runner_body(runner_key, "path-cmd-v1")),
-        Some(header_agent),
+        Some(agent_a),
     )
     .await;
-    assert_eq!(create_path.status(), StatusCode::CREATED);
+    assert_eq!(create_b.status(), StatusCode::CREATED);
 
     let update_body = json!({
         "enabled": false,
@@ -1656,9 +1638,9 @@ async fn path_scoped_acp_update_and_builtin_toggle_use_path_agent_contract() {
     let update = request(
         &app.app,
         Method::PUT,
-        &format!("/api/agents/{path_agent}/acp/{runner_key}"),
+        &format!("/api/agents/{agent_b}/acp/{runner_key}"),
         Some(update_body.clone()),
-        Some(header_agent),
+        Some(agent_a),
     )
     .await;
     assert_eq!(update.status(), StatusCode::OK);
@@ -1672,27 +1654,27 @@ async fn path_scoped_acp_update_and_builtin_toggle_use_path_agent_contract() {
     assert_eq!(updated["stdio_buffer_limit_bytes"], 2048);
     assert_eq!(updated["qwenpaw_reference"], "single-runner update");
 
-    let header_runner = request(
+    let agent_a_runner = request(
         &app.app,
         Method::GET,
-        &format!("/api/acp/{runner_key}"),
+        &format!("/api/agents/{agent_a}/acp/{runner_key}"),
         None,
-        Some(header_agent),
+        Some(agent_b),
     )
     .await;
-    assert_eq!(header_runner.status(), StatusCode::OK);
+    assert_eq!(agent_a_runner.status(), StatusCode::OK);
     assert_eq!(
-        read_json(header_runner).await["command"],
-        "header-cmd",
-        "path-scoped update must not mutate the conflicting header agent"
+        read_json(agent_a_runner).await["command"],
+        "agent-a-cmd",
+        "path-scoped update must not mutate the other agent"
     );
 
     let toggle = request(
         &app.app,
         Method::PATCH,
-        &format!("/api/agents/{path_agent}/acp/opencode/toggle"),
+        &format!("/api/agents/{agent_b}/acp/opencode/toggle"),
         None,
-        Some(header_agent),
+        Some(agent_a),
     )
     .await;
     assert_eq!(toggle.status(), StatusCode::OK);
@@ -1700,30 +1682,30 @@ async fn path_scoped_acp_update_and_builtin_toggle_use_path_agent_contract() {
     assert_eq!(toggled["key"], "opencode");
     assert_eq!(toggled["enabled"], false);
 
-    let path_after = request(
+    let agent_b_builtin = request(
         &app.app,
         Method::GET,
-        "/api/acp/opencode",
+        &format!("/api/agents/{agent_b}/acp/opencode"),
         None,
-        Some(path_agent),
+        Some(agent_a),
     )
     .await;
-    assert_eq!(path_after.status(), StatusCode::OK);
-    assert_eq!(read_json(path_after).await["enabled"], false);
+    assert_eq!(agent_b_builtin.status(), StatusCode::OK);
+    assert_eq!(read_json(agent_b_builtin).await["enabled"], false);
 
-    let header_builtin = request(
+    let agent_a_builtin = request(
         &app.app,
         Method::GET,
-        "/api/acp/opencode",
+        &format!("/api/agents/{agent_a}/acp/opencode"),
         None,
-        Some(header_agent),
+        Some(agent_b),
     )
     .await;
-    assert_eq!(header_builtin.status(), StatusCode::OK);
+    assert_eq!(agent_a_builtin.status(), StatusCode::OK);
     assert_eq!(
-        read_json(header_builtin).await["enabled"],
+        read_json(agent_a_builtin).await["enabled"],
         true,
-        "path-scoped builtin toggle must not mutate the conflicting header agent"
+        "path-scoped builtin toggle must not mutate the other agent"
     );
 }
 

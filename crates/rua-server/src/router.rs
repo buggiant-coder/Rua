@@ -236,7 +236,6 @@ fn api_routes(state: &AppState) -> Router<AppState> {
         .merge(endpoints::mcp::agent_scoped_router())
         .merge(endpoints::mcp_oauth::agent_scoped_router())
         .merge(endpoints::provider_oauth::router())
-        .merge(endpoints::acp::root_router())
         .merge(endpoints::acp::agent_scoped_router())
         .merge(endpoints::acp_chat::router())
         .merge(endpoints::mcp_status::agent_scoped_router())
