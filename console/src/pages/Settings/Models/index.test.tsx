@@ -41,16 +41,11 @@ vi.mock("./useProviders", () => ({
   useProviders: () => ({
     providers: providersRef.current,
     activeModels: activeModelsRef.current,
+    templates: templatesRef.current,
     loading: false,
     error: null,
     fetchAll: fetchAllMock,
   }),
-}));
-
-vi.mock("../../../api/modules/provider", () => ({
-  providerApi: {
-    listProviderTemplates: () => Promise.resolve(templatesRef.current),
-  },
 }));
 
 vi.mock("./components", () => ({
@@ -107,6 +102,18 @@ function provider(overrides: Partial<ProviderInfo> = {}): ProviderInfo {
   };
 }
 
+function renderPage() {
+  return render(
+    <ModelsPage
+      initialData={{
+        providers: providersRef.current,
+        activeModels: activeModelsRef.current,
+        templates: templatesRef.current,
+      }}
+    />,
+  );
+}
+
 function renderedProviderIds(): string[] {
   return screen
     .getAllByTestId("provider-card")
@@ -148,7 +155,7 @@ describe("ModelsPage provider list", () => {
   });
 
   it("keeps Rust local providers in their own group and sorts remote providers by readiness before name", () => {
-    render(<ModelsPage />);
+    renderPage();
 
     expect(screen.getByText("Local providers")).toBeInTheDocument();
     expect(renderedProviderIds()).toEqual([
@@ -177,7 +184,7 @@ describe("ModelsPage provider list", () => {
       }),
     ];
 
-    render(<ModelsPage />);
+    renderPage();
 
     const localHeading = screen.getByText("Local providers");
     const localCard = screen
@@ -192,7 +199,7 @@ describe("ModelsPage provider list", () => {
   });
 
   it("filters providers by Rust provider display name without hiding the model slot canary", () => {
-    render(<ModelsPage />);
+    renderPage();
 
     fireEvent.change(screen.getByPlaceholderText("Search providers"), {
       target: { value: "local" },
@@ -205,7 +212,7 @@ describe("ModelsPage provider list", () => {
   });
 
   it("toggles remote name sort inside the readiness buckets and refreshes through useProviders", () => {
-    render(<ModelsPage />);
+    renderPage();
 
     fireEvent.click(screen.getAllByRole("button")[1]);
     expect(renderedProviderIds()).toEqual([
@@ -240,7 +247,7 @@ describe("ModelsPage provider list", () => {
       }),
     ];
 
-    render(<ModelsPage />);
+    renderPage();
 
     expect(screen.getByText("Ready-to-use free models")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: "Models" })).toHaveLength(2);
@@ -267,7 +274,7 @@ describe("ModelsPage provider list", () => {
       }),
     ];
 
-    render(<ModelsPage />);
+    renderPage();
 
     const freeBadge = await screen.findByText("Free");
     const providerName = screen.getByText("Google Gemini");

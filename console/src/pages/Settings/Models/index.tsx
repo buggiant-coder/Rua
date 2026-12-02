@@ -1,8 +1,9 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 
-import { useProviders, type ProvidersInitialData } from "./useProviders";
+import { useProviders } from "./useProviders";
+import { loadModelsData, type ModelsData } from "./loadModelsData";
 import {
   LoadingState,
   ProviderCard,
@@ -15,8 +16,6 @@ import { PageHeader } from "@/components/PageHeader";
 import { Page, PageBody } from "@/components/Page";
 import { useTranslation } from "react-i18next";
 import type { ProviderInfo } from "../../../api/types/provider";
-import { providerApi } from "../../../api/modules/provider";
-import api from "../../../api";
 import {
   isProviderConfigured,
   isRustLocalProvider,
@@ -175,47 +174,20 @@ function ProviderTemplateTile({
   );
 }
 
-interface ModelsInitialData extends ProvidersInitialData {
-  templates: ProviderInfo[];
-}
-
 interface ModelsPageProps {
-  initialData?: ModelsInitialData;
+  initialData: ModelsData;
 }
 
-export async function loader(): Promise<ModelsInitialData> {
-  const [providers, activeModels, templates] = await Promise.all([
-    api.listProviders(),
-    api.getActiveModels({ scope: "global" }),
-    providerApi.listProviderTemplates(),
-  ]);
-  if (!Array.isArray(providers)) {
-    throw new Error("Unexpected provider response");
-  }
-  return {
-    providers,
-    activeModels: activeModels ?? null,
-    templates,
-  };
-}
+export const loader = loadModelsData;
 
 export function RouteComponent() {
-  return <ModelsPage initialData={useLoaderData() as ModelsInitialData} />;
+  return <ModelsPage initialData={useLoaderData() as ModelsData} />;
 }
 
 function ModelsPage({ initialData }: ModelsPageProps) {
   const { t } = useTranslation();
-  const { providers, activeModels, loading, error, fetchAll } = useProviders(
-    initialData
-      ? {
-          providers: initialData.providers,
-          activeModels: initialData.activeModels,
-        }
-      : undefined,
-  );
-  const [templates, setTemplates] = useState<ProviderInfo[]>(
-    initialData?.templates ?? [],
-  );
+  const { providers, activeModels, templates, loading, error, fetchAll } =
+    useProviders(initialData);
   const [hoveredCard, setHoveredCard] = useState<string | null>(null);
   const [addProviderOpen, setAddProviderOpen] = useState(false);
   const [initialTemplateId, setInitialTemplateId] = useState<
@@ -227,17 +199,6 @@ function ModelsPage({ initialData }: ModelsPageProps) {
   const refreshProvidersSilently = useCallback(() => {
     void fetchAll(false);
   }, [fetchAll]);
-
-  useEffect(() => {
-    if (initialData) {
-      setTemplates(initialData.templates);
-      return;
-    }
-    providerApi
-      .listProviderTemplates()
-      .then(setTemplates)
-      .catch(() => setTemplates([]));
-  }, [initialData]);
 
   const {
     localProviders,
