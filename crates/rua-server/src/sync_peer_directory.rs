@@ -114,8 +114,6 @@ pub struct SyncTransportStatsState {
 struct StoredTransportStats {
     #[serde(flatten)]
     raw: SyncTransportStatsState,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    legacy_unscoped: Option<SyncTransportStatsState>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     networks: BTreeMap<String, NetworkTransportStats>,
     #[serde(default, flatten)]
@@ -680,9 +678,6 @@ fn update_transport_stats(sync_dir: &Path, update: impl FnOnce(&mut StoredTransp
         }
     };
     let mut stored = load_stored_transport_stats(sync_dir);
-    if stored.legacy_unscoped.is_none() {
-        stored.legacy_unscoped = Some(stored.raw.clone());
-    }
     if !update(&mut stored) {
         return;
     }
@@ -728,8 +723,7 @@ fn add_rolling_totals(total: &mut SyncTransportRollingStats, other: &SyncTranspo
     total.relay_rx_bytes = total.relay_rx_bytes.saturating_add(other.relay_rx_bytes);
 }
 
-/// Project local transport history onto the bound namespace and its current members.
-/// Legacy files have no namespace or per-peer event/directional-byte provenance.
+/// Project namespace-scoped transport history onto the bound namespace and its current members.
 pub fn load_transport_stats_for_network(
     sync_dir: &Path,
     namespace_id: Option<&str>,
@@ -745,62 +739,35 @@ pub fn load_transport_stats_for_network(
         .map(|entry| hex::encode(entry.public_key))
         .collect();
     let stored = load_stored_transport_stats(sync_dir);
-    let legacy = stored.legacy_unscoped.as_ref().unwrap_or(&stored.raw);
-    let complete_legacy_membership =
-        !legacy.peers.is_empty() && legacy.peers.keys().all(|peer| members.contains(peer));
-    let mut projected = SyncTransportStatsState::default();
-    if complete_legacy_membership {
-        projected.rolling = legacy.rolling.clone();
-    }
-    for (id, peer) in &legacy.peers {
-        if members.contains(id) {
-            projected.peers.insert(id.clone(), peer.clone());
-            if !complete_legacy_membership {
-                projected.rolling.cycles = projected.rolling.cycles.saturating_add(peer.cycles);
-                projected.rolling.failures =
-                    projected.rolling.failures.saturating_add(peer.failures);
-            }
-            take_latest_cycle(&mut projected.last_cycle, peer.last_cycle.as_ref());
-        }
-    }
-    take_latest_cycle(
-        &mut projected.last_cycle,
-        legacy
-            .last_cycle
-            .as_ref()
-            .filter(|cycle| members.contains(&cycle.peer_node_id)),
-    );
-    if let Some(network) = stored.networks.get(namespace_id) {
-        projected.active_cycle = network
+    let Some(network) = stored.networks.get(namespace_id) else {
+        return SyncTransportStatsState::default();
+    };
+    let mut projected = SyncTransportStatsState {
+        active_cycle: network
             .active_cycle
             .as_ref()
             .filter(|cycle| members.contains(&cycle.peer_node_id))
-            .cloned();
-        for (id, scoped_peer) in &network.peers {
-            if !members.contains(id) {
-                continue;
-            }
-            add_rolling_totals(&mut projected.rolling, &scoped_peer.rolling);
-            let peer = projected.peers.entry(id.clone()).or_default();
-            peer.cycles = peer.cycles.saturating_add(scoped_peer.rolling.cycles);
-            peer.failures = peer.failures.saturating_add(scoped_peer.rolling.failures);
-            peer.direct_bytes = peer
-                .direct_bytes
-                .saturating_add(scoped_peer.rolling.direct_tx_bytes)
-                .saturating_add(scoped_peer.rolling.direct_rx_bytes);
-            peer.relay_bytes = peer
-                .relay_bytes
-                .saturating_add(scoped_peer.rolling.relay_tx_bytes)
-                .saturating_add(scoped_peer.rolling.relay_rx_bytes);
-            take_latest_cycle(&mut peer.last_cycle, scoped_peer.last_cycle.as_ref());
-            take_latest_cycle(&mut projected.last_cycle, scoped_peer.last_cycle.as_ref());
+            .cloned(),
+        ..Default::default()
+    };
+    for (id, scoped_peer) in &network.peers {
+        if !members.contains(id) {
+            continue;
         }
-    } else {
-        projected.active_cycle = legacy
-            .active_cycle
-            .as_ref()
-            .filter(|cycle| members.contains(&cycle.peer_node_id))
-            .cloned();
+        add_rolling_totals(&mut projected.rolling, &scoped_peer.rolling);
+        let peer = projected.peers.entry(id.clone()).or_default();
+        peer.cycles = peer.cycles.saturating_add(scoped_peer.rolling.cycles);
+        peer.failures = peer.failures.saturating_add(scoped_peer.rolling.failures);
+        peer.direct_bytes = peer
+            .direct_bytes
+            .saturating_add(scoped_peer.rolling.direct_tx_bytes)
+            .saturating_add(scoped_peer.rolling.direct_rx_bytes);
+        peer.relay_bytes = peer
+            .relay_bytes
+            .saturating_add(scoped_peer.rolling.relay_tx_bytes)
+            .saturating_add(scoped_peer.rolling.relay_rx_bytes);
+        take_latest_cycle(&mut peer.last_cycle, scoped_peer.last_cycle.as_ref());
+        take_latest_cycle(&mut projected.last_cycle, scoped_peer.last_cycle.as_ref());
     }
     projected
 }

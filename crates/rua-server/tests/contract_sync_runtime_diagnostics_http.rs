@@ -11,8 +11,7 @@ use rua_server::endpoints::platform::router as platform_router;
 use rua_server::endpoints::sync::router as sync_router;
 use rua_server::state::{SyncRepairLane, SyncRepairSchedulerState};
 use rua_server::sync_cycle::{
-    load_transport_stats, record_transport_cycle, SyncTransportActiveCycle,
-    SyncTransportCycleStats, SyncTransportCycleStatus, SyncTransportStatsState,
+    load_transport_stats, record_transport_cycle, SyncTransportCycleStats, SyncTransportCycleStatus,
 };
 use rua_server::sync_peer_directory::SyncTransportFailureKind;
 use rua_server::{AppState, ServerProfile};
@@ -305,19 +304,16 @@ async fn diagnostics_reports_syncing_when_transport_cycle_is_active() {
     let active_peer = remote_peer_node_id(&state);
 
     let sync_dir = state.rua_root.join("sync");
-    std::fs::create_dir_all(&sync_dir).expect("sync dir");
-    std::fs::write(
-        sync_dir.join("transport_stats.json"),
-        serde_json::to_vec_pretty(&SyncTransportStatsState {
-            active_cycle: Some(SyncTransportActiveCycle {
-                started_at_ms: 12_000,
-                peer_node_id: active_peer.clone(),
-            }),
-            ..Default::default()
-        })
-        .expect("serialize transport stats"),
-    )
-    .expect("write transport stats");
+    let namespace = NetworkSecret::load(&sync_dir)
+        .ok()
+        .flatten()
+        .expect("network namespace");
+    rua_server::sync_peer_directory::record_transport_active_for_network(
+        &sync_dir,
+        &hex::encode(namespace.namespace_id().as_bytes()),
+        &active_peer,
+        12_000,
+    );
 
     let resp = request(&app, Method::GET, "/api/sync/diagnostics", None).await;
     assert_eq!(resp.status(), StatusCode::OK);
@@ -747,7 +743,7 @@ async fn desktop_lifecycle_background_keeps_runtime_active_in_diagnostics() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn diagnostics_excludes_nonmember_transport_history_from_current_network_totals() {
+async fn diagnostics_ignores_legacy_unscoped_transport_history() {
     let (app, _tmp, state) = build_app(ServerProfile::Desktop);
     enable_sync(&app).await;
     state.sync_runtime.shutdown_unavailable().await;
@@ -785,8 +781,11 @@ async fn diagnostics_excludes_nonmember_transport_history_from_current_network_t
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
     let transport = &body["transport"];
-    assert_eq!(transport["rolling"]["cycles"], 2);
-    assert_eq!(transport["rolling"]["failures"], 1);
+    assert_eq!(
+        transport["rolling"]["cycles"], 0,
+        "unscoped history must not be attributed to the current network"
+    );
+    assert_eq!(transport["rolling"]["failures"], 0);
     for metric in [
         "events_received",
         "events_sent",
@@ -795,25 +794,22 @@ async fn diagnostics_excludes_nonmember_transport_history_from_current_network_t
         "relay_tx_bytes",
         "relay_rx_bytes",
     ] {
-        assert_eq!(
-            transport["rolling"][metric], 0,
-            "unattributed legacy {metric}"
-        );
+        assert_eq!(transport["rolling"][metric], 0, "unscoped {metric}");
     }
-    assert_eq!(transport["peers"][&current_peer]["direct_bytes"], 300);
-    assert_eq!(transport["peers"][&current_peer]["relay_bytes"], 30);
-    assert!(transport["peers"].get(&unrelated_peer).is_none());
+    assert!(transport["peers"][&current_peer].is_null());
+    assert!(transport["peers"][&unrelated_peer].is_null());
+    assert!(transport["active_cycle"].is_null());
     let retained: Value =
         serde_json::from_slice(&std::fs::read(sync_dir.join("transport_stats.json")).unwrap())
             .unwrap();
     assert_eq!(
         retained, raw,
-        "projection must preserve the raw diagnostic evidence"
+        "reading must not rewrite the raw diagnostic evidence"
     );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn diagnostics_preserves_all_legacy_metrics_when_all_recorded_peers_are_members() {
+async fn diagnostics_ignores_legacy_metrics_even_when_peers_are_members() {
     let (app, _tmp, state) = build_app(ServerProfile::Desktop);
     enable_sync(&app).await;
     state.sync_runtime.shutdown_unavailable().await;
@@ -823,13 +819,12 @@ async fn diagnostics_preserves_all_legacy_metrics_when_all_recorded_peers_are_me
         .read_device_list()
         .unwrap();
     let current_peer = hex::encode(list.devices[0].public_key);
-    let rolling = json!({
-        "cycles": 2, "failures": 1, "events_received": 7, "events_sent": 11,
-        "direct_tx_bytes": 100, "direct_rx_bytes": 200,
-        "relay_tx_bytes": 10, "relay_rx_bytes": 20
-    });
     let raw = json!({
-        "rolling": rolling.clone(),
+        "rolling": {
+            "cycles": 2, "failures": 1, "events_received": 7, "events_sent": 11,
+            "direct_tx_bytes": 100, "direct_rx_bytes": 200,
+            "relay_tx_bytes": 10, "relay_rx_bytes": 20
+        },
         "peers": { current_peer.clone(): {
             "cycles": 2, "failures": 1, "direct_bytes": 300, "relay_bytes": 30
         }}
@@ -843,8 +838,18 @@ async fn diagnostics_preserves_all_legacy_metrics_when_all_recorded_peers_are_me
     let response = request(&app, Method::GET, "/api/sync/diagnostics", None).await;
     assert_eq!(response.status(), StatusCode::OK);
     let body = read_json(response).await;
-    assert_eq!(body["transport"]["rolling"], rolling);
-    assert_eq!(body["transport"]["peers"][&current_peer]["cycles"], 2);
+    assert_eq!(
+        body["transport"]["rolling"]["cycles"], 0,
+        "membership alone must not attribute unscoped history"
+    );
+    assert!(body["transport"]["peers"][&current_peer].is_null());
+    let retained: Value =
+        serde_json::from_slice(&std::fs::read(sync_dir.join("transport_stats.json")).unwrap())
+            .unwrap();
+    assert_eq!(
+        retained, raw,
+        "reading must not rewrite the raw diagnostic evidence"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
