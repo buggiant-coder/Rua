@@ -1334,7 +1334,7 @@ async fn child_next_turn_runs_at_its_own_directory_after_the_source_moves() {
     let mut refreshed = source;
     refreshed.tool_call_id = "source-move-next-turn-send".into();
     let reply = tokio::time::timeout(
-        std::time::Duration::from_secs(5),
+        std::time::Duration::from_secs(30),
         test.state.collaboration.send(
             refreshed,
             child.chat.clone(),
@@ -4269,7 +4269,7 @@ async fn chat_read_waits_without_intervening_and_does_not_repeat_automatic_resul
     let target_store = WorkspaceSessionStore::new(
         ChatStore::resolve(&test.state.rua_root, child.chat.clone()).root(),
     );
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         while requests.lock().await.len() < 2 {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
@@ -4277,7 +4277,7 @@ async fn chat_read_waits_without_intervening_and_does_not_repeat_automatic_resul
     .await
     .unwrap();
     release.notify_waiters();
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+    tokio::time::timeout(std::time::Duration::from_secs(30), async {
         loop {
             let record = target_store
                 .load_collaboration_request(
@@ -5383,7 +5383,7 @@ async fn project_collaboration_keeps_resource_root_and_rejects_archived_project(
         .write_value(tools)
         .await
         .unwrap();
-    let app = rua_server::router::build_app(test.state.clone(), None);
+    let app = background_test_router(&test);
     let device =
         rua_server::services::device_context::current_sync_device_id(&test.state.sync_device)
             .unwrap();

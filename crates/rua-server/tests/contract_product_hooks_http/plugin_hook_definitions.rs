@@ -77,8 +77,14 @@ async fn plugin_record_registers_qualified_inactive_definition_without_changing_
         project_after.definition_revisions,
         project_before.definition_revisions
     );
-    // Resolving a candidate is a pure Hook-composition operation; no current
-    // Chat configuration is adopted by the Hook service.
+    // Resolving a candidate is a pure Hook-composition operation; it does not
+    // adopt current Chat configuration into the Hook service. The generated
+    // epoch is intentionally fresh per resolution, so compare the stable
+    // projection.
+    let mut agent_after = agent_after;
+    let mut project_after = project_after;
+    agent_after.epoch = agent_before.epoch.clone();
+    project_after.epoch = project_before.epoch.clone();
     assert_eq!(agent_after, agent_before);
     assert_eq!(project_after, project_before);
 }
