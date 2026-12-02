@@ -7,6 +7,12 @@ pub fn copy_skill_dir(source: &Path, target: &Path) -> Result<(), SkillError> {
     if target.exists() {
         std::fs::remove_dir_all(target)?;
     }
+    copy_skill_dir_into(source, target)
+}
+
+/// Merge the contents of `source` into an existing `target` directory without
+/// deleting anything already there. Used while filling an isolated stage.
+pub(crate) fn copy_skill_dir_into(source: &Path, target: &Path) -> Result<(), SkillError> {
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)?;

@@ -82,8 +82,14 @@ workspace/pool manifest 可由磁盘 reconcile 重建，不能作为唯一 prove
 `SKILL.md`、references、scripts、extra files 和 install metadata 后，
 调用可注入的 `ScannerHandle`。
 
-scanner 允许后才复制到最终目录并更新 manifest。
+scanner 允许后才提交最终目录并更新 manifest。
 scanner block 时返回错误，最终 workspace/pool 不得出现部分安装。
+
+workspace 的文本创建、完整 bundle、save、rename 与 ZIP import 统一经
+`crates/rua-skills/src/bundle.rs` 的 `BundleCommit`：在目标同一文件系统内
+stage 完整内容并扫描，随后以目录 rename 发布并提交 manifest。发布时先把
+旧目录移入 staging，manifest 写入失败则回滚恢复旧目录，因此扫描或提交失败
+都不会留下半安装，也不会丢失旧内容。
 
 已有 Skill 内容修改、rename、ZIP import、pool upload/download 和 enable
 同样必须经过适用的 scanner path。
@@ -165,6 +171,7 @@ Android runtime compatibility scan 只产生 probe/requirement 信息，
   `crates/rua-skills-hub/src/bundle.rs`
 - install orchestration：`crates/rua-skills-hub/src/lib.rs`
 - provenance：`crates/rua-skills/src/install_meta.rs`
+- bundle commit owner：`crates/rua-skills/src/bundle.rs`
 - staged Skill operations：`crates/rua-skills/src/service.rs`
 - scanner adapter：`crates/rua-skills/src/scanner_integration.rs`
 - scanner engine：`crates/rua-skills-scanner/src/scanner.rs`
