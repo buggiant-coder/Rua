@@ -289,12 +289,4 @@ impl ActivePluginRegistry {
             result = managed.client.invoke_hook(params) => result,
         }
     }
-
-    pub(crate) async fn health_watch(
-        &self,
-        plugin_id: &str,
-    ) -> Option<tokio::sync::watch::Receiver<crate::client::PluginHealth>> {
-        let map = self.plugins.read().await;
-        map.get(plugin_id).map(|e| e.client.health_watch())
-    }
 }

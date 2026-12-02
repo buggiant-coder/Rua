@@ -50,17 +50,18 @@ Plugin Tool 进入 Effective Capability Snapshot 后，仍按真实 Tool name/ar
 
 ### 3. Plugin lifecycle 由 ActivePluginRegistry 管理
 
-registry 保存 running client、status、crash count 和 lifecycle events。
-`PluginLifecycleManager` 提供显式 start/stop/restart，并由 crash watcher
-记录 crash 与 auto-disable。
+`ActivePluginRegistry` 保存 running `PluginClient`、status、crash count 和
+lifecycle events，并提供 `shutdown_all` 统一停止 heartbeat 与 subprocess。
+spawn / restart / 关闭由组装点（CLI 与 server）驱动；
+`PluginClient::spawn` 是唯一的 subprocess 构造路径。
 
 `PluginClient` 拥有 stdio transport、call timeout、heartbeat task 和 shutdown。
 heartbeat 失败将状态变为 unhealthy/crashed，不把失效 Plugin Tool 继续暴露
 给下一次 capability snapshot。
 
-当前 crash watcher 的 backoff/`Starting` 状态变化本身不会重新构造
-`PluginClient`；只有持有完整 `PluginClientConfig` 的显式 start/restart
-路径才会 spawn subprocess。不得把状态变化描述成已完成的自动重启。
+crash 只被记录为状态与 crash count，不会自动重新构造 `PluginClient`；
+重启必须经过能够重新生成 launch plan 的显式 lifecycle 路径。
+不得把状态变化描述成已完成的自动重启。
 
 shutdown 必须停止 heartbeat，并请求 transport/subprocess 退出。
 
@@ -185,8 +186,7 @@ Plugin crash、timeout、malformed JSON 或 protocol mismatch 只使该 invocati
   `crates/rua-plugin-runtime/src/loader.rs`
 - Plugin client 与 Runtime Authority：
   `crates/rua-plugin-runtime/src/client.rs`
-- active lifecycle：`crates/rua-plugin-runtime/src/registry.rs`、
-  `crates/rua-plugin-runtime/src/manager.rs`
+- active lifecycle：`crates/rua-plugin-runtime/src/registry.rs`
 - JSON-RPC protocol：`crates/rua-plugin-runtime/src/protocol.rs`
 - Plugin hook registry：`crates/rua-plugin-runtime/src/hook_registry.rs`
 - internal Agent Hook：`crates/react-agent/src/hooks.rs`
@@ -200,7 +200,6 @@ Plugin crash、timeout、malformed JSON 或 protocol mismatch 只使该 invocati
 验证覆盖：
 
 - `crates/rua-plugin-runtime/tests/all/lifecycle.rs`
-- `crates/rua-plugin-runtime/tests/all/plugin_lifecycle_manager.rs`
 - `crates/rua-plugin-runtime/tests/all/protocol_round_trip.rs`
 - `crates/rua-plugin-runtime/tests/all/hook_registry.rs`
 - `crates/rua-plugin-runtime/tests/all/runtime_authority.rs`

@@ -4,7 +4,6 @@ pub mod cli_registry;
 pub mod client;
 pub mod hook_registry;
 pub mod loader;
-pub mod manager;
 pub mod manifest;
 pub mod protocol;
 pub mod registry;
@@ -19,7 +18,6 @@ pub use hook_registry::{
     HookResult, HookSpec,
 };
 pub use loader::{safe_extract_zip, Plugin, PluginLoadError, PluginLoader};
-pub use manager::{LifecycleError, PluginLifecycleManager};
 pub use manifest::{PluginManifest, PluginManifestError, PluginProviderDecl};
 pub use registry::{
     ActivePluginRegistry, ActiveRegistryError, PluginInfo, PluginLifecycleEvent, PluginStatus,

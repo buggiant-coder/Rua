@@ -1,9 +1,11 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use rua_plugin_runtime::client::{PluginClientConfig, PluginHealth};
 use rua_plugin_runtime::protocol::{InvokeCliParams, InvokeHookParams, InvokeSkillParams};
+use rua_plugin_runtime::registry::{ActivePluginRegistry, PluginStatus};
 use rua_plugin_runtime::PluginClient;
 
 fn fixture_path() -> PathBuf {
@@ -29,6 +31,12 @@ fn mock_config(env: BTreeMap<String, String>) -> PluginClientConfig {
     cfg.startup_timeout = Duration::from_secs(10);
     cfg.call_timeout = Duration::from_secs(5);
     cfg.heartbeat_interval = Duration::from_secs(120);
+    cfg
+}
+
+fn mock_config_for(plugin_id: &str, env: BTreeMap<String, String>) -> PluginClientConfig {
+    let mut cfg = mock_config(env);
+    cfg.plugin_id = plugin_id.to_string();
     cfg
 }
 
@@ -167,4 +175,76 @@ async fn explicitly_removed_environment_is_not_inherited_or_reintroduced() {
         "hello removed"
     );
     client.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn active_registry_basic_ops() {
+    let registry = ActivePluginRegistry::new();
+    assert!(registry.is_empty().await);
+    assert_eq!(registry.len().await, 0);
+
+    let list = registry.list().await;
+    assert!(list.is_empty());
+
+    assert_eq!(registry.get_status("nonexistent").await, None);
+    assert!(!registry.contains("nonexistent").await);
+}
+
+#[tokio::test]
+async fn cached_status_is_reported_for_active_plugin() {
+    if !has_python() {
+        eprintln!("python3 not found, skipping");
+        return;
+    }
+
+    let registry = Arc::new(ActivePluginRegistry::new());
+    let client = PluginClient::spawn(mock_config_for("active-status", BTreeMap::new()))
+        .await
+        .unwrap();
+    registry.insert("active-status".into(), client).await.unwrap();
+
+    assert!(registry.contains("active-status").await);
+    let list = registry.list().await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].plugin_id, "active-status");
+    assert_eq!(list[0].status, PluginStatus::Running);
+    assert_eq!(
+        registry.get_status("active-status").await,
+        Some(PluginStatus::Running)
+    );
+
+    registry.shutdown_all().await;
+    assert!(registry.is_empty().await);
+}
+
+#[tokio::test]
+async fn owner_shutdown_cancels_inflight_plugin_calls_before_draining_the_registry() {
+    let registry = Arc::new(ActivePluginRegistry::new());
+    let mut cfg = mock_config_for(
+        "hanging",
+        BTreeMap::from([("MOCK_PLUGIN_HANG".into(), "1".into())]),
+    );
+    cfg.call_timeout = Duration::from_secs(60);
+    let client = rua_plugin_runtime::PluginClient::spawn(cfg).await.unwrap();
+    registry.insert("hanging".into(), client).await.unwrap();
+    let caller = Arc::clone(&registry);
+    let call = tokio::spawn(async move {
+        caller
+            .call_plugin_tool("hanging", "greet", serde_json::json!({}))
+            .await
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    tokio::time::timeout(Duration::from_secs(3), registry.shutdown_all())
+        .await
+        .expect("shutdown must not wait for the call timeout/read lock");
+    assert!(call.await.unwrap().is_err());
+    assert!(registry.is_empty().await);
+    registry.shutdown_all().await;
+    let client = PluginClient::spawn(mock_config_for("late", BTreeMap::new()))
+        .await
+        .unwrap();
+    assert!(matches!(
+        registry.insert("late".into(), client).await,
+        Err(rua_plugin_runtime::ActiveRegistryError::ShuttingDown)
+    ));
 }
