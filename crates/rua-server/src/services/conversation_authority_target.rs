@@ -325,25 +325,28 @@ pub async fn load_chat_control_meta(
     rua_session::WorkspaceSessionStore::new(workspace_dir)
         .load_chat_header(chat_id)
         .await
-        .map(|header| {
-            header.map(|header| {
-                let model = rua_chat::model_slot_from_header(&header);
-                let mut extra = header.extra;
-                if let Some(project_id) = header.project_id {
-                    extra.insert("project_id".into(), project_id.into());
-                }
-                match model {
-                    Some(model) => {
-                        extra.insert("model".to_string(), model);
-                    }
-                    None => {
-                        extra.remove("model");
-                    }
-                }
-                serde_json::Value::Object(extra)
-            })
-        })
+        .map(|header| header.map(|header| chat_control_meta_from_header(&header)))
         .map_err(|error| error.to_string())
+}
+
+/// Builds the Control metadata for a header the caller already holds. A
+/// configuration commit can therefore publish the metadata for the value it
+/// just wrote instead of re-reading the header.
+pub fn chat_control_meta_from_header(header: &rua_session::ChatSessionHeader) -> serde_json::Value {
+    let model = rua_chat::model_slot_from_header(header);
+    let mut extra = header.extra.clone();
+    if let Some(project_id) = header.project_id.as_ref() {
+        extra.insert("project_id".into(), project_id.clone().into());
+    }
+    match model {
+        Some(model) => {
+            extra.insert("model".to_string(), model);
+        }
+        None => {
+            extra.remove("model");
+        }
+    }
+    serde_json::Value::Object(extra)
 }
 
 pub async fn load_chat_authority_placement_device(

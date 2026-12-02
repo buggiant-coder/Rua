@@ -782,6 +782,20 @@ pub struct ChatSessionHeader {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+/// A committed Chat configuration together with the header record that stored
+/// it. Callers build their response/notification from this value instead of
+/// re-reading the header after the commit.
+#[derive(Debug, Clone)]
+pub struct CommittedChatConfiguration {
+    pub configuration: Value,
+    pub header: ChatSessionHeader,
+}
+
+/// Generates the epoch for a new Chat configuration commit.
+pub fn next_chat_configuration_epoch() -> String {
+    format!("hook-config-{}", uuid::Uuid::new_v4())
+}
+
 impl ChatSessionHeader {
     pub fn new(metadata: ChatMetadata) -> Self {
         Self {
@@ -1434,12 +1448,19 @@ impl WorkspaceSessionStore {
         })?
     }
 
-    pub async fn replace_chat_configuration(
+    /// Commits a new Chat configuration while holding the Chat write lock.
+    ///
+    /// The store owns the final version check: `expected_epoch` must still be
+    /// the persisted epoch, and the candidate must advance it. The returned
+    /// header is the exact record written, so callers build responses,
+    /// notifications and Control metadata from the committed value instead of
+    /// re-reading (and possibly racing) the header.
+    pub async fn commit_config(
         &self,
         chat_id: &str,
         expected_epoch: &str,
         configuration: serde_json::Value,
-    ) -> Result<()> {
+    ) -> Result<CommittedChatConfiguration> {
         let epoch = configuration
             .get("epoch")
             .and_then(serde_json::Value::as_str)
@@ -1490,7 +1511,33 @@ impl WorkspaceSessionStore {
         header
             .extra
             .insert("hook_configuration".to_string(), configuration);
-        self.save_chat_header_with_configuration(&header).await
+        // Mirror what the atomic write persists so the returned header is the
+        // committed record rather than the pre-commit projection.
+        project_configuration(&mut header);
+        self.save_chat_header_with_configuration(&header).await?;
+        let configuration = header
+            .extra
+            .get("hook_configuration")
+            .cloned()
+            .ok_or_else(|| rua_core::RuaError::Validation {
+                message: "Chat configuration snapshot is unavailable".to_string(),
+            })?;
+        Ok(CommittedChatConfiguration {
+            configuration,
+            header,
+        })
+    }
+
+    /// Compatibility delegate for callers that only need the commit outcome.
+    pub async fn replace_chat_configuration(
+        &self,
+        chat_id: &str,
+        expected_epoch: &str,
+        configuration: serde_json::Value,
+    ) -> Result<()> {
+        self.commit_config(chat_id, expected_epoch, configuration)
+            .await
+            .map(|_| ())
     }
 
     pub async fn load_chat_running_config(
@@ -1525,39 +1572,50 @@ impl WorkspaceSessionStore {
         chat_id: &str,
         running_config: rua_config::ChatRunningConfig,
     ) -> Result<bool> {
-        let write_lock = self.chat_write_lock(chat_id);
-        let _guard = write_lock.lock().await;
-        let Some(mut header) = self.load_chat_header(chat_id).await? else {
-            return Ok(false);
-        };
         running_config
             .validate()
             .map_err(|message| rua_core::RuaError::Validation { message })?;
-        if let Some(configuration) = header.extra.get_mut("hook_configuration") {
-            let configuration =
-                configuration
-                    .as_object_mut()
-                    .ok_or_else(|| rua_core::RuaError::Validation {
-                        message: "Chat configuration must be an object".to_string(),
-                    })?;
-            configuration.insert(
-                "running_config".to_string(),
-                serde_json::to_value(&running_config).map_err(|error| {
-                    rua_core::RuaError::Validation {
-                        message: error.to_string(),
-                    }
-                })?,
-            );
-            configuration.insert(
-                "epoch".to_string(),
-                serde_json::json!(format!("hook-config-{}", uuid::Uuid::new_v4())),
-            );
-            self.save_chat_header_with_configuration(&header).await?;
-            return Ok(true);
-        }
-        Err(rua_core::RuaError::Validation {
-            message: "Chat configuration is unavailable".into(),
-        })
+        let Some(header) = self.load_chat_header(chat_id).await? else {
+            return Ok(false);
+        };
+        let current = header.extra.get("hook_configuration").ok_or_else(|| {
+            rua_core::RuaError::Validation {
+                message: "Chat configuration is unavailable".into(),
+            }
+        })?;
+        let expected_epoch = current
+            .get("epoch")
+            .and_then(Value::as_str)
+            .ok_or_else(|| rua_core::RuaError::Validation {
+                message: "Chat configuration epoch is required".to_string(),
+            })?
+            .to_string();
+        let mut configuration = current.clone();
+        let configuration =
+            configuration
+                .as_object_mut()
+                .ok_or_else(|| rua_core::RuaError::Validation {
+                    message: "Chat configuration must be an object".to_string(),
+                })?;
+        configuration.insert(
+            "running_config".to_string(),
+            serde_json::to_value(&running_config).map_err(|error| {
+                rua_core::RuaError::Validation {
+                    message: error.to_string(),
+                }
+            })?,
+        );
+        configuration.insert(
+            "epoch".to_string(),
+            serde_json::json!(next_chat_configuration_epoch()),
+        );
+        self.commit_config(
+            chat_id,
+            &expected_epoch,
+            Value::Object(configuration.clone()),
+        )
+        .await?;
+        Ok(true)
     }
 
     pub async fn clear_active_summary_checkpoint(&self, chat_id: &str) -> Result<bool> {

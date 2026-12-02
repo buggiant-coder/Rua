@@ -273,9 +273,12 @@ pub async fn update_project_chat(
         .await
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("Project Chat header not found: {}", address.chat_id()))?;
-    let previous_epoch = header
+    let configuration = header
         .extra
         .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+        .cloned();
+    let previous_epoch = configuration
+        .as_ref()
         .and_then(|value| value.get("epoch"))
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
@@ -283,29 +286,20 @@ pub async fn update_project_chat(
         rua_core::CHAT_COLLABORATION_MODE_META_KEY.to_string(),
         serde_json::json!(chat.collaboration_mode),
     );
-    if let Some(configuration) = header
-        .extra
-        .get_mut(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-        .and_then(serde_json::Value::as_object_mut)
-    {
-        configuration.insert(
-            "collaboration_mode".to_string(),
-            serde_json::json!(chat.collaboration_mode),
-        );
-        configuration.insert(
-            "epoch".to_string(),
-            serde_json::json!(format!("hook-config-{}", uuid::Uuid::new_v4())),
-        );
-    }
     header.metadata.last_activity_at = chat.updated_at.to_rfc3339();
-    if let (Some(epoch), Some(configuration)) = (
-        previous_epoch.as_deref(),
-        header
-            .extra
-            .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY),
-    ) {
+    if let (Some(epoch), Some(value)) = (previous_epoch.as_deref(), configuration) {
+        let mut candidate =
+            crate::services::product_hooks::ChatHookConfiguration::from_persisted(value)
+                .map_err(|error| error.to_string())?;
+        candidate.collaboration_mode = serde_json::json!(chat.collaboration_mode);
+        candidate.epoch = rua_session::store::next_chat_configuration_epoch();
+        candidate.validate()?;
         store
-            .replace_chat_configuration(address.chat_id().as_str(), epoch, configuration.clone())
+            .commit_config(
+                address.chat_id().as_str(),
+                epoch,
+                serde_json::to_value(&candidate).unwrap_or_default(),
+            )
             .await
             .map_err(|error| error.to_string())?;
     }
