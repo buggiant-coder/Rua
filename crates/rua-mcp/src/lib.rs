@@ -20,7 +20,6 @@ pub mod store_dto;
 pub mod subprocess;
 pub mod tool_adapter;
 pub mod transports;
-pub mod watcher;
 pub mod webui;
 
 pub use agent_mcp_cells::{AgentMcpCell, AgentMcpCells};
@@ -32,4 +31,3 @@ pub use mobile_policy::{McpMobilePolicy, MobilePolicyDecision, PlatformProfile};
 pub use shared_cells::{SharedMcpCell, SharedMcpCells};
 pub use shared_store::SharedMcpStore;
 pub use tool_adapter::McpToolAdapter;
-pub use watcher::McpConfigWatcher;

@@ -1,4 +1,3 @@
-use std::sync::Arc;
 use std::time::Duration;
 
 use mcp_manager::manager::McpManager;
@@ -7,7 +6,6 @@ use mcp_manager::types::{
 };
 
 use rua_mcp::manager::{McpClientStatus, McpManagerImpl};
-use rua_mcp::watcher::McpConfigWatcher;
 use rua_mcp::{McpMobilePolicy, PlatformProfile};
 
 fn make_server_config(name: &str, port: u16) -> McpServerConfig {
@@ -187,89 +185,71 @@ async fn reload_removal_preserves_unchanged_servers() {
     );
 }
 
-fn write_config(path: &std::path::Path, config: &McpConfig) {
-    let json = serde_json::to_string_pretty(config).expect("serialize config");
-    std::fs::write(path, json).expect("write config file");
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn watcher_triggers_replace_client_on_single_server_change() {
-    let tmp = tempfile::TempDir::new().expect("tempdir");
-    let config_path = tmp.path().join("mcp.json");
-
-    let initial = make_config_3();
-    write_config(&config_path, &initial);
-
-    let manager = Arc::new(McpManagerImpl::new(McpMobilePolicy::new(
-        PlatformProfile::Desktop,
-    )));
-    manager.load_config(initial).await.expect("load_config");
+async fn reload_applies_single_server_change_to_target_only() {
+    let manager = McpManagerImpl::new(McpMobilePolicy::new(PlatformProfile::Desktop));
+    manager
+        .load_config(make_manual_config_3())
+        .await
+        .expect("load_config");
     tokio::time::sleep(Duration::from_millis(200)).await;
 
-    let watcher = McpConfigWatcher::start_watching(
-        vec![config_path.clone()],
-        Arc::clone(&manager) as Arc<dyn McpManager>,
-    );
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
-    let mut updated = make_config_3();
+    let mut updated = make_manual_config_3();
     updated
         .clients
         .insert(McpServerId::new("beta"), make_server_config("beta", 9999));
-    write_config(&config_path, &updated);
 
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    let report = manager.reload(updated).await.expect("reload");
+    assert!(report.added.is_empty());
+    assert!(report.removed.is_empty());
+    assert_eq!(report.updated, vec![McpServerId::new("beta")]);
+    assert_eq!(
+        report.unchanged,
+        vec![McpServerId::new("alpha"), McpServerId::new("gamma")]
+    );
 
-    {
-        let servers = manager.servers.read().await;
-        assert_eq!(servers.len(), 3, "should still have 3 servers");
+    tokio::time::sleep(Duration::from_millis(200)).await;
 
-        let beta = servers.get(&McpServerId::new("beta")).expect("beta");
-        match &beta.config.transport {
-            McpTransportConfig::StreamableHttp { url, .. } => {
-                assert!(
-                    url.contains("9999"),
-                    "beta should have new port 9999: {url}"
-                );
-            }
-            other => panic!("expected StreamableHttp, got: {other:?}"),
+    let servers = manager.servers.read().await;
+    assert_eq!(servers.len(), 3);
+
+    let beta = servers.get(&McpServerId::new("beta")).expect("beta");
+    match &beta.config.transport {
+        McpTransportConfig::StreamableHttp { url, .. } => {
+            assert!(
+                url.contains("9999"),
+                "beta should have new port 9999: {url}"
+            );
         }
-
-        let alpha = servers.get(&McpServerId::new("alpha")).expect("alpha");
-        match &alpha.config.transport {
-            McpTransportConfig::StreamableHttp { url, .. } => {
-                assert!(url.contains("9001"), "alpha unchanged: {url}");
-            }
-            other => panic!("expected StreamableHttp, got: {other:?}"),
-        }
-
-        let gamma = servers.get(&McpServerId::new("gamma")).expect("gamma");
-        match &gamma.config.transport {
-            McpTransportConfig::StreamableHttp { url, .. } => {
-                assert!(url.contains("9003"), "gamma unchanged: {url}");
-            }
-            other => panic!("expected StreamableHttp, got: {other:?}"),
-        }
+        other => panic!("expected StreamableHttp, got: {other:?}"),
     }
 
-    watcher.stop_watching().await;
+    let alpha = servers.get(&McpServerId::new("alpha")).expect("alpha");
+    match &alpha.config.transport {
+        McpTransportConfig::StreamableHttp { url, .. } => {
+            assert!(url.contains("9001"), "alpha unchanged: {url}");
+        }
+        other => panic!("expected StreamableHttp, got: {other:?}"),
+    }
+
+    let gamma = servers.get(&McpServerId::new("gamma")).expect("gamma");
+    match &gamma.config.transport {
+        McpTransportConfig::StreamableHttp { url, .. } => {
+            assert!(url.contains("9003"), "gamma unchanged: {url}");
+        }
+        other => panic!("expected StreamableHttp, got: {other:?}"),
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn watcher_replace_disconnects_old_client() {
-    let tmp = tempfile::TempDir::new().expect("tempdir");
-    let config_path = tmp.path().join("mcp.json");
+async fn reload_replaces_old_client_for_changed_server() {
+    let manager = McpManagerImpl::new(McpMobilePolicy::new(PlatformProfile::Desktop));
 
     let mut initial = McpConfig::default();
     initial.clients.insert(
         McpServerId::new("target"),
         make_server_config("target", 5000),
     );
-    write_config(&config_path, &initial);
-
-    let manager = Arc::new(McpManagerImpl::new(McpMobilePolicy::new(
-        PlatformProfile::Desktop,
-    )));
     manager.load_config(initial).await.expect("load_config");
     tokio::time::sleep(Duration::from_millis(200)).await;
 
@@ -283,36 +263,28 @@ async fn watcher_replace_disconnects_old_client() {
     };
     assert!(old_config_url.contains("5000"));
 
-    let watcher = McpConfigWatcher::start_watching(
-        vec![config_path.clone()],
-        Arc::clone(&manager) as Arc<dyn McpManager>,
-    );
-    tokio::time::sleep(Duration::from_millis(500)).await;
-
     let mut updated = McpConfig::default();
     updated.clients.insert(
         McpServerId::new("target"),
         make_server_config("target", 6000),
     );
-    write_config(&config_path, &updated);
 
-    tokio::time::sleep(Duration::from_secs(5)).await;
+    let report = manager.reload(updated).await.expect("reload");
+    assert_eq!(report.updated, vec![McpServerId::new("target")]);
 
-    {
-        let servers = manager.servers.read().await;
-        assert_eq!(servers.len(), 1);
-        let entry = servers.get(&McpServerId::new("target")).expect("target");
-        match &entry.config.transport {
-            McpTransportConfig::StreamableHttp { url, .. } => {
-                assert!(
-                    url.contains("6000"),
-                    "old client (5000) should be disconnected, new client at 6000: {url}"
-                );
-                assert!(!url.contains("5000"), "old URL should not remain: {url}");
-            }
-            other => panic!("expected StreamableHttp, got: {other:?}"),
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let servers = manager.servers.read().await;
+    assert_eq!(servers.len(), 1);
+    let entry = servers.get(&McpServerId::new("target")).expect("target");
+    match &entry.config.transport {
+        McpTransportConfig::StreamableHttp { url, .. } => {
+            assert!(
+                url.contains("6000"),
+                "old client (5000) should be disconnected, new client at 6000: {url}"
+            );
+            assert!(!url.contains("5000"), "old URL should not remain: {url}");
         }
+        other => panic!("expected StreamableHttp, got: {other:?}"),
     }
-
-    watcher.stop_watching().await;
 }
