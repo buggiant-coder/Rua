@@ -29,9 +29,9 @@ async fn fresh_agent_file_list_exposes_default_template_prompt_files() {
     let list = request(
         &app.app,
         Method::GET,
-        "/api/agent/files",
+        &format!("/api/agents/{agent_id}/files"),
         None,
-        Some(agent_id),
+        None,
     )
     .await;
     assert_eq!(list.status(), StatusCode::OK);
@@ -74,7 +74,7 @@ async fn fresh_agent_file_list_exposes_default_template_prompt_files() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial(workspace_files)]
-async fn working_file_list_put_get_and_header_scoped_consistency() {
+async fn working_file_list_put_get_and_scoped_consistency() {
     let app = build_app();
     let agent_id = "integ_ws_files";
     let file_stem = "scope_consistency_note";
@@ -83,27 +83,27 @@ async fn working_file_list_put_get_and_header_scoped_consistency() {
     let list_before = request(
         &app.app,
         Method::GET,
-        "/api/agent/files",
+        &format!("/api/agents/{agent_id}/files"),
         None,
-        Some(agent_id),
+        None,
     )
     .await;
     assert_eq!(list_before.status(), StatusCode::OK);
     assert!(read_json(list_before).await.is_array());
 
     let v1 = "# scope consistency v1\n";
-    let root_put = request(
+    let put = request(
         &app.app,
         Method::PUT,
-        &format!("/api/agent/files/{file_stem}"),
+        &format!("/api/agents/{agent_id}/files/{file_stem}"),
         Some(json!({"content": v1})),
-        Some(agent_id),
+        None,
     )
     .await;
-    assert_eq!(root_put.status(), StatusCode::OK);
-    assert_eq!(read_json(root_put).await["content"], v1);
+    assert_eq!(put.status(), StatusCode::OK);
+    assert_eq!(read_json(put).await["content"], v1);
 
-    let scoped_get = request(
+    let get = request(
         &app.app,
         Method::GET,
         &format!("/api/agents/{agent_id}/files/{file_stem}"),
@@ -111,11 +111,11 @@ async fn working_file_list_put_get_and_header_scoped_consistency() {
         None,
     )
     .await;
-    assert_eq!(scoped_get.status(), StatusCode::OK);
-    assert_eq!(read_json(scoped_get).await["content"], v1.trim());
+    assert_eq!(get.status(), StatusCode::OK);
+    assert_eq!(read_json(get).await["content"], v1.trim());
 
     let v2 = "# scope consistency v2\n";
-    let scoped_put = request(
+    let put_again = request(
         &app.app,
         Method::PUT,
         &format!("/api/agents/{agent_id}/files/{file_stem}"),
@@ -123,30 +123,77 @@ async fn working_file_list_put_get_and_header_scoped_consistency() {
         None,
     )
     .await;
-    assert_eq!(scoped_put.status(), StatusCode::OK);
-    assert_eq!(read_json(scoped_put).await["content"], v2);
-
-    let root_get = request(
-        &app.app,
-        Method::GET,
-        &format!("/api/agent/files/{file_stem}"),
-        None,
-        Some(agent_id),
-    )
-    .await;
-    assert_eq!(root_get.status(), StatusCode::OK);
-    assert_eq!(read_json(root_get).await["content"], v2.trim());
+    assert_eq!(put_again.status(), StatusCode::OK);
+    assert_eq!(read_json(put_again).await["content"], v2);
 
     let list_after = request(
         &app.app,
         Method::GET,
-        "/api/agent/files",
+        &format!("/api/agents/{agent_id}/files"),
         None,
-        Some(agent_id),
+        None,
     )
     .await;
     assert_eq!(list_after.status(), StatusCode::OK);
     assert!(filenames(&read_json(list_after).await).contains(&format!("{file_stem}.md")));
+
+    delete_agent(&app.app, agent_id).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial(workspace_files)]
+async fn root_file_management_routes_are_removed() {
+    let app = build_app();
+    let agent_id = "integ_ws_root_removed";
+    create_agent(&app.app, agent_id, "Removed root file routes agent").await;
+
+    for (method, uri, body) in [
+        (Method::GET, "/api/agent/files".to_string(), None),
+        (
+            Method::PUT,
+            "/api/agent/files/legacy-note.md".to_string(),
+            Some(json!({"content": "legacy"})),
+        ),
+        (
+            Method::GET,
+            "/api/agent/files/legacy-note.md".to_string(),
+            None,
+        ),
+        (
+            Method::POST,
+            "/api/agent/files/legacy-note.md/rename".to_string(),
+            Some(json!({"new_name": "renamed.md"})),
+        ),
+        (
+            Method::DELETE,
+            "/api/agent/files/legacy-note.md".to_string(),
+            None,
+        ),
+        (Method::GET, "/api/agent/subdirs-info".to_string(), None),
+        (Method::GET, "/api/agent/subdirs/research".to_string(), None),
+        (
+            Method::GET,
+            "/api/agent/subdirs/research/alpha.md".to_string(),
+            None,
+        ),
+        (
+            Method::GET,
+            "/api/agent/system-prompt-files".to_string(),
+            None,
+        ),
+        (
+            Method::PUT,
+            "/api/agent/system-prompt-files".to_string(),
+            Some(json!(["AGENTS.md"])),
+        ),
+    ] {
+        let response = request(&app.app, method, &uri, body, Some(agent_id)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "root file-management route must be removed: {uri}"
+        );
+    }
 
     delete_agent(&app.app, agent_id).await;
 }
@@ -241,16 +288,16 @@ async fn workspace_files_are_isolated_between_agents() {
         "agent B must not read agent A workspace files"
     );
 
-    let get_a_via_header = request(
+    let get_a = request(
         &app.app,
         Method::GET,
-        &format!("/api/agent/files/{file_stem}"),
+        &format!("/api/agents/{agent_a}/files/{file_stem}"),
         None,
-        Some(agent_a),
+        None,
     )
     .await;
-    assert_eq!(get_a_via_header.status(), StatusCode::OK);
-    assert_eq!(read_json(get_a_via_header).await["content"], "agent A only");
+    assert_eq!(get_a.status(), StatusCode::OK);
+    assert_eq!(read_json(get_a).await["content"], "agent A only");
 
     delete_agent(&app.app, agent_a).await;
     delete_agent(&app.app, agent_b).await;
@@ -289,9 +336,9 @@ async fn prompt_subdir_routes_roundtrip_case_insensitive_directory_and_cleanup()
     let written = request(
         &app.app,
         Method::PUT,
-        "/api/agent/subdirs/research/alpha",
+        &format!("/api/agents/{agent_id}/subdirs/research/alpha"),
         Some(json!({"content": "# Alpha\nsubdir prompt\n"})),
-        Some(agent_id),
+        None,
     )
     .await;
     assert_eq!(written.status(), StatusCode::OK);

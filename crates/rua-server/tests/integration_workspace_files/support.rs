@@ -22,7 +22,6 @@ pub fn build_app() -> TestApp {
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Test);
     let api = Router::new()
         .merge(agents::router())
-        .merge(files::root_router())
         .merge(files::agent_scoped_router())
         .merge(workspace::router());
     let app = Router::new()

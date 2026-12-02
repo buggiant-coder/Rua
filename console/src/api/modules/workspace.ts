@@ -1,7 +1,5 @@
-import { request } from "../request";
 import { getApiUrl } from "../config";
 import { buildAuthHeaders } from "../authHeaders";
-import type { MdFileInfo, MdFileContent, SubdirFile } from "../types";
 
 function getSelectedAgentId(): string {
   try {
@@ -37,45 +35,6 @@ export interface WorkspaceDownloadResult {
 }
 
 export const workspaceApi = {
-  listFiles: () =>
-    request<MdFileInfo[]>("/agent/files").then((files) =>
-      files.map((file) => ({
-        ...file,
-        updated_at: new Date(file.modified_time).getTime(),
-      })),
-    ),
-
-  loadFile: (fileName: string) =>
-    request<MdFileContent>(`/agent/files/${encodeURIComponent(fileName)}`),
-
-  saveFile: (fileName: string, content: string) =>
-    request<Record<string, unknown>>(
-      `/agent/files/${encodeURIComponent(fileName)}`,
-      {
-        method: "PUT",
-        body: JSON.stringify({ content }),
-      },
-    ),
-
-  deleteFile: (fileName: string, includeSubdir = false) =>
-    request<Record<string, unknown>>(
-      `/agent/files/${encodeURIComponent(fileName)}${
-        includeSubdir ? "?include_subdir=true" : ""
-      }`,
-      {
-        method: "DELETE",
-      },
-    ),
-
-  renameFile: (oldName: string, newName: string) =>
-    request<Record<string, unknown>>(
-      `/agent/files/${encodeURIComponent(oldName)}/rename`,
-      {
-        method: "POST",
-        body: JSON.stringify({ new_name: newName }),
-      },
-    ),
-
   downloadWorkspace: async (): Promise<WorkspaceDownloadResult> => {
     const response = await fetch(getApiUrl("/workspace/download"), {
       method: "GET",
@@ -128,69 +87,4 @@ export const workspaceApi = {
 
     return await response.json();
   },
-
-  getSubdirsInfo: () => request<Record<string, number>>("/agent/subdirs-info"),
-
-  listSubdirFiles: (subdir: string) =>
-    request<MdFileInfo[]>(`/agent/subdirs/${encodeURIComponent(subdir)}`).then(
-      (files) =>
-        files.map((file) => ({
-          ...file,
-          subdir,
-          updated_at: new Date(file.modified_time).getTime(),
-        })) as SubdirFile[],
-    ),
-
-  createSubdirFile: (subdir: string, filename = "new.md") =>
-    request<MdFileInfo>(`/agent/subdirs/${encodeURIComponent(subdir)}`, {
-      method: "POST",
-      body: JSON.stringify({ filename }),
-    }),
-
-  readSubdirFile: (subdir: string, filename: string) =>
-    request<MdFileContent>(
-      `/agent/subdirs/${encodeURIComponent(subdir)}/${encodeURIComponent(
-        filename,
-      )}`,
-    ),
-
-  writeSubdirFile: (subdir: string, filename: string, content: string) =>
-    request<Record<string, unknown>>(
-      `/agent/subdirs/${encodeURIComponent(subdir)}/${encodeURIComponent(
-        filename,
-      )}`,
-      {
-        method: "PUT",
-        body: JSON.stringify({ content }),
-      },
-    ),
-
-  renameSubdirFile: (subdir: string, oldName: string, newName: string) =>
-    request<Record<string, unknown>>(
-      `/agent/subdirs/${encodeURIComponent(subdir)}/${encodeURIComponent(
-        oldName,
-      )}/rename`,
-      {
-        method: "POST",
-        body: JSON.stringify({ new_name: newName }),
-      },
-    ),
-
-  deleteSubdirFile: (subdir: string, filename: string) =>
-    request<Record<string, unknown>>(
-      `/agent/subdirs/${encodeURIComponent(subdir)}/${encodeURIComponent(
-        filename,
-      )}`,
-      {
-        method: "DELETE",
-      },
-    ),
-
-  getSystemPromptFiles: () => request<string[]>("/agent/system-prompt-files"),
-
-  setSystemPromptFiles: (files: string[]) =>
-    request<string[]>("/agent/system-prompt-files", {
-      method: "PUT",
-      body: JSON.stringify(files),
-    }),
 };

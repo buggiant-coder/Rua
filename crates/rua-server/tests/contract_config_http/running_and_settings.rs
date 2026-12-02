@@ -623,47 +623,6 @@ async fn flat_root_agent_settings_use_header_selected_agent_context() {
         "root /api/agent/language must not leak the header-selected agent's value"
     );
 
-    let prompt_put = request(
-        &app.app,
-        Method::PUT,
-        "/api/agent/system-prompt-files",
-        Some(json!(["HEADER.md", "SHARED.md"])),
-        Some(header_agent),
-    )
-    .await;
-    assert_eq!(prompt_put.status(), StatusCode::OK);
-    assert_eq!(
-        read_json(prompt_put).await,
-        json!(["HEADER.md", "SHARED.md"])
-    );
-
-    let prompt_get = request(
-        &app.app,
-        Method::GET,
-        "/api/agent/system-prompt-files",
-        None,
-        Some(header_agent),
-    )
-    .await;
-    assert_eq!(
-        read_json(prompt_get).await,
-        json!(["HEADER.md", "SHARED.md"])
-    );
-
-    let other_prompt = request(
-        &app.app,
-        Method::GET,
-        "/api/agent/system-prompt-files",
-        None,
-        Some(other_agent),
-    )
-    .await;
-    assert_ne!(
-        read_json(other_prompt).await,
-        json!(["HEADER.md", "SHARED.md"]),
-        "root /api/agent/system-prompt-files must use X-Agent-Id instead of global state"
-    );
-
     delete_agent(&app.app, header_agent).await;
     delete_agent(&app.app, other_agent).await;
 }

@@ -249,7 +249,6 @@ fn api_routes(state: &AppState) -> Router<AppState> {
         .merge(endpoints::market::router())
         .merge(endpoints::skill_update::router())
         .merge(endpoints::skills_scanner::register_scanner_routes())
-        .merge(endpoints::files::root_router())
         .merge(endpoints::files::agent_scoped_router())
         .merge(endpoints::workspace::router())
         .merge(endpoints::envs::router())
