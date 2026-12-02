@@ -9,7 +9,6 @@ pub mod manifest;
 pub mod protocol;
 pub mod registry;
 pub mod skill_registry;
-pub mod watcher;
 
 pub use cli_registry::{
     CliArgSpec, CliCommandSpec, CliDispatchError, CliError, CliRegistry, PluginCliCommand,
@@ -28,7 +27,6 @@ pub use registry::{
 pub use skill_registry::{
     PluginSkillRegistry, PluginSkillSpec, SkillError, SkillRegistrar, SkillRegistryError,
 };
-pub use watcher::{PluginWatcher, WatcherError};
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};

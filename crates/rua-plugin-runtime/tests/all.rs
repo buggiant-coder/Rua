@@ -12,8 +12,6 @@ mod manifest;
 mod plugin_lifecycle_manager;
 #[path = "all/plugin_loader_from_url.rs"]
 mod plugin_loader_from_url;
-#[path = "all/plugin_watcher.rs"]
-mod plugin_watcher;
 #[path = "all/protocol_round_trip.rs"]
 mod protocol_round_trip;
 #[path = "all/runtime_authority.rs"]
