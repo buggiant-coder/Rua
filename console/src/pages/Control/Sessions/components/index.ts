@@ -1,4 +1,3 @@
-export { createColumns } from "./columns";
 export { FilterBar, type SortField, type SortOrder } from "./FilterBar";
 export { SessionDrawer } from "./SessionDrawer";
 export { SessionList } from "./SessionList";
