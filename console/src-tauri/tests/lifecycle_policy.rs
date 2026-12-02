@@ -52,14 +52,6 @@ fn concurrent_quit_requests_wait_for_the_shared_stop_operation() {
 }
 
 #[test]
-fn attached_unowned_runtime_is_never_stopped_by_the_shell() {
-    assert_eq!(
-        stop_disposition(RuntimeOwnership::Attached, true, false),
-        StopDisposition::NoProcess
-    );
-}
-
-#[test]
 fn owned_runtime_receives_the_stop_request() {
     assert_eq!(
         stop_disposition(RuntimeOwnership::Owned, true, false),

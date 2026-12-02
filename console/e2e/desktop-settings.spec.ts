@@ -42,8 +42,6 @@ async function openSettings(
         cliPath: "/Users/test/.local/bin/rua",
         cliInstalled: path.endsWith("/cli"),
         cliConflict: false,
-        legacyRuntime: false,
-        legacyPort: null,
       };
     if (
       path === "/platform/desktop/update" ||

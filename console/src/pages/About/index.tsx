@@ -4,7 +4,6 @@ import {
   Download,
   DownloadCloud,
   RefreshCcw,
-  ServerCog,
   Terminal,
 } from "lucide-react";
 import { useTranslation } from "react-i18next";
@@ -12,7 +11,7 @@ import { useTranslation } from "react-i18next";
 import { EmptyState } from "@/components/EmptyState";
 import { Page, PageBody } from "@/components/Page";
 import { PageHeader } from "@/components/PageHeader";
-import { Btn, Modal } from "@/ui";
+import { Btn } from "@/ui";
 import toast from "@/ui/Toast";
 import {
   checkDesktopUpdate,
@@ -20,10 +19,9 @@ import {
   getDesktopUpdateStatus,
   installDesktopCommandLineTool,
   installDesktopUpdate,
-  migrateDesktopLegacyRuntime,
   type DesktopInstallStatus,
   type DesktopUpdateStatus,
-} from "@/api/modules/desktopInstallation";
+} from "@/api/modules/desktopTools";
 import styles from "./index.module.less";
 
 export default function AboutPage() {
@@ -35,10 +33,9 @@ export default function AboutPage() {
   const [loading, setLoading] = useState(true);
   const [version, setVersion] = useState<string | null>(null);
   const [action, setAction] = useState<
-    "install" | "migrate" | "check-update" | "install-update" | null
+    "install" | "check-update" | "install-update" | null
   >(null);
   const [error, setError] = useState("");
-  const [migrationOpen, setMigrationOpen] = useState(false);
 
   const refresh = useCallback(async () => {
     setLoading(true);
@@ -87,19 +84,6 @@ export default function AboutPage() {
       toast.success(t("desktop.cliInstallSuccess"));
     } catch (installError) {
       toast.error(errorMessage(installError));
-    } finally {
-      setAction(null);
-    }
-  };
-
-  const migrateLegacy = async () => {
-    setAction("migrate");
-    try {
-      await migrateDesktopLegacyRuntime();
-      setMigrationOpen(false);
-      toast.success(t("desktop.migrationStarted"));
-    } catch (migrationError) {
-      toast.error(errorMessage(migrationError));
     } finally {
       setAction(null);
     }
@@ -304,54 +288,10 @@ export default function AboutPage() {
                   ) : null}
                 </section>
               </div>
-              {status.legacyRuntime ? (
-                <section className={styles.section}>
-                  <div className={styles.sectionIcon}>
-                    <ServerCog size={20} />
-                  </div>
-                  <div className={styles.sectionBody}>
-                    <div className={styles.sectionHeader}>
-                      <div>
-                        <h2>{t("desktop.legacyTitle")}</h2>
-                        <p>
-                          {t("desktop.legacyDescription", {
-                            port: status.legacyPort,
-                          })}
-                        </p>
-                      </div>
-                      <StatusLabel warning text={t("desktop.attached")} />
-                    </div>
-                    <div className={styles.actions}>
-                      <Btn
-                        onClick={() => setMigrationOpen(true)}
-                        disabled={action !== null}
-                      >
-                        {t("desktop.migrate")}
-                      </Btn>
-                    </div>
-                  </div>
-                </section>
-              ) : null}
             </>
           ) : null}
         </div>
       </PageBody>
-
-      <Modal
-        open={migrationOpen}
-        onClose={() => setMigrationOpen(false)}
-        title={t("desktop.migrationConfirmTitle")}
-        onOk={migrateLegacy}
-        okText={t("desktop.migrate")}
-        cancelText={t("common.cancel")}
-        confirmLoading={action === "migrate"}
-        maskClosable={action !== "migrate"}
-      >
-        <p className={styles.modalText}>
-          {t("desktop.migrationConfirmDescription")}
-        </p>
-        <p className={styles.modalText}>{t("desktop.dataPreserved")}</p>
-      </Modal>
     </Page>
   );
 }

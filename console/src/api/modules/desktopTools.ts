@@ -5,8 +5,6 @@ export interface DesktopInstallStatus {
   cliPath: string;
   cliInstalled: boolean;
   cliConflict: boolean;
-  legacyRuntime: boolean;
-  legacyPort: number | null;
 }
 
 export interface DesktopUpdateStatus {
@@ -32,12 +30,6 @@ export const getDesktopInstallStatus = () =>
 
 export const installDesktopCommandLineTool = () =>
   request<DesktopInstallStatus>("/platform/desktop/cli", { method: "POST" });
-
-export const migrateDesktopLegacyRuntime = () =>
-  request<{ status: "accepted" }>("/platform/desktop/legacy/migrate", {
-    method: "POST",
-    body: JSON.stringify({ confirmed: true }),
-  });
 
 export const getDesktopUpdateStatus = () =>
   request<DesktopUpdateStatus>("/platform/desktop/update");

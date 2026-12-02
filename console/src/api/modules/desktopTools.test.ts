@@ -7,8 +7,7 @@ import {
   getDesktopUpdateStatus,
   checkDesktopUpdate,
   installDesktopUpdate,
-  migrateDesktopLegacyRuntime,
-} from "./desktopInstallation";
+} from "./desktopTools";
 import { desktopAutomationApi } from "./desktopAutomation";
 
 describe("desktop operations use HTTP for every viewer", () => {
@@ -19,17 +18,12 @@ describe("desktop operations use HTTP for every viewer", () => {
     await getDesktopUpdateStatus();
     await checkDesktopUpdate();
     await installDesktopUpdate();
-    await migrateDesktopLegacyRuntime();
     expect(http.request.mock.calls).toEqual([
       ["/platform/desktop/install"],
       ["/platform/desktop/cli", { method: "POST" }],
       ["/platform/desktop/update"],
       ["/platform/desktop/update/check", { method: "POST" }],
       ["/platform/desktop/update/install", { method: "POST" }],
-      [
-        "/platform/desktop/legacy/migrate",
-        { method: "POST", body: JSON.stringify({ confirmed: true }) },
-      ],
     ]);
   });
   it("requests permissions and recovery on the connected execution device", async () => {

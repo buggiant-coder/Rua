@@ -41,10 +41,10 @@ Console calls the same resident-server HTTP routes in Tauri and browser-hosted
 deployments. Tauri commands are limited to native capabilities such as process
 lifecycle, window/tray behavior and notification presentation. Browser Use,
 Computer Use, system permission requests, and CLI installation belong to the
-resident Runtime and are exposed through HTTP in every viewer. App update and
-legacy app migration actions also use HTTP; the resident can coordinate the
-installed Shell through a private authenticated loopback transport. These
-maintenance actions have no Tauri JavaScript command surface.
+resident Runtime and are exposed through HTTP in every viewer. App update
+actions also use HTTP; the resident can coordinate the installed Shell through a
+private authenticated loopback transport. These maintenance actions have no
+Tauri JavaScript command surface.
 
 Desktop-only command APIs must not become alternate implementations of domain
 CRUD or Conversation control.
@@ -58,6 +58,10 @@ runtime when possible instead of leaving the shell permanently disconnected.
 
 Stale ownership metadata is reconciled conservatively; another valid owner is
 not terminated merely because a port or process name matches.
+
+The Shell no longer discovers, attaches to, or migrates a pre-Desktop launchd
+service. It owns exactly the resident process it starts. A user who still runs
+such a service must stop it explicitly before starting the Desktop Shell.
 
 ### D5 - Packaging keeps one Rua runtime entrypoint
 
@@ -158,7 +162,6 @@ the core desktop application from starting.
 - `console/src-tauri/src/owner.rs`
 - `console/src-tauri/src/tray.rs`
 - `console/src-tauri/src/update.rs`
-- `console/src-tauri/src/desktop_install.rs` (legacy app migration only)
 - `console/src-tauri/src/control.rs` (private app updater transport)
 - `crates/rua-server/src/desktop_automation.rs`
 - `crates/rua-server/src/endpoints/desktop_control.rs`
@@ -167,7 +170,6 @@ the core desktop application from starting.
 - `console/src-tauri/tauri.conf.json`
 - `console/src-tauri/tests/owner_reconciliation.rs`
 - `console/src-tauri/tests/lifecycle_policy.rs`
-- `console/src-tauri/tests/desktop_install_policy.rs`
 - `console/src-tauri/tests/capability_boundary.rs`
 - `scripts/ci/prepare-desktop-bundle.sh`
 - `scripts/ci/build-desktop.sh`

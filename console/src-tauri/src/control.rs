@@ -85,28 +85,11 @@ async fn dispatch(
         .ensure_running()?;
     use DesktopControlCommand as Command;
     match command {
-        Command::LegacyStatus => value(crate::desktop_install::status(&app).await?),
         Command::UpdateStatus => value(crate::update::status(&app)),
         Command::CheckUpdate => value(crate::update::check(&app).await?),
         Command::InstallUpdate => {
             // Return acceptance before the updater stops its own HTTP resident.
             crate::update::schedule_install(&app, cancel)?;
-            Ok(json!({ "status": "accepted" }))
-        }
-        Command::MigrateLegacy { confirmed } => {
-            crate::desktop_install::require_migration_confirmation(confirmed)?;
-            let app = app.clone();
-            tauri::async_runtime::spawn(async move {
-                tokio::select! {
-                    biased;
-                    _ = cancel.cancelled() => {},
-                    result = crate::desktop_install::migrate_legacy_runtime(&app, true) => {
-                        if let Err(error) = result {
-                            eprintln!("[Rua Desktop] Legacy migration failed: {error}");
-                        }
-                    }
-                }
-            });
             Ok(json!({ "status": "accepted" }))
         }
     }

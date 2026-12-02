@@ -46,9 +46,7 @@ fn desktop_capabilities_are_scoped_to_main_loopback_and_named_commands() {
     }
     let commands = include_str!("../src/lib.rs");
     for command in [
-        "desktop_install_status",
         "install_command_line_tool",
-        "migrate_legacy_runtime",
         "desktop_update_status",
         "check_for_desktop_update",
         "install_desktop_update",

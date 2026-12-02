@@ -87,6 +87,24 @@ async fn ordinary_browser_installs_cli_into_execution_user_directory_without_tau
 }
 
 #[tokio::test]
+async fn legacy_runtime_migration_surface_is_removed() {
+    let temp = tempfile::tempdir().unwrap();
+    let app = app(temp.path(), None);
+    let (status, _) = call(
+        &app,
+        "POST",
+        "/api/platform/desktop/legacy/migrate",
+        json!({"confirmed": true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, install) = call(&app, "GET", "/api/platform/desktop/install", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(install.get("legacyRuntime").is_none());
+    assert!(install.get("legacyPort").is_none());
+}
+
+#[tokio::test]
 async fn browser_http_requests_can_manage_the_installed_app_through_its_private_updater() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let endpoint = DesktopControlEndpoint::new(listener.local_addr().unwrap()).unwrap();
@@ -101,28 +119,21 @@ async fn browser_http_requests_can_manage_the_installed_app_through_its_private_
                 async move {
                     received.lock().await.push(command.clone());
                     Ok(match command {
-                        Command::LegacyStatus => {
-                            json!({"platform":"macos","legacyRuntime":false,"legacyPort":null})
-                        }
                         Command::UpdateStatus | Command::CheckUpdate => {
                             json!({"phase":"up_to_date","currentVersion":"0.1.0"})
                         }
-                        Command::InstallUpdate | Command::MigrateLegacy { .. } => {
-                            json!({"status":"accepted"})
-                        }
+                        Command::InstallUpdate => json!({"status":"accepted"}),
                     })
                 }
             }),
     );
     let temp = tempfile::tempdir().unwrap();
     let app = app(temp.path(), Some(endpoint));
+    let (status, install) = call(&app, "GET", "/api/platform/desktop/install", Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(install["platform"], std::env::consts::OS);
+    assert!(calls.lock().await.is_empty());
     for (method, path, body, expected) in [
-        (
-            "GET",
-            "/api/platform/desktop/install",
-            Value::Null,
-            Command::LegacyStatus,
-        ),
         (
             "GET",
             "/api/platform/desktop/update",
@@ -141,29 +152,12 @@ async fn browser_http_requests_can_manage_the_installed_app_through_its_private_
             json!({}),
             Command::InstallUpdate,
         ),
-        (
-            "POST",
-            "/api/platform/desktop/legacy/migrate",
-            json!({"confirmed":true}),
-            Command::MigrateLegacy { confirmed: true },
-        ),
     ] {
         let (status, result) = call(&app, method, path, body).await;
         assert!(status.is_success(), "{path}: {status} {result}");
         assert_eq!(calls.lock().await.last(), Some(&expected));
     }
     let previous = calls.lock().await.len();
-    assert_eq!(
-        call(
-            &app,
-            "POST",
-            "/api/platform/desktop/legacy/migrate",
-            json!({"confirmed":false})
-        )
-        .await
-        .0,
-        StatusCode::BAD_REQUEST
-    );
     assert_eq!(
         call(
             &app,

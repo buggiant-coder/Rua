@@ -29,11 +29,9 @@ pub struct DesktopControlEndpoint {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(tag = "operation", rename_all = "snake_case")]
 pub enum DesktopControlCommand {
-    LegacyStatus,
     UpdateStatus,
     CheckUpdate,
     InstallUpdate,
-    MigrateLegacy { confirmed: bool },
 }
 
 #[derive(Serialize, Deserialize)]
