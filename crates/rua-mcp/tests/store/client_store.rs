@@ -12,8 +12,7 @@ use tempfile::TempDir;
 const TEST_DEVICE_KEY: [u8; 32] = [7; 32];
 
 fn make_store() -> (TempDir, McpClientStore) {
-    let tmp = TempDir::new().expect("tempdir");
-    let store = McpClientStore::new(tmp.path().to_path_buf());
+    let (tmp, _cells, store) = make_store_with_cells();
     (tmp, store)
 }
 
@@ -30,8 +29,7 @@ fn make_store_with_cells() -> (TempDir, Arc<AgentMcpCells>, McpClientStore) {
 }
 
 fn make_encrypted_store() -> (TempDir, McpClientStore) {
-    let tmp = TempDir::new().expect("tempdir");
-    let store = McpClientStore::new(tmp.path().to_path_buf()).with_device_key(TEST_DEVICE_KEY);
+    let (tmp, _cells, store) = make_encrypted_store_with_cells();
     (tmp, store)
 }
 
@@ -607,4 +605,157 @@ async fn round_trip_store_to_manager_type() {
         }
         other => panic!("expected Stdio transport, got {other:?}"),
     }
+}
+
+#[tokio::test]
+async fn mcp_mutation_preserves_other_agent_profile_fields() {
+    let (_tmp, store) = make_store();
+    let dir = store.data_dir().join("agents").join("with-profile");
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("agent.json"),
+        serde_json::to_vec(&json!({
+            "id": "with-profile",
+            "name": "Keep Me",
+            "system_prompt_files": ["prompt.md"],
+            "running": {"model": "keep-model"},
+            "unknown_section": {"nested": true}
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    store
+        .create_client(Some("with-profile"), sample_create("section-only"))
+        .await
+        .expect("create");
+
+    let raw = read_agent_json(store.data_dir(), "with-profile");
+    assert_eq!(raw["name"], "Keep Me");
+    assert_eq!(raw["system_prompt_files"], json!(["prompt.md"]));
+    assert_eq!(raw["running"], json!({"model": "keep-model"}));
+    assert_eq!(raw["unknown_section"], json!({"nested": true}));
+    assert!(raw["mcp"]["clients"]["section-only"].is_object());
+}
+
+#[tokio::test]
+async fn failed_mutation_leaves_agent_file_and_cache_unchanged() {
+    let (_tmp, cells, store) = make_encrypted_store_with_cells();
+    store
+        .create_client(Some("default"), sample_create("stable"))
+        .await
+        .expect("seed client");
+
+    // Install an undecryptable envelope through the same cell store so both
+    // the file and the cache hold it before the failing mutation.
+    let corrupt = json!({
+        "clients": {
+            "broken": {
+                "name": "broken",
+                "transport": "stdio",
+                "command": "/bin/true",
+                "args": [],
+                "env": {
+                    "API_KEY": {"rua_encrypted": true, "ciphertext": "not-an-envelope"}
+                }
+            }
+        }
+    });
+    cells
+        .cell("default")
+        .write_value(corrupt.clone())
+        .await
+        .expect("install corrupt section");
+
+    let path = store
+        .data_dir()
+        .join("agents")
+        .join("default")
+        .join("agent.json");
+    let before_bytes = std::fs::read(&path).expect("read before");
+    let before_mtime = std::fs::metadata(&path)
+        .expect("metadata before")
+        .modified()
+        .expect("mtime before");
+
+    let err = store
+        .create_client(Some("default"), sample_create("must-not-be-written"))
+        .await
+        .expect_err("mutation must fail when current section cannot be decrypted");
+    assert!(
+        format!("{err}").contains("secret fields"),
+        "expected decryption failure, got: {err}"
+    );
+
+    let after_bytes = std::fs::read(&path).expect("read after");
+    assert_eq!(
+        before_bytes, after_bytes,
+        "rejected mutation must not rewrite agent.json"
+    );
+    let after_mtime = std::fs::metadata(&path)
+        .expect("metadata after")
+        .modified()
+        .expect("mtime after");
+    assert_eq!(
+        before_mtime, after_mtime,
+        "rejected mutation must not touch the file mtime"
+    );
+
+    let cached = cells
+        .cell("default")
+        .read_value()
+        .await
+        .expect("cached read")
+        .expect("cached section");
+    assert_eq!(cached, corrupt, "cell cache must still hold the old value");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_create_same_key_only_one_succeeds() {
+    let (_tmp, _cells, store) = make_store_with_cells();
+    let store = Arc::new(store);
+
+    const N: usize = 8;
+    let mut handles = Vec::new();
+    for _ in 0..N {
+        let store = Arc::clone(&store);
+        handles.push(tokio::spawn(async move {
+            store
+                .create_client(Some("default"), sample_create("race"))
+                .await
+        }));
+    }
+
+    let mut created = 0;
+    let mut conflicts = 0;
+    for handle in handles {
+        match handle.await.expect("join") {
+            Ok(_) => created += 1,
+            Err(err) => {
+                assert!(
+                    format!("{err}").contains("already exists"),
+                    "unexpected create failure: {err}"
+                );
+                conflicts += 1;
+            }
+        }
+    }
+    assert_eq!(created, 1, "exactly one concurrent create must win");
+    assert_eq!(conflicts, N - 1);
+
+    let listed = store.list_clients(Some("default")).await.expect("list");
+    assert_eq!(listed.len(), 1, "only the winning client must persist");
+}
+
+#[tokio::test]
+async fn mutation_without_agent_id_is_rejected_instead_of_falling_back() {
+    let (_tmp, store) = make_store();
+    let err = store
+        .create_client(None, sample_create("no-agent"))
+        .await
+        .expect_err("a missing agent id must not fall back to the whole profile path");
+    assert!(
+        format!("{err}").contains("agent id"),
+        "unexpected error: {err}"
+    );
 }

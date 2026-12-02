@@ -135,7 +135,7 @@ async fn cell_update_atomic_mutator_sees_current_value() {
         .update(|current| {
             let mut cfg = current.expect("update must see existing value");
             cfg.name = "beta-renamed".to_string();
-            cfg
+            Ok(cfg)
         })
         .await
         .expect("update");
@@ -159,7 +159,7 @@ async fn cell_update_creates_when_absent() {
         .cell(&id)
         .update(|current| {
             assert!(current.is_none(), "expected None when cell absent");
-            sample_stdio_config("gamma")
+            Ok(sample_stdio_config("gamma"))
         })
         .await
         .expect("update");

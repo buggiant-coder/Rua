@@ -76,6 +76,29 @@ impl<'a> AgentMcpCell<'a> {
             .map_err(cell_err_to_mcp)
     }
 
+    /// Runs a fallible read-modify-write against the Agent MCP section.
+    ///
+    /// The mutator runs under the owning file lock. Returning `Err` rejects the
+    /// mutation without touching the file or advancing the cell cache.
+    pub async fn try_update_value<E, F>(
+        &self,
+        mutator: F,
+    ) -> McpResult<Result<serde_json::Value, E>>
+    where
+        F: FnOnce(Option<serde_json::Value>) -> Result<serde_json::Value, E> + Send,
+        E: Send + 'static,
+    {
+        self.cells
+            .store
+            .try_update::<serde_json::Value, _, E>(
+                &self.cells.agent_json_path(&self.agent_id),
+                AGENT_MCP_SECTION,
+                mutator,
+            )
+            .await
+            .map_err(cell_err_to_mcp)
+    }
+
     pub async fn read_value(&self) -> McpResult<Option<serde_json::Value>> {
         self.cells
             .store
