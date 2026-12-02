@@ -1329,44 +1329,11 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
             let provider = llm_multiplex::OllamaProvider::new(ollama_config)?;
             Ok(Arc::new(provider))
         }
-        other => {
-            warn!(
-                provider_id = %config.id,
-                chat_model_type = other,
-                "unknown chat_model type, falling back to OpenAI-compatible"
-            );
-            let api_keys = if !config.api_keys.is_empty() {
-                let mut keys = config.api_keys.clone();
-                if !config.api_key.is_empty() && !keys.contains(&config.api_key) {
-                    keys.insert(0, config.api_key.clone());
-                }
-                keys
-            } else if !config.api_key.is_empty() {
-                vec![config.api_key.clone()]
-            } else {
-                vec![]
-            };
-            let provider_config = OpenAiCompatibleConfig {
-                provider_id: config.id.clone(),
-                provider_name: config.name.clone(),
-                base_url: config.base_url.clone(),
-                api_key: if config.api_key.is_empty() {
-                    None
-                } else {
-                    Some(config.api_key.clone())
-                },
-                api_keys,
-                headers: config.effective_headers(),
-                models: config.to_model_infos(),
-                timeout_secs: config.timeout.unwrap_or(60),
-                generate_kwargs: config.generate_kwargs.clone(),
-                support_model_discovery: config.support_model_discovery,
-                support_connection_check: config.support_connection_check,
-                is_local: config.is_local,
-            };
-            let provider = OpenAiCompatibleProvider::new(provider_config)?;
-            Ok(Arc::new(provider))
-        }
+        other => Err(LlmError::Config {
+            message: format!(
+                "unknown chat_model type '{other}'; set chat_model to a supported provider protocol (for OpenAI-compatible APIs use 'OpenAIChatModel')"
+            ),
+        }),
     }
 }
 

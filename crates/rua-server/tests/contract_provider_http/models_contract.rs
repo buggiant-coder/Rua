@@ -809,6 +809,32 @@ async fn default_model_global_scope_returns_same_contract() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_update_rejects_unknown_chat_model_with_detail() {
+    let test = build_app();
+    seed_provider(
+        &test.tmp,
+        provider_seed("unknown-kind-contract", "Unknown Kind Contract"),
+    );
+
+    let resp = request(
+        &test.app,
+        Method::PUT,
+        "/api/models/unknown-kind-contract/config",
+        Some(json!({"chat_model": "OpenAIChatModelV2"})),
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = read_json(resp).await;
+    assert!(
+        body["detail"].as_str().is_some_and(|detail| {
+            detail.contains("OpenAIChatModelV2") && detail.contains("chat_model type")
+        }),
+        "expected FastAPI-compatible detail naming the unknown chat_model type, got {body:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn store_default_model_rejects_unknown_provider_with_detail() {
     let test = build_app();
 
