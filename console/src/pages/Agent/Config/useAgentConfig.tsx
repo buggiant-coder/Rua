@@ -84,28 +84,51 @@ export interface AgentConfigInitialData {
   timezone: string;
 }
 
+export function toFormValues(
+  config: AgentsRunningConfig,
+): AgentConfigFormValues {
+  return {
+    ...config,
+    auto_continue_on_text_only: config.auto_continue_on_text_only ?? false,
+  } as AgentConfigFormValues;
+}
+
+export async function loadAgentConfig(
+  agentId: string,
+): Promise<AgentConfigInitialData> {
+  const [config, language, timezone] = await Promise.all([
+    agentsApi.getAgentRunningConfig(agentId),
+    agentsApi.getAgentLanguage(agentId),
+    api.getUserTimezone(),
+  ]);
+  return {
+    agentId,
+    config,
+    language: language.language,
+    timezone: timezone.timezone || "UTC",
+  };
+}
+
 export function useAgentConfig<T extends FieldValues = AgentConfigFormValues>(
   methods: UseFormReturn<AgentConfigFormValues, unknown, T>,
-  initialData?: AgentConfigInitialData,
+  initialData: AgentConfigInitialData,
 ) {
   const { t } = useTranslation();
   const selectedAgent = useAgentStore((s) => s.selectedAgent);
-  const [loading, setLoading] = useState(initialData === undefined);
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [resetting, setResetting] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [language, setLanguage] = useState<string>("zh");
+  const [language, setLanguage] = useState<string>(initialData.language);
   const [savingLang, setSavingLang] = useState(false);
-  const [timezone, setTimezone] = useState<string>("UTC");
+  const [timezone, setTimezone] = useState<string>(
+    initialData.timezone || "UTC",
+  );
   const [savingTimezone, setSavingTimezone] = useState(false);
 
-  const applyInitialData = useCallback(
+  const applyData = useCallback(
     (data: AgentConfigInitialData) => {
-      methods.reset({
-        ...data.config,
-        auto_continue_on_text_only:
-          data.config.auto_continue_on_text_only ?? false,
-      } as AgentConfigFormValues);
+      methods.reset(toFormValues(data.config));
       setLanguage(data.language);
       setTimezone(data.timezone || "UTC");
     },
@@ -116,17 +139,7 @@ export function useAgentConfig<T extends FieldValues = AgentConfigFormValues>(
     setLoading(true);
     setError(null);
     try {
-      const [config, langResp, tzResp] = await Promise.all([
-        agentsApi.getAgentRunningConfig(selectedAgent),
-        agentsApi.getAgentLanguage(selectedAgent),
-        api.getUserTimezone(),
-      ]);
-      methods.reset({
-        ...config,
-        auto_continue_on_text_only: config.auto_continue_on_text_only ?? false,
-      } as AgentConfigFormValues);
-      setLanguage(langResp.language);
-      setTimezone(tzResp.timezone || "UTC");
+      applyData(await loadAgentConfig(selectedAgent));
     } catch (err) {
       const errMsg =
         err instanceof Error ? err.message : t("agentConfig.loadFailed");
@@ -134,17 +147,16 @@ export function useAgentConfig<T extends FieldValues = AgentConfigFormValues>(
     } finally {
       setLoading(false);
     }
-  }, [methods, t, selectedAgent]);
+  }, [applyData, t, selectedAgent]);
 
   useEffect(() => {
-    if (initialData) {
-      applyInitialData(initialData);
-      setError(null);
-      setLoading(false);
+    if (initialData.agentId !== selectedAgent) {
+      void fetchConfig();
       return;
     }
-    void fetchConfig();
-  }, [applyInitialData, fetchConfig, initialData]);
+    applyData(initialData);
+    setError(null);
+  }, [applyData, fetchConfig, initialData, selectedAgent]);
 
   const handleSave = useCallback(async () => {
     const isValid = await methods.trigger();
@@ -176,11 +188,7 @@ export function useAgentConfig<T extends FieldValues = AgentConfigFormValues>(
         setResetting(true);
         try {
           const config = await agentsApi.resetAgentRunningConfig(selectedAgent);
-          methods.reset({
-            ...config,
-            auto_continue_on_text_only:
-              config.auto_continue_on_text_only ?? false,
-          } as AgentConfigFormValues);
+          methods.reset(toFormValues(config));
           toast.success(t("agentConfig.resetSuccess"));
         } catch (err) {
           const errMsg =

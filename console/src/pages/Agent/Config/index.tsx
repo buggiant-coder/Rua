@@ -8,11 +8,11 @@ import { zodResolver } from "@hookform/resolvers/zod";
 import {
   useAgentConfig,
   agentConfigSchema,
+  loadAgentConfig,
+  toFormValues,
   type AgentConfigFormValues,
   type AgentConfigInitialData,
 } from "./useAgentConfig.tsx";
-import api from "../../../api";
-import { agentsApi } from "../../../api/modules/agents";
 import {
   ReactAgentCard,
   MemorySummaryCard,
@@ -36,7 +36,7 @@ import { routeAgentId } from "@/routes/routeAgent";
 import type { ChatRunningConfig } from "@/api/types";
 
 interface AgentConfigPageProps {
-  initialData?: AgentConfigInitialData;
+  initialData: AgentConfigInitialData;
 }
 
 const SECTION_STORAGE_KEY = "rua:agent-config-section-open";
@@ -66,19 +66,8 @@ function readSectionOpen(): Record<SectionId, boolean> {
   }
 }
 
-export async function loader(): Promise<AgentConfigInitialData> {
-  const agentId = routeAgentId();
-  const [config, language, timezone] = await Promise.all([
-    agentsApi.getAgentRunningConfig(agentId),
-    agentsApi.getAgentLanguage(agentId),
-    api.getUserTimezone(),
-  ]);
-  return {
-    agentId,
-    config,
-    language: language.language,
-    timezone: timezone.timezone || "UTC",
-  };
+export function loader(): Promise<AgentConfigInitialData> {
+  return loadAgentConfig(routeAgentId());
 }
 
 export function RouteComponent() {
@@ -92,13 +81,7 @@ function AgentConfigPage({ initialData }: AgentConfigPageProps) {
   const [openSections, setOpenSections] =
     useState<Record<SectionId, boolean>>(readSectionOpen);
   const methods = useForm<AgentConfigFormValues>({
-    defaultValues: initialData
-      ? ({
-          ...initialData.config,
-          auto_continue_on_text_only:
-            initialData.config.auto_continue_on_text_only ?? false,
-        } as AgentConfigFormValues)
-      : undefined,
+    defaultValues: toFormValues(initialData.config),
     resolver: zodResolver(agentConfigSchema) as never,
   });
   const {

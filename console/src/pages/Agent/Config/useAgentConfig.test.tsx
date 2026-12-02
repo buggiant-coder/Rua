@@ -5,8 +5,10 @@ import type { AgentsRunningConfig } from "../../../api/types";
 import { useAgentStore } from "../../../stores/agentStore";
 import {
   agentConfigSchema,
-  type AgentConfigFormValues,
+  toFormValues,
   useAgentConfig,
+  type AgentConfigFormValues,
+  type AgentConfigInitialData,
 } from "./useAgentConfig";
 
 const {
@@ -119,8 +121,20 @@ const runningConfig = (): AgentsRunningConfig => ({
   },
 });
 
-function renderAgentConfigHook() {
-  let formValues = runningConfig() as unknown as AgentConfigFormValues;
+function initialData(
+  overrides: Partial<AgentConfigInitialData> = {},
+): AgentConfigInitialData {
+  return {
+    agentId: "agent-1",
+    config: runningConfig(),
+    language: "en",
+    timezone: "Asia/Shanghai",
+    ...overrides,
+  };
+}
+
+function renderAgentConfigHook(data: AgentConfigInitialData = initialData()) {
+  let formValues = toFormValues(data.config);
   const methods = {
     reset: vi.fn((values: AgentConfigFormValues) => {
       formValues = values;
@@ -133,8 +147,9 @@ function renderAgentConfigHook() {
   } as unknown as UseFormReturn<AgentConfigFormValues>;
 
   return {
-    ...renderHook(() => useAgentConfig(methods)),
+    ...renderHook(() => useAgentConfig(methods, data)),
     methods,
+    data,
   };
 }
 
@@ -159,21 +174,104 @@ describe("useAgentConfig", () => {
     updateUserTimezoneMock.mockResolvedValue({ timezone: "UTC" });
   });
 
-  it("loads selected-agent running config, language, and shared timezone", async () => {
-    const { result } = renderAgentConfigHook();
+  it("applies router-loaded data through the shared form mapping", () => {
+    const { result, methods } = renderAgentConfigHook();
 
-    await waitFor(() => expect(result.current.loading).toBe(false));
-
-    expect(getAgentRunningConfigMock).toHaveBeenCalledWith("agent-1");
-    expect(getAgentLanguageMock).toHaveBeenCalledWith("agent-1");
-    expect(getUserTimezoneMock).toHaveBeenCalledTimes(1);
+    expect(methods.reset).toHaveBeenCalledWith(
+      expect.objectContaining({
+        max_iters: 8,
+        auto_continue_on_text_only: true,
+      }),
+    );
+    expect(getAgentRunningConfigMock).not.toHaveBeenCalled();
+    expect(getAgentLanguageMock).not.toHaveBeenCalled();
+    expect(getUserTimezoneMock).not.toHaveBeenCalled();
+    expect(result.current.loading).toBe(false);
     expect(result.current.language).toBe("en");
     expect(result.current.timezone).toBe("Asia/Shanghai");
   });
 
+  it("reloads when the selected agent changes instead of reusing the router snapshot", async () => {
+    const { result, methods } = renderAgentConfigHook();
+    methods.reset.mockClear();
+
+    getAgentRunningConfigMock.mockImplementation((agentId: string) =>
+      Promise.resolve({
+        ...runningConfig(),
+        max_iters: agentId === "agent-2" ? 99 : 8,
+      }),
+    );
+    getAgentLanguageMock.mockImplementation((agentId: string) =>
+      Promise.resolve({ language: agentId === "agent-2" ? "ja" : "en" }),
+    );
+    getUserTimezoneMock.mockResolvedValue({ timezone: "Europe/Berlin" });
+
+    act(() => {
+      useAgentStore.getState().setSelectedAgent("agent-2");
+    });
+
+    await waitFor(() =>
+      expect(methods.reset).toHaveBeenCalledWith(
+        expect.objectContaining({ max_iters: 99 }),
+      ),
+    );
+    expect(getAgentRunningConfigMock).toHaveBeenCalledWith("agent-2");
+    expect(getAgentLanguageMock).toHaveBeenCalledWith("agent-2");
+    expect(result.current.language).toBe("ja");
+    expect(result.current.timezone).toBe("Europe/Berlin");
+  });
+
+  it("defaults missing auto_continue_on_text_only through the shared mapping", () => {
+    const { auto_continue_on_text_only: _omitted, ...config } = runningConfig();
+    const { methods } = renderAgentConfigHook(
+      initialData({ config: config as AgentsRunningConfig }),
+    );
+
+    expect(methods.reset).toHaveBeenCalledWith(
+      expect.objectContaining({ auto_continue_on_text_only: false }),
+    );
+  });
+
+  it("refreshes through the same agent config loader without clearing values on failure", async () => {
+    const { result, methods } = renderAgentConfigHook();
+    methods.reset.mockClear();
+
+    getAgentRunningConfigMock.mockResolvedValueOnce({
+      ...runningConfig(),
+      max_iters: 42,
+    });
+    getAgentLanguageMock.mockResolvedValueOnce({ language: "zh-CN" });
+    getUserTimezoneMock.mockResolvedValueOnce({ timezone: "UTC" });
+
+    await act(async () => {
+      await result.current.fetchConfig();
+    });
+
+    expect(getAgentRunningConfigMock).toHaveBeenCalledWith("agent-1");
+    expect(getAgentLanguageMock).toHaveBeenCalledWith("agent-1");
+    expect(getUserTimezoneMock).toHaveBeenCalledTimes(1);
+    expect(methods.reset).toHaveBeenCalledWith(
+      expect.objectContaining({ max_iters: 42 }),
+    );
+    expect(result.current.language).toBe("zh-CN");
+    expect(result.current.timezone).toBe("UTC");
+    expect(result.current.loading).toBe(false);
+
+    methods.reset.mockClear();
+    getAgentRunningConfigMock.mockRejectedValueOnce(new Error("offline"));
+
+    await act(async () => {
+      await result.current.fetchConfig();
+    });
+
+    expect(methods.reset).not.toHaveBeenCalled();
+    expect(result.current.error).toBe("offline");
+    expect(result.current.language).toBe("zh-CN");
+    expect(result.current.timezone).toBe("UTC");
+  });
+
   it("saves valid form values back to the selected Rust running-config route", async () => {
     const { result, methods } = renderAgentConfigHook();
-    await waitFor(() => expect(result.current.loading).toBe(false));
 
     act(() => {
       methods.setValue("max_iters", 0);
@@ -216,7 +314,6 @@ describe("useAgentConfig", () => {
 
   it("confirms and resets running config to application defaults", async () => {
     const { result, methods } = renderAgentConfigHook();
-    await waitFor(() => expect(result.current.loading).toBe(false));
 
     act(() => result.current.handleReset());
 
@@ -244,7 +341,6 @@ describe("useAgentConfig", () => {
 
   it("confirms language changes before updating the selected agent", async () => {
     const { result } = renderAgentConfigHook();
-    await waitFor(() => expect(result.current.loading).toBe(false));
 
     act(() => result.current.handleLanguageChange("zh-CN"));
 
@@ -272,7 +368,6 @@ describe("useAgentConfig", () => {
 
   it("writes timezone through the shared user-timezone route state", async () => {
     const { result } = renderAgentConfigHook();
-    await waitFor(() => expect(result.current.loading).toBe(false));
 
     await act(async () => {
       await result.current.handleTimezoneChange("UTC");
