@@ -260,8 +260,7 @@ fn selection_policy_yields_one_table_for_schema_search_and_dispatch() {
     };
 
     // The single selection for this Model Call.
-    let table =
-        ModelCallToolSelection::new(Some(&configuration), &[], None, false).select(&toolkit);
+    let table = ModelCallToolSelection::new(Some(&configuration), &[], None).select(&toolkit);
 
     let disclosure = ToolDisclosureConfig {
         enabled: ToolDisclosureMode::On,

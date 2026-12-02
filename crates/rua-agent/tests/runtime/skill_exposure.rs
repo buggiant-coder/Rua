@@ -2209,6 +2209,73 @@ async fn selection_policy_keeps_discovery_and_execution_consistent_for_new_produ
     }
 }
 
+#[tokio::test(flavor = "current_thread")]
+async fn restricted_policy_keeps_skill_pseudo_tool_out_unless_the_policy_allows_it() {
+    use rua_config::types::tools::{ToolIdentity, ToolSelectionPolicy};
+    let _l = SKILL_ENV_LOCK.lock().await;
+    let workspace = tempfile::tempdir().unwrap();
+    let ws = workspace.path();
+    let skills_dir = ws.join("skills");
+    write_skill_md(&skills_dir.join("pdf"), "pdf", "Read PDF files", "pdf body");
+    write_skill_json(ws, &[("pdf", true, &["all"])]);
+
+    let (runtime, captured) = make_runtime(None).await;
+    let runtime = runtime.with_toolkit(rua_agent::toolkit::build_core_toolkit_with_recall(
+        rua_tool::default_command_executor(),
+        rua_tool::ToolProfile::DesktopFull,
+    ));
+
+    // A Restricted policy must also hide the `skill` pseudo-tool.
+    let mut restricted = runtime
+        .capability_resolver()
+        .configuration(ws, None, "console", ToolSelectionPolicy::default_enabled())
+        .await
+        .unwrap();
+    restricted.selection_policy =
+        ToolSelectionPolicy::restricted(vec![ToolIdentity::builtin("read")]);
+    let working_dir = tempfile::tempdir().unwrap();
+    let mut request = base_request(ws.to_path_buf(), "console");
+    request.working_dir = Some(working_dir.path().to_path_buf());
+    request.metadata.insert(
+        rua_agent::runtime::CHAT_CAPABILITY_CONFIGURATION_METADATA_KEY.into(),
+        serde_json::to_value(restricted).unwrap(),
+    );
+    let _: Vec<_> = runtime.stream(request).await.unwrap().collect().await;
+    let names = {
+        let requests = captured.lock().unwrap();
+        tool_names(requests.first().expect("model called"))
+    };
+    assert!(names.contains(&"read".to_string()), "got {names:?}");
+    assert!(
+        !names.contains(&"skill".to_string()),
+        "Restricted policy must not expose the skill pseudo-tool; got {names:?}"
+    );
+
+    // The same single selection exposes it once the skill identity is allowed.
+    let mut allowed = runtime
+        .capability_resolver()
+        .configuration(ws, None, "console", ToolSelectionPolicy::default_enabled())
+        .await
+        .unwrap();
+    allowed.selection_policy = ToolSelectionPolicy::restricted(vec![
+        ToolIdentity::builtin("read"),
+        ToolIdentity::builtin("skill"),
+    ]);
+    let working_dir = tempfile::tempdir().unwrap();
+    let mut request = base_request(ws.to_path_buf(), "console");
+    request.working_dir = Some(working_dir.path().to_path_buf());
+    request.metadata.insert(
+        rua_agent::runtime::CHAT_CAPABILITY_CONFIGURATION_METADATA_KEY.into(),
+        serde_json::to_value(allowed).unwrap(),
+    );
+    let _: Vec<_> = runtime.stream(request).await.unwrap().collect().await;
+    let names = {
+        let requests = captured.lock().unwrap();
+        tool_names(requests.last().expect("second model call"))
+    };
+    assert!(names.contains(&"skill".to_string()), "got {names:?}");
+}
+
 #[test]
 fn product_and_external_sources_keep_stable_identity_and_restriction_boundaries() {
     use react_agent::toolkit::ToolSourceKind;

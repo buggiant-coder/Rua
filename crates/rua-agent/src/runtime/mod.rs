@@ -1335,15 +1335,14 @@ struct ModelCallCapabilityProvider {
 /// The selection inputs for exactly one Model Call.
 ///
 /// Constructed once from the claimed Chat configuration and the request
-/// metadata. `select` is the only place a Tool Selection Policy, a legacy
-/// request filter or a replaced Skill catalog narrows the prepared catalog;
-/// the returned `AgentToolkit` is the single immutable table shared by schema
-/// assembly, Disclosure search and dispatch for that call.
+/// metadata. `select` is the only place a Tool Selection Policy or a legacy
+/// request filter narrows the prepared catalog; the returned `AgentToolkit` is
+/// the single immutable table shared by schema assembly, Disclosure search and
+/// dispatch for that call.
 pub struct ModelCallToolSelection<'a> {
     configuration: Option<&'a ChatCapabilityConfiguration>,
     disabled_tools: &'a [String],
     allowed_tools: Option<&'a std::collections::HashSet<String>>,
-    replaces_skill_catalog: bool,
 }
 
 const SKILL_PSEUDO_TOOL_NAME: &str = "skill";
@@ -1353,13 +1352,11 @@ impl<'a> ModelCallToolSelection<'a> {
         configuration: Option<&'a ChatCapabilityConfiguration>,
         disabled_tools: &'a [String],
         allowed_tools: Option<&'a std::collections::HashSet<String>>,
-        replaces_skill_catalog: bool,
     ) -> Self {
         Self {
             configuration,
             disabled_tools,
             allowed_tools,
-            replaces_skill_catalog,
         }
     }
 
@@ -1371,8 +1368,7 @@ impl<'a> ModelCallToolSelection<'a> {
             .tool_names()
             .into_iter()
             .filter(|name| {
-                (self.replaces_skill_catalog && *name == SKILL_PSEUDO_TOOL_NAME)
-                    || disabled.contains(*name)
+                disabled.contains(*name)
                     || self
                         .allowed_tools
                         .is_some_and(|allowed| !allowed.contains(*name))
@@ -1421,7 +1417,7 @@ impl ModelCallCapabilityProvider {
             candidate.extend_from(request_mcp_toolkit);
         }
 
-        // Captured Chat Skills replace the prepared channel/Project catalog.
+        // Resolve captured Chat Skills against their resource roots.
         let captured_skills = match self.skills.as_ref() {
             Some(skills) => {
                 let workspace = self.workspace_dir.as_deref().ok_or_else(|| {
@@ -1437,19 +1433,23 @@ impl ModelCallCapabilityProvider {
             None => None,
         };
 
+        // Captured Chat Skills replace the prepared channel/Project catalog
+        // before selection, so policy, allowlist and disable filters apply to
+        // the `skill` entry exactly like any other Tool.
+        if let Some(skills) = captured_skills {
+            snapshot.skill_prompt_block = build_skills_prompt_block(&skills);
+            snapshot.skill_names = skills.iter().map(|skill| skill.name.clone()).collect();
+            candidate = candidate.create_filtered(&[SKILL_PSEUDO_TOOL_NAME.to_string()]);
+            register_skill_pseudo_tool(&mut candidate, skills)
+                .map_err(|error| react_agent::AgentError::Internal(error.to_string()))?;
+        }
+
         let mut table = ModelCallToolSelection::new(
             self.configuration.as_ref(),
             &self.disabled_tools,
             self.allowed_tools.as_ref(),
-            captured_skills.is_some(),
         )
         .select(&candidate);
-        if let Some(skills) = captured_skills {
-            snapshot.skill_prompt_block = build_skills_prompt_block(&skills);
-            snapshot.skill_names = skills.iter().map(|skill| skill.name.clone()).collect();
-            register_skill_pseudo_tool(&mut table, skills)
-                .map_err(|error| react_agent::AgentError::Internal(error.to_string()))?;
-        }
 
         // Device readiness narrows the same table; it never re-resolves policy.
         let phone_tools = table
