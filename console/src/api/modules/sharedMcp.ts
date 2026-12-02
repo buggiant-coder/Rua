@@ -74,7 +74,5 @@ export const sharedMcpApi = {
     }),
 
   listAgentMcp: (agentId: string) =>
-    request<MCPClientInfo[]>("/mcp", {
-      headers: { "X-Agent-Id": agentId },
-    }),
+    request<MCPClientInfo[]>(`/agents/${encodeURIComponent(agentId)}/mcp`),
 };

@@ -61,7 +61,14 @@ fn http_payload_with_oauth(client_key: &str) -> Value {
 }
 
 async fn create_client(app: &axum::Router, agent_id: &str, payload: Value) {
-    let create = request(app, Method::POST, "/api/mcp", Some(payload), Some(agent_id)).await;
+    let create = request(
+        app,
+        Method::POST,
+        &format!("/api/agents/{agent_id}/mcp"),
+        Some(payload),
+        None,
+    )
+    .await;
     assert_eq!(create.status(), StatusCode::CREATED);
 }
 
@@ -73,7 +80,7 @@ async fn missing_client_oauth_routes_return_fastapi_detail_errors() {
     let status = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/oauth/status/{missing}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/status/{missing}"),
         None,
         Some(AGENT_ID),
     )
@@ -86,7 +93,7 @@ async fn missing_client_oauth_routes_return_fastapi_detail_errors() {
     let start = request(
         &app.app,
         Method::POST,
-        &format!("/api/mcp/oauth/start/{missing}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/start/{missing}"),
         Some(json!({
             "url": "https://mcp.example.test/mcp",
             "auth_endpoint": "https://auth.example.test/authorize",
@@ -103,7 +110,7 @@ async fn missing_client_oauth_routes_return_fastapi_detail_errors() {
     let revoke = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/mcp/oauth/{missing}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/{missing}"),
         None,
         Some(AGENT_ID),
     )
@@ -121,7 +128,9 @@ async fn oauth_callback_error_param_returns_html_bad_request() {
     let callback = request(
         &app.app,
         Method::GET,
-        "/api/mcp/oauth/callback?error=access_denied&error_description=Test+denied+by+user",
+        &format!(
+            "/api/agents/{AGENT_ID}/mcp/oauth/callback?error=access_denied&error_description=Test+denied+by+user"
+        ),
         None,
         None,
     )
@@ -148,7 +157,7 @@ async fn existing_client_without_oauth_reports_unauthorized_empty_status() {
     let status = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/oauth/status/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/status/{client_key}"),
         None,
         Some(AGENT_ID),
     )
@@ -191,6 +200,10 @@ async fn oauth_start_with_explicit_endpoints_builds_pkce_authorization_url_witho
     assert!(auth_url.contains("client_id=rua-test-client"));
     assert!(auth_url.contains("scope=read+write"));
     assert!(auth_url.contains("redirect_uri="));
+    assert!(
+        auth_url.contains(&format!("agents%2F{AGENT_ID}%2Fmcp%2Foauth%2Fcallback")),
+        "redirect_uri should be agent scoped, got {auth_url}"
+    );
     assert!(auth_url.contains("state="));
     assert!(auth_url.contains("code_challenge="));
     assert!(auth_url.contains("code_challenge_method=S256"));
@@ -231,7 +244,7 @@ async fn oauth_discovery_treats_empty_authorization_servers_as_missing_metadata(
     let start = request(
         &app.app,
         Method::POST,
-        &format!("/api/mcp/oauth/start/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/start/{client_key}"),
         Some(json!({})),
         Some(AGENT_ID),
     )
@@ -251,7 +264,7 @@ async fn oauth_start_for_stdio_client_requires_explicit_mcp_url() {
     let start = request(
         &app.app,
         Method::POST,
-        &format!("/api/mcp/oauth/start/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/start/{client_key}"),
         Some(json!({
             "auth_endpoint": "https://auth.example.test/authorize",
             "token_endpoint": "https://auth.example.test/token"
@@ -287,7 +300,7 @@ async fn path_scoped_oauth_routes_use_path_agent_over_conflicting_header() {
     let root_status = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/oauth/status/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/status/{client_key}"),
         None,
         Some(header_agent),
     )
@@ -299,6 +312,47 @@ async fn path_scoped_oauth_routes_use_path_agent_over_conflicting_header() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oauth_callback_rejects_state_issued_for_another_agent() {
+    let app = build_app();
+    let client_key = "oauth_callback_wrong_agent";
+    create_client(&app.app, AGENT_ID, http_payload(client_key)).await;
+
+    let start = request(
+        &app.app,
+        Method::POST,
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/start/{client_key}"),
+        Some(json!({
+            "auth_endpoint": "https://auth.example.test/authorize",
+            "token_endpoint": "https://auth.example.test/token",
+            "client_id": "callback-client",
+            "scope": "read write"
+        })),
+        None,
+    )
+    .await;
+    assert_eq!(start.status(), StatusCode::OK);
+    let session_id = read_json(start).await["session_id"]
+        .as_str()
+        .expect("session id")
+        .to_string();
+
+    let callback = request(
+        &app.app,
+        Method::GET,
+        &format!("/api/agents/other-agent/mcp/oauth/callback?code=auth-code&state={session_id}"),
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(callback.status(), StatusCode::BAD_REQUEST);
+    let body = read_text(callback).await;
+    assert!(
+        body.contains("does not belong to this agent"),
+        "wrong-agent callback must be rejected, got {body}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn oauth_revoke_clears_existing_tokens_and_reports_empty_status() {
     let app = build_app();
     let client_key = "oauth_revoke_existing";
@@ -307,7 +361,7 @@ async fn oauth_revoke_clears_existing_tokens_and_reports_empty_status() {
     let before = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/oauth/status/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/status/{client_key}"),
         None,
         Some(AGENT_ID),
     )
@@ -321,7 +375,7 @@ async fn oauth_revoke_clears_existing_tokens_and_reports_empty_status() {
     let revoke = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/mcp/oauth/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/{client_key}"),
         None,
         Some(AGENT_ID),
     )
@@ -332,7 +386,7 @@ async fn oauth_revoke_clears_existing_tokens_and_reports_empty_status() {
     let after = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/oauth/status/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/status/{client_key}"),
         None,
         Some(AGENT_ID),
     )
@@ -399,7 +453,7 @@ async fn oauth_callback_persists_encrypted_tokens_and_appends_sync_change() {
     let callback = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/oauth/callback?code=auth-code&state={session_id}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/callback?code=auth-code&state={session_id}"),
         None,
         None,
     )
@@ -412,7 +466,7 @@ async fn oauth_callback_persists_encrypted_tokens_and_appends_sync_change() {
     let status = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/oauth/status/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/oauth/status/{client_key}"),
         None,
         Some(AGENT_ID),
     )
@@ -426,7 +480,7 @@ async fn oauth_callback_persists_encrypted_tokens_and_appends_sync_change() {
     let client = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{client_key}"),
         None,
         Some(AGENT_ID),
     )

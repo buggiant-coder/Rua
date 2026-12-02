@@ -102,7 +102,10 @@ fn enable_sync(tmp: &TempDir) {
 fn build_mcp_app(tmp: &TempDir) -> (Router, AppState) {
     let state = build_state(tmp);
     let app = Router::new()
-        .nest("/api", mcp::root_router().merge(mcp_oauth::root_router()))
+        .nest(
+            "/api",
+            mcp::agent_scoped_router().merge(mcp_oauth::agent_scoped_router()),
+        )
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             agent_context_middleware,
@@ -421,7 +424,7 @@ async fn create_agent_mcp_client_emits_agent_config_v4_when_sync_enabled() {
     let resp = app
         .oneshot(req(
             "POST",
-            "/api/mcp",
+            "/api/agents/default/mcp",
             json!({
                 "key": "sync-agent-mcp",
                 "name": "sync-agent-mcp",
@@ -492,7 +495,7 @@ async fn mcp_oauth_callback_emits_agent_config_v4_with_logical_tokens() {
         .clone()
         .oneshot(req(
             "POST",
-            "/api/mcp",
+            "/api/agents/default/mcp",
             json!({
                 "key": "oauth-agent-mcp",
                 "name": "oauth-agent-mcp",
@@ -521,7 +524,7 @@ async fn mcp_oauth_callback_emits_agent_config_v4_with_logical_tokens() {
         .clone()
         .oneshot(req(
             "POST",
-            "/api/mcp/oauth/start/oauth-agent-mcp",
+            "/api/agents/default/mcp/oauth/start/oauth-agent-mcp",
             json!({
                 "url": "https://mcp.example.test/mcp",
                 "auth_endpoint": "https://auth.example.test/authorize",
@@ -539,7 +542,7 @@ async fn mcp_oauth_callback_emits_agent_config_v4_with_logical_tokens() {
     let resp = app
         .oneshot(empty_req(
             "GET",
-            &format!("/api/mcp/oauth/callback?code=oauth-code&state={session_id}"),
+            &format!("/api/agents/default/mcp/oauth/callback?code=oauth-code&state={session_id}"),
         ))
         .await
         .expect("send OAuth callback");

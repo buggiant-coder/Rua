@@ -282,30 +282,31 @@ async fn allowed_mcp_composite_call_carries_verified_policy_for_leaf_admission()
 #[tokio::test]
 async fn agent_source_writes_reject_legacy_disabled_tools_instead_of_ignoring_intent() {
     let app = configured_app(Some(ToolSelectionPolicy::default_enabled())).await;
-    for path in ["/api/mcp".to_string(), format!("/api/agents/{AGENT}/mcp")] {
-        let response = request(&app.app, Method::POST, &path, Some(json!({
+    let response = request(
+        &app.app,
+        Method::POST,
+        &format!("/api/agents/{AGENT}/mcp"),
+        Some(json!({
             "client_key":"rejected_source", "client":{"name":"Rejected", "enabled":false,"transport":"stdio","command":"/bin/echo","disabled_tools":["lookup"]}
-        })), Some(AGENT)).await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-        assert!(read_json(response).await["detail"]
-            .as_str()
-            .unwrap()
-            .contains("selection policy"));
-    }
-    for path in [
-        format!("/api/mcp/{SOURCE}"),
-        format!("/api/agents/{AGENT}/mcp/{SOURCE}"),
-    ] {
-        let response = request(
-            &app.app,
-            Method::PUT,
-            &path,
-            Some(json!({"disabled_tools":["lookup"]})),
-            Some(AGENT),
-        )
-        .await;
-        assert_eq!(response.status(), StatusCode::BAD_REQUEST);
-    }
+        })),
+        Some(AGENT),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
+    assert!(read_json(response).await["detail"]
+        .as_str()
+        .unwrap()
+        .contains("selection policy"));
+
+    let response = request(
+        &app.app,
+        Method::PUT,
+        &format!("/api/agents/{AGENT}/mcp/{SOURCE}"),
+        Some(json!({"disabled_tools":["lookup"]})),
+        Some(AGENT),
+    )
+    .await;
+    assert_eq!(response.status(), StatusCode::BAD_REQUEST);
     let response = request(
         &app.app,
         Method::PUT,

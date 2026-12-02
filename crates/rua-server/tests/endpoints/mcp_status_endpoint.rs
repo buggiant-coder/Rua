@@ -15,7 +15,7 @@ fn build_app() -> (Router, TempDir) {
     std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace dir");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     let app = Router::new()
-        .nest("/api", mcp_status::router())
+        .nest("/api", mcp_status::agent_scoped_router())
         .with_state(state);
     (app, tmp)
 }
@@ -28,7 +28,7 @@ async fn mcp_status_returns_json_array() {
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri("/api/mcp/status")
+                .uri("/api/agents/default/mcp/status")
                 .body(Body::empty())
                 .unwrap(),
         )
@@ -71,7 +71,7 @@ async fn mcp_status_entries_have_valid_status_values() {
         .oneshot(
             Request::builder()
                 .method("GET")
-                .uri("/api/mcp/status")
+                .uri("/api/agents/default/mcp/status")
                 .body(Body::empty())
                 .unwrap(),
         )

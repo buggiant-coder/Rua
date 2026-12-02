@@ -569,7 +569,11 @@ pub fn is_public_api_path(path: &str) -> bool {
     if path == "/version" || path == "/doctor/version" {
         return true;
     }
-    if path == "/mcp/oauth/callback" {
+    if path
+        .strip_prefix("/agents/")
+        .and_then(|rest| rest.strip_suffix("/mcp/oauth/callback"))
+        .is_some_and(|agent_id| !agent_id.is_empty() && !agent_id.contains('/'))
+    {
         return true;
     }
     if path.starts_with("/providers/") && path.ends_with("/oauth/callback") {

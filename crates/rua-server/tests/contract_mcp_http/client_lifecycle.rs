@@ -36,16 +36,16 @@ fn api_key(payload: &Value) -> &str {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_scoped_client_crud_toggle_and_path_scoped_get_roundtrip() {
+async fn agent_scoped_client_crud_toggle_roundtrip() {
     let app = build_app();
     let client_key = "contract_mcp_client";
 
     let create = request(
         &app.app,
         Method::POST,
-        "/api/mcp",
+        &format!("/api/agents/{AGENT_ID}/mcp"),
         Some(create_payload(client_key, true)),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(create.status(), StatusCode::CREATED);
@@ -60,24 +60,18 @@ async fn root_scoped_client_crud_toggle_and_path_scoped_get_roundtrip() {
         "secret should be display-masked, got {created:?}"
     );
 
-    let list = request(&app.app, Method::GET, "/api/mcp", None, Some(AGENT_ID)).await;
+    let list = request(
+        &app.app,
+        Method::GET,
+        &format!("/api/agents/{AGENT_ID}/mcp"),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(list.status(), StatusCode::OK);
     assert!(list_keys(&read_json(list).await).contains(&client_key.to_string()));
 
     let get = request(
-        &app.app,
-        Method::GET,
-        &format!("/api/mcp/{client_key}"),
-        None,
-        Some(AGENT_ID),
-    )
-    .await;
-    assert_eq!(get.status(), StatusCode::OK);
-    let got = read_json(get).await;
-    assert_eq!(got["key"], client_key);
-    assert_ne!(api_key(&got), "sk-supersecretvalue1234");
-
-    let scoped_get = request(
         &app.app,
         Method::GET,
         &format!("/api/agents/{AGENT_ID}/mcp/{client_key}"),
@@ -85,15 +79,17 @@ async fn root_scoped_client_crud_toggle_and_path_scoped_get_roundtrip() {
         None,
     )
     .await;
-    assert_eq!(scoped_get.status(), StatusCode::OK);
-    assert_eq!(read_json(scoped_get).await["key"], client_key);
+    assert_eq!(get.status(), StatusCode::OK);
+    let got = read_json(get).await;
+    assert_eq!(got["key"], client_key);
+    assert_ne!(api_key(&got), "sk-supersecretvalue1234");
 
     let toggle_off = request(
         &app.app,
         Method::PATCH,
-        &format!("/api/mcp/{client_key}/toggle"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{client_key}/toggle"),
         None,
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(toggle_off.status(), StatusCode::OK);
@@ -102,9 +98,9 @@ async fn root_scoped_client_crud_toggle_and_path_scoped_get_roundtrip() {
     let after_toggle = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{client_key}"),
         None,
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(read_json(after_toggle).await["enabled"], false);
@@ -112,9 +108,9 @@ async fn root_scoped_client_crud_toggle_and_path_scoped_get_roundtrip() {
     let toggle_on = request(
         &app.app,
         Method::PATCH,
-        &format!("/api/mcp/{client_key}/toggle"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{client_key}/toggle"),
         None,
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(toggle_on.status(), StatusCode::OK);
@@ -123,9 +119,9 @@ async fn root_scoped_client_crud_toggle_and_path_scoped_get_roundtrip() {
     let delete = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/mcp/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{client_key}"),
         None,
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(delete.status(), StatusCode::OK);
@@ -134,7 +130,14 @@ async fn root_scoped_client_crud_toggle_and_path_scoped_get_roundtrip() {
         .expect("delete message")
         .contains(client_key));
 
-    let list_after = request(&app.app, Method::GET, "/api/mcp", None, Some(AGENT_ID)).await;
+    let list_after = request(
+        &app.app,
+        Method::GET,
+        &format!("/api/agents/{AGENT_ID}/mcp"),
+        None,
+        None,
+    )
+    .await;
     assert_eq!(list_after.status(), StatusCode::OK);
     assert!(!list_keys(&read_json(list_after).await).contains(&client_key.to_string()));
 }
@@ -147,9 +150,9 @@ async fn duplicate_client_create_returns_conflict_detail() {
     let first = request(
         &app.app,
         Method::POST,
-        "/api/mcp",
+        &format!("/api/agents/{AGENT_ID}/mcp"),
         Some(create_payload(client_key, true)),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(first.status(), StatusCode::CREATED);
@@ -157,9 +160,9 @@ async fn duplicate_client_create_returns_conflict_detail() {
     let second = request(
         &app.app,
         Method::POST,
-        "/api/mcp",
+        &format!("/api/agents/{AGENT_ID}/mcp"),
         Some(create_payload(client_key, true)),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(second.status(), StatusCode::CONFLICT);
@@ -180,9 +183,9 @@ async fn missing_client_routes_return_fastapi_compatible_detail_errors() {
     let get = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/{missing}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{missing}"),
         None,
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(get.status(), StatusCode::NOT_FOUND);
@@ -193,9 +196,9 @@ async fn missing_client_routes_return_fastapi_compatible_detail_errors() {
     let toggle = request(
         &app.app,
         Method::PATCH,
-        &format!("/api/mcp/{missing}/toggle"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{missing}/toggle"),
         None,
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(toggle.status(), StatusCode::NOT_FOUND);
@@ -206,9 +209,9 @@ async fn missing_client_routes_return_fastapi_compatible_detail_errors() {
     let delete = request(
         &app.app,
         Method::DELETE,
-        &format!("/api/mcp/{missing}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{missing}"),
         None,
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(delete.status(), StatusCode::NOT_FOUND);
@@ -225,73 +228,44 @@ async fn disabled_client_tools_short_circuit_to_empty_list_without_manager() {
     let create = request(
         &app.app,
         Method::POST,
-        "/api/mcp",
+        &format!("/api/agents/{AGENT_ID}/mcp"),
         Some(create_payload(client_key, false)),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(create.status(), StatusCode::CREATED);
 
-    for path in [
-        format!("/api/mcp/{client_key}/tools"),
-        format!("/api/mcp/clients/{client_key}/tools"),
-        format!("/api/agents/{AGENT_ID}/mcp/{client_key}/tools"),
-    ] {
-        let tools = request(&app.app, Method::GET, &path, None, Some(AGENT_ID)).await;
-        assert_eq!(tools.status(), StatusCode::OK, "path={path}");
-        assert_eq!(read_json(tools).await, json!([]), "path={path}");
-    }
+    let path = format!("/api/agents/{AGENT_ID}/mcp/{client_key}/tools");
+    let tools = request(&app.app, Method::GET, &path, None, None).await;
+    assert_eq!(tools.status(), StatusCode::OK, "path={path}");
+    assert_eq!(read_json(tools).await, json!([]), "path={path}");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn qwenpaw_compat_toggle_and_tools_aliases_delegate_to_rust_canonical_routes() {
+async fn legacy_root_mcp_routes_are_not_registered() {
     let app = build_app();
-    let client_key = "contract_mcp_qwenpaw_alias";
+    let client_key = "contract_mcp_legacy_root";
 
-    let create = request(
-        &app.app,
-        Method::POST,
-        "/api/mcp",
-        Some(create_payload(client_key, false)),
-        Some(AGENT_ID),
-    )
-    .await;
-    assert_eq!(create.status(), StatusCode::CREATED);
-
-    let tools = request(
-        &app.app,
-        Method::GET,
-        &format!("/api/mcp/tools/{client_key}"),
-        None,
-        Some(AGENT_ID),
-    )
-    .await;
-    assert_eq!(tools.status(), StatusCode::OK);
-    assert_eq!(read_json(tools).await, json!([]));
-
-    let toggle_on = request(
-        &app.app,
-        Method::PATCH,
-        &format!("/api/mcp/toggle/{client_key}"),
-        None,
-        Some(AGENT_ID),
-    )
-    .await;
-    assert_eq!(toggle_on.status(), StatusCode::OK);
-    assert_eq!(read_json(toggle_on).await["enabled"], true);
-
-    let missing_toggle = request(
-        &app.app,
-        Method::PATCH,
-        "/api/mcp/toggle/missing-qwenpaw-alias",
-        None,
-        Some(AGENT_ID),
-    )
-    .await;
-    assert_eq!(missing_toggle.status(), StatusCode::NOT_FOUND);
-    assert!(read_json(missing_toggle).await["detail"]
-        .as_str()
-        .is_some_and(|detail| detail.contains("missing-qwenpaw-alias")));
+    for (method, path) in [
+        (Method::GET, "/api/mcp".to_string()),
+        (Method::POST, "/api/mcp".to_string()),
+        (Method::GET, format!("/api/mcp/{client_key}")),
+        (Method::GET, format!("/api/mcp/{client_key}/tools")),
+        (Method::GET, format!("/api/mcp/tools/{client_key}")),
+        (Method::PATCH, format!("/api/mcp/toggle/{client_key}")),
+        (Method::GET, format!("/api/mcp/clients/{client_key}")),
+        (Method::GET, "/api/mcp/oauth/callback".to_string()),
+        (Method::GET, format!("/api/mcp/oauth/status/{client_key}")),
+        (Method::POST, format!("/api/mcp/oauth/start/{client_key}")),
+    ] {
+        let body = (method == Method::POST).then(|| json!({}));
+        let response = request(&app.app, method.clone(), &path, body, Some(AGENT_ID)).await;
+        assert_eq!(
+            response.status(),
+            StatusCode::NOT_FOUND,
+            "{method} {path} should not be registered"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -302,9 +276,9 @@ async fn agent_scoped_tool_toggle_persists_typed_selection_without_changing_sour
     let create = request(
         &app.app,
         Method::POST,
-        "/api/mcp",
+        &format!("/api/agents/{AGENT_ID}/mcp"),
         Some(create_payload(client_key, true)),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(create.status(), StatusCode::CREATED);
@@ -381,70 +355,16 @@ async fn agent_scoped_tool_toggle_persists_typed_selection_without_changing_sour
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn agent_scoped_qwenpaw_compat_toggle_and_tools_aliases_use_path_agent() {
-    let app = build_app();
-    let path_agent = "mcp_contract_alias_path_agent";
-    let header_agent = "mcp_contract_alias_header_agent";
-    let client_key = "contract_scoped_mcp_alias_client";
-
-    let create = request(
-        &app.app,
-        Method::POST,
-        &format!("/api/agents/{path_agent}/mcp"),
-        Some(create_payload(client_key, false)),
-        Some(header_agent),
-    )
-    .await;
-    assert_eq!(create.status(), StatusCode::CREATED);
-
-    let tools = request(
-        &app.app,
-        Method::GET,
-        &format!("/api/agents/{path_agent}/mcp/tools/{client_key}"),
-        None,
-        Some(header_agent),
-    )
-    .await;
-    assert_eq!(tools.status(), StatusCode::OK);
-    assert_eq!(read_json(tools).await, json!([]));
-
-    let toggle_on = request(
-        &app.app,
-        Method::PATCH,
-        &format!("/api/agents/{path_agent}/mcp/toggle/{client_key}"),
-        None,
-        Some(header_agent),
-    )
-    .await;
-    assert_eq!(toggle_on.status(), StatusCode::OK);
-    assert_eq!(read_json(toggle_on).await["enabled"], true);
-
-    let header_get = request(
-        &app.app,
-        Method::GET,
-        &format!("/api/mcp/{client_key}"),
-        None,
-        Some(header_agent),
-    )
-    .await;
-    assert_eq!(
-        header_get.status(),
-        StatusCode::NOT_FOUND,
-        "agent-scoped alias must not mutate the conflicting header agent"
-    );
-}
-
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn root_scoped_client_put_updates_mutable_fields_and_preserves_unset_values() {
+async fn agent_scoped_client_put_updates_mutable_fields_and_preserves_unset_values() {
     let app = build_app();
     let client_key = "contract_mcp_update";
 
     let create = request(
         &app.app,
         Method::POST,
-        "/api/mcp",
+        &format!("/api/agents/{AGENT_ID}/mcp"),
         Some(create_payload(client_key, true)),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(create.status(), StatusCode::CREATED);
@@ -452,7 +372,7 @@ async fn root_scoped_client_put_updates_mutable_fields_and_preserves_unset_value
     let update = request(
         &app.app,
         Method::PUT,
-        &format!("/api/mcp/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{client_key}"),
         Some(json!({
             "name": "contract mcp updated",
             "description": "updated through PUT",
@@ -460,7 +380,7 @@ async fn root_scoped_client_put_updates_mutable_fields_and_preserves_unset_value
             "args": ["after"],
             "custom_flag": "preserved-extra"
         })),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(update.status(), StatusCode::OK);
@@ -478,9 +398,9 @@ async fn root_scoped_client_put_updates_mutable_fields_and_preserves_unset_value
     let readback = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/{client_key}"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{client_key}"),
         None,
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(readback.status(), StatusCode::OK);
@@ -512,7 +432,14 @@ async fn agent_scoped_client_create_update_toggle_delete_roundtrip_uses_path_age
     assert_eq!(create.status(), StatusCode::CREATED);
     assert_eq!(read_json(create).await["key"], client_key);
 
-    let header_list = request(&app.app, Method::GET, "/api/mcp", None, Some(header_agent)).await;
+    let header_list = request(
+        &app.app,
+        Method::GET,
+        &format!("/api/agents/{header_agent}/mcp"),
+        None,
+        Some(header_agent),
+    )
+    .await;
     assert_eq!(header_list.status(), StatusCode::OK);
     assert!(
         !list_keys(&read_json(header_list).await).contains(&client_key.to_string()),
@@ -591,9 +518,9 @@ async fn tools_and_call_validate_client_config_before_manager_lookup() {
     let missing_tools = request(
         &app.app,
         Method::GET,
-        &format!("/api/mcp/{missing}/tools"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{missing}/tools"),
         None,
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(missing_tools.status(), StatusCode::NOT_FOUND);
@@ -604,9 +531,9 @@ async fn tools_and_call_validate_client_config_before_manager_lookup() {
     let missing_call = request(
         &app.app,
         Method::POST,
-        &format!("/api/mcp/{missing}/call"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{missing}/call"),
         Some(json!({"tool": "echo", "arguments": {}})),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(missing_call.status(), StatusCode::NOT_FOUND);
@@ -618,9 +545,9 @@ async fn tools_and_call_validate_client_config_before_manager_lookup() {
     let create_disabled = request(
         &app.app,
         Method::POST,
-        "/api/mcp",
+        &format!("/api/agents/{AGENT_ID}/mcp"),
         Some(create_payload(disabled_key, false)),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(create_disabled.status(), StatusCode::CREATED);
@@ -628,9 +555,9 @@ async fn tools_and_call_validate_client_config_before_manager_lookup() {
     let disabled_call = request(
         &app.app,
         Method::POST,
-        &format!("/api/mcp/{disabled_key}/call"),
+        &format!("/api/agents/{AGENT_ID}/mcp/{disabled_key}/call"),
         Some(json!({"tool": "echo", "arguments": {}})),
-        Some(AGENT_ID),
+        None,
     )
     .await;
     assert_eq!(disabled_call.status(), StatusCode::BAD_REQUEST);

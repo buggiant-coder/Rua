@@ -57,8 +57,6 @@ describe("sharedMcpApi Rust route canaries", () => {
         conflict_mode: "skip",
       }),
     });
-    expect(request).toHaveBeenNthCalledWith(3, "/mcp", {
-      headers: { "X-Agent-Id": "agent-1" },
-    });
+    expect(request).toHaveBeenNthCalledWith(3, "/agents/agent-1/mcp");
   });
 });

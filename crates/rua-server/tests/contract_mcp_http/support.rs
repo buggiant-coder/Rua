@@ -44,9 +44,7 @@ pub fn build_sync_enabled_app() -> TestApp {
 fn build_app_from_tempdir(tmp: TempDir) -> TestApp {
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Test);
     let api = Router::new()
-        .merge(mcp::root_router())
         .merge(mcp::agent_scoped_router())
-        .merge(mcp_oauth::root_router())
         .merge(mcp_oauth::agent_scoped_router());
     let app = Router::new()
         .nest("/api", api)

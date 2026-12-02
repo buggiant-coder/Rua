@@ -6,7 +6,7 @@ use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{Html, IntoResponse, Response};
 use axum::routing::{delete, get, post};
-use axum::{Extension, Json, Router};
+use axum::{Json, Router};
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use base64::Engine;
 use serde::{Deserialize, Serialize};
@@ -19,7 +19,6 @@ use rua_mcp::store_dto::McpOAuthConfig;
 use rua_mcp::McpClientStore;
 
 use crate::errors::ApiError;
-use crate::middleware::AgentExtractorContext;
 use crate::state::AppState;
 
 const SESSION_TTL: Duration = Duration::from_secs(600);
@@ -48,19 +47,15 @@ fn sessions() -> &'static RwLock<HashMap<String, OAuthSession>> {
     SESSIONS.get_or_init(|| RwLock::new(HashMap::new()))
 }
 
-pub fn root_router() -> Router<AppState> {
-    Router::new()
-        .route("/mcp/oauth/start/{client_key}", post(oauth_start))
-        .route("/mcp/oauth/callback", get(oauth_callback))
-        .route("/mcp/oauth/status/{client_key}", get(oauth_status))
-        .route("/mcp/oauth/{client_key}", delete(oauth_revoke))
-}
-
 pub fn agent_scoped_router() -> Router<AppState> {
     Router::new()
         .route(
             "/agents/{agentId}/mcp/oauth/start/{client_key}",
             post(oauth_start_agent),
+        )
+        .route(
+            "/agents/{agentId}/mcp/oauth/callback",
+            get(oauth_callback_agent),
         )
         .route(
             "/agents/{agentId}/mcp/oauth/status/{client_key}",
@@ -100,17 +95,12 @@ struct OAuthStatusResponse {
     client_id: String,
 }
 
-async fn build_store(state: &AppState) -> Result<McpClientStore, ApiError> {
-    let runtime = state.registry.get_or_create("default").await.map_err(|e| {
-        ApiError::Internal(format!(
-            "failed to obtain workspace runtime for MCP OAuth store: {e}"
-        ))
-    })?;
-    Ok(McpClientStore::with_agent_mcp_cells(
-        runtime.rua_root(),
+fn build_store(state: &AppState) -> McpClientStore {
+    McpClientStore::with_agent_mcp_cells(
+        state.rua_root.clone(),
         std::sync::Arc::clone(&state.agent_mcp_cells),
-    ))
-    .map(|store| store.with_device_key(*state.device_key.as_bytes()))
+    )
+    .with_device_key(*state.device_key.as_bytes())
 }
 
 async fn purge_expired_sessions() {
@@ -144,8 +134,11 @@ fn request_base_url(headers: &HeaderMap) -> String {
     format!("{proto}://{host}")
 }
 
-fn redirect_uri(headers: &HeaderMap) -> String {
-    format!("{}/api/mcp/oauth/callback", request_base_url(headers))
+fn redirect_uri(headers: &HeaderMap, agent_id: &str) -> String {
+    format!(
+        "{}/api/agents/{agent_id}/mcp/oauth/callback",
+        request_base_url(headers)
+    )
 }
 
 async fn fetch_json(client: &reqwest::Client, url: &str) -> Option<serde_json::Value> {
@@ -339,10 +332,7 @@ async fn oauth_start_inner(
 ) -> Response {
     purge_expired_sessions().await;
 
-    let store = match build_store(&state).await {
-        Ok(store) => store,
-        Err(e) => return e.into_response(),
-    };
+    let store = build_store(&state);
     let client_cfg = match store
         .get_client_for_execution(Some(&agent_id), &client_key)
         .await
@@ -368,7 +358,7 @@ async fn oauth_start_inner(
         return ApiError::BadRequest("MCP url is required for OAuth".into()).into_response();
     }
 
-    let redirect_uri = redirect_uri(&headers);
+    let redirect_uri = redirect_uri(&headers, &agent_id);
     let (auth_endpoint, token_endpoint, registration_endpoint) =
         if !body.auth_endpoint.is_empty() && !body.token_endpoint.is_empty() {
             (
@@ -439,16 +429,6 @@ async fn oauth_start_inner(
         }),
     )
         .into_response()
-}
-
-async fn oauth_start(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    headers: HeaderMap,
-    Path(client_key): Path<String>,
-    Json(body): Json<OAuthStartRequest>,
-) -> Response {
-    oauth_start_inner(state, ctx.agent_id, client_key, headers, body).await
 }
 
 async fn oauth_start_agent(
@@ -525,7 +505,7 @@ async fn persist_tokens(
         .unwrap_or(&session.scope)
         .to_string();
 
-    let store = build_store(state).await.map_err(|e| e.to_string())?;
+    let store = build_store(state);
     let existing = store
         .get_client_for_execution(Some(&session.agent_id), &session.client_key)
         .await
@@ -590,7 +570,11 @@ fn popup_response(status: StatusCode, state: &str, message: &str) -> Response {
     (status, Html(popup_html(state, message))).into_response()
 }
 
-async fn oauth_callback(State(state): State<AppState>, request: Request) -> Response {
+async fn oauth_callback_agent(
+    State(state): State<AppState>,
+    Path(agent_id): Path<String>,
+    request: Request,
+) -> Response {
     purge_expired_sessions().await;
     let query = request.uri().query().unwrap_or("");
     let params: HashMap<String, String> = query
@@ -624,6 +608,13 @@ async fn oauth_callback(State(state): State<AppState>, request: Request) -> Resp
             "OAuth session expired or not found",
         );
     };
+    if session.agent_id != agent_id {
+        return popup_response(
+            StatusCode::BAD_REQUEST,
+            "error",
+            "OAuth session does not belong to this agent",
+        );
+    }
     if session.expired() {
         sessions().write().await.remove(session_id);
         return popup_response(StatusCode::BAD_REQUEST, "error", "OAuth session expired");
@@ -661,10 +652,7 @@ fn percent_decode(input: &str) -> String {
 }
 
 async fn oauth_status_inner(state: AppState, agent_id: String, client_key: String) -> Response {
-    let store = match build_store(&state).await {
-        Ok(store) => store,
-        Err(e) => return e.into_response(),
-    };
+    let store = build_store(&state);
     let client = match store
         .get_client_for_execution(Some(&agent_id), &client_key)
         .await
@@ -700,14 +688,6 @@ async fn oauth_status_inner(state: AppState, agent_id: String, client_key: Strin
         .into_response()
 }
 
-async fn oauth_status(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(client_key): Path<String>,
-) -> Response {
-    oauth_status_inner(state, ctx.agent_id, client_key).await
-}
-
 async fn oauth_status_agent(
     State(state): State<AppState>,
     Path((agent_id, client_key)): Path<(String, String)>,
@@ -716,10 +696,7 @@ async fn oauth_status_agent(
 }
 
 async fn oauth_revoke_inner(state: AppState, agent_id: String, client_key: String) -> Response {
-    let store = match build_store(&state).await {
-        Ok(store) => store,
-        Err(e) => return e.into_response(),
-    };
+    let store = build_store(&state);
     match store.set_oauth(Some(&agent_id), &client_key, None).await {
         Ok(_) => {
             let application = crate::mcp_reload::apply_current(&state, &agent_id).await;
@@ -733,14 +710,6 @@ async fn oauth_revoke_inner(state: AppState, agent_id: String, client_key: Strin
         }
         Err(e) => ApiError::from(e).into_response(),
     }
-}
-
-async fn oauth_revoke(
-    State(state): State<AppState>,
-    Extension(ctx): Extension<AgentExtractorContext>,
-    Path(client_key): Path<String>,
-) -> Response {
-    oauth_revoke_inner(state, ctx.agent_id, client_key).await
 }
 
 async fn oauth_revoke_agent(

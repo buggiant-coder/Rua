@@ -223,7 +223,9 @@ async fn run_async(
     match args.command {
         McpCommands::List { shared } => list_clients(&client, format, shared).await,
         McpCommands::Get { name, shared } => {
-            let resp = client.get(&mcp_config_path(shared, &name)).await?;
+            let resp = client
+                .get(&mcp_config_path(client.agent_id(), shared, &name))
+                .await?;
             print_value(&resp, format);
             Ok(())
         }
@@ -234,7 +236,9 @@ async fn run_async(
             disabled,
         } => {
             let body = build_install_body(&name, transport, !disabled)?;
-            let resp = client.post(mcp_collection_path(shared), &body).await?;
+            let resp = client
+                .post(&mcp_collection_path(client.agent_id(), shared), &body)
+                .await?;
             print_value(&resp, format);
             Ok(())
         }
@@ -250,7 +254,9 @@ async fn run_async(
             shared,
         } => {
             let body = build_update_body(transport, display_name)?;
-            let resp = client.put(&mcp_config_path(shared, &name), &body).await?;
+            let resp = client
+                .put(&mcp_config_path(client.agent_id(), shared, &name), &body)
+                .await?;
             print_value(&resp, format);
             Ok(())
         }
@@ -261,7 +267,12 @@ async fn run_async(
             set_enabled(&client, format, &name, shared, false).await
         }
         McpCommands::Tools { name } => {
-            let resp = client.get(&format!("/api/mcp/{name}/tools")).await?;
+            let resp = client
+                .get(&format!(
+                    "/api/agents/{}/mcp/{name}/tools",
+                    client.agent_id()
+                ))
+                .await?;
             print_value(&resp, format);
             Ok(())
         }
@@ -273,7 +284,12 @@ async fn run_async(
             let parsed_args: Value = serde_json::from_str(&tool_args)
                 .map_err(|e| anyhow::anyhow!("invalid JSON for --args: {e}"))?;
             let body = build_tool_call_body(&tool, parsed_args);
-            let resp = client.post(&format!("/api/mcp/{name}/call"), &body).await?;
+            let resp = client
+                .post(
+                    &format!("/api/agents/{}/mcp/{name}/call", client.agent_id()),
+                    &body,
+                )
+                .await?;
             print_value(&resp, format);
             Ok(())
         }
@@ -285,7 +301,7 @@ async fn run_async(
             shared,
         } => {
             let secret = read_secret(stdin, from_env.as_deref())?;
-            let endpoint = mcp_config_path(shared, &name);
+            let endpoint = mcp_config_path(client.agent_id(), shared, &name);
             let current = client.get(&endpoint).await?;
             let body = build_secret_update_body(&current, &path, Value::String(secret))?;
             let resp = client.put(&endpoint, &body).await?;
@@ -299,7 +315,13 @@ async fn run_async(
             timeout,
         } => login(&client, format, &name, &scope, &client_id, timeout).await,
         McpCommands::Logout { name } => {
-            let resp = match client.delete(&format!("/api/mcp/oauth/{name}")).await {
+            let resp = match client
+                .delete(&format!(
+                    "/api/agents/{}/mcp/oauth/{name}",
+                    client.agent_id()
+                ))
+                .await
+            {
                 Ok(resp) => resp,
                 Err(error) if error_status(&error) == Some(StatusCode::NOT_FOUND) => {
                     serde_json::json!({"changed": false, "message": "MCP client not found"})
@@ -375,7 +397,9 @@ async fn list_clients(
     format: OutputFormat,
     shared: bool,
 ) -> anyhow::Result<()> {
-    let resp = client.get(mcp_collection_path(shared)).await?;
+    let resp = client
+        .get(&mcp_collection_path(client.agent_id(), shared))
+        .await?;
     match format {
         OutputFormat::Json => crate::output::print_json(&resp),
         OutputFormat::Human => {
@@ -549,9 +573,13 @@ async fn import_clients(
             if let Some(obj) = update.as_object_mut() {
                 obj.remove("key");
             }
-            client.put(&mcp_config_path(shared, &name), &update).await?
+            client
+                .put(&mcp_config_path(client.agent_id(), shared, &name), &update)
+                .await?
         } else {
-            client.post(mcp_collection_path(shared), &body).await?
+            client
+                .post(&mcp_collection_path(client.agent_id(), shared), &body)
+                .await?
         };
         results.push(serde_json::json!({
             "name": name,
@@ -622,7 +650,9 @@ async fn configured_client_names(
     client: &ApiClient,
     shared: bool,
 ) -> anyhow::Result<BTreeSet<String>> {
-    let response = client.get(mcp_collection_path(shared)).await?;
+    let response = client
+        .get(&mcp_collection_path(client.agent_id(), shared))
+        .await?;
     Ok(response
         .as_array()
         .into_iter()
@@ -639,7 +669,7 @@ async fn set_enabled(
     shared: bool,
     enabled: bool,
 ) -> anyhow::Result<()> {
-    let endpoint = mcp_config_path(shared, name);
+    let endpoint = mcp_config_path(client.agent_id(), shared, name);
     let current = client.get(&endpoint).await?;
     if current.get("enabled").and_then(Value::as_bool) == Some(enabled) {
         print_value(
@@ -655,7 +685,10 @@ async fn set_enabled(
             .await?
     } else {
         client
-            .patch(&format!("/api/mcp/{name}/toggle"), &serde_json::json!({}))
+            .patch(
+                &format!("/api/agents/{}/mcp/{name}/toggle", client.agent_id()),
+                &serde_json::json!({}),
+            )
             .await?
     };
     print_value(
@@ -677,7 +710,7 @@ async fn uninstall(
     shared: bool,
     yes: bool,
 ) -> anyhow::Result<()> {
-    let endpoint = mcp_config_path(shared, name);
+    let endpoint = mcp_config_path(client.agent_id(), shared, name);
     match client.get(&endpoint).await {
         Ok(_) => {}
         Err(error) if error_status(&error) == Some(StatusCode::NOT_FOUND) => {
@@ -711,7 +744,7 @@ async fn login(
 ) -> anyhow::Result<()> {
     let started = client
         .post(
-            &format!("/api/mcp/oauth/start/{name}"),
+            &format!("/api/agents/{}/mcp/oauth/start/{name}", client.agent_id()),
             &serde_json::json!({
                 "scope": scope,
                 "client_id": client_id,
@@ -726,7 +759,12 @@ async fn login(
 
     let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     loop {
-        let status = client.get(&format!("/api/mcp/oauth/status/{name}")).await?;
+        let status = client
+            .get(&format!(
+                "/api/agents/{}/mcp/oauth/status/{name}",
+                client.agent_id()
+            ))
+            .await?;
         if status
             .get("authorized")
             .and_then(Value::as_bool)
@@ -814,19 +852,19 @@ fn parse_key_value(raw: &str) -> Result<(String, String), String> {
     Ok((key.to_string(), value.to_string()))
 }
 
-fn mcp_collection_path(shared: bool) -> &'static str {
+fn mcp_collection_path(agent_id: &str, shared: bool) -> String {
     if shared {
-        "/api/shared-mcp"
+        "/api/shared-mcp".to_string()
     } else {
-        "/api/mcp"
+        format!("/api/agents/{agent_id}/mcp")
     }
 }
 
-pub fn mcp_config_path(shared: bool, client_key: &str) -> String {
+pub fn mcp_config_path(agent_id: &str, shared: bool, client_key: &str) -> String {
     if shared {
         format!("/api/shared-mcp/{client_key}")
     } else {
-        format!("/api/mcp/{client_key}")
+        format!("/api/agents/{agent_id}/mcp/{client_key}")
     }
 }
 
