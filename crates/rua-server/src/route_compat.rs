@@ -17,18 +17,6 @@ pub struct CompatRouteEntry {
 
 pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
     CompatRouteEntry {
-        surface: "security_approvals",
-        status: CompatRouteStatus::Active,
-        compat_routes: &[
-            "/api/security/request-approval",
-            "/api/security/pending-approvals/**",
-            "/api/security/approvals/**",
-        ],
-        canonical_routes: &["/api/approvals/**", "/api/approval-stream/**"],
-        retention_reason: "Pre-REST approval clients call security-prefixed approval routes; handlers delegate to the approval authority path.",
-        exit_condition: "Remove after approval clients and contract_approval_http use only RESTful approval routes.",
-    },
-    CompatRouteEntry {
         surface: "dingtalk_webhook",
         status: CompatRouteStatus::Active,
         compat_routes: &["/api/dingtalk/webhook/**"],

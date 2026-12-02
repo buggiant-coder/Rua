@@ -58,6 +58,21 @@ fn build_app_from_parts(tmp: TempDir, state: AppState) -> TestApp {
     }
 }
 
+/// Build the complete server router so route-retirement contract tests exercise
+/// the real fallback behavior instead of only the approval endpoint subtree.
+pub fn build_full_app() -> TestApp {
+    let tmp = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed default workspace");
+    let mut state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Test);
+    state.auth = std::sync::Arc::new(rua_server::auth::AuthService::new_disabled());
+    let app = rua_server::router::build_app(state.clone(), None);
+    TestApp {
+        app,
+        state,
+        _tmp: tmp,
+    }
+}
+
 pub async fn collect_v4_changes(state: &AppState) -> Vec<rua_sync::opaque_replica_log::SyncChange> {
     let (sync_doc, blobs_store) = {
         let guard = state.sync_node.lock().await;
