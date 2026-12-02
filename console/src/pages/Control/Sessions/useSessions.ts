@@ -94,11 +94,7 @@ export function useSessions(
 
   const updateSession = async (chatId: string, values: ChatUpdateRequest) => {
     try {
-      const result = projectId
-        ? await projectChatsApi.updateChat(projectId, chatId, {
-            name: values.name,
-          })
-        : await api.updateChat(chatId, values, selectedAgent);
+      const result = await api.updateChat(chatId, values);
       setSessions((items) =>
         items.map((s) => (s.id === chatId ? (result as Session) : s)),
       );
@@ -114,8 +110,7 @@ export function useSessions(
 
   const deleteSession = async (chatId: string) => {
     try {
-      if (projectId) await projectChatsApi.deleteChat(projectId, chatId);
-      else await api.deleteChat(chatId, selectedAgent);
+      await api.deleteChat(chatId);
       invalidateNavigation(chatId);
       await refreshAfterDelete(1);
       toast.success(t("sessions.deleteSuccess"));
@@ -132,9 +127,7 @@ export function useSessions(
       let deletedCount: number;
       if (projectId) {
         const results = await Promise.allSettled(
-          chatIds.map((chatId) =>
-            projectChatsApi.deleteChat(projectId, chatId),
-          ),
+          chatIds.map((chatId) => api.deleteChat(chatId)),
         );
         deletedCount = results.filter(
           (result) => result.status === "fulfilled",
@@ -149,7 +142,7 @@ export function useSessions(
           return false;
         }
       } else {
-        const result = await api.batchDeleteChats(chatIds, selectedAgent);
+        const result = await api.batchDeleteChats(chatIds);
         deletedCount = result.deleted_count ?? chatIds.length;
         if (deletedCount > 0 && chatIds.length > 0)
           invalidateNavigation(chatIds[0]);

@@ -3661,11 +3661,10 @@ describe("OwnedConversationSurface", () => {
         return;
       }
       await waitFor(() =>
-        expect(mockStopChat).toHaveBeenCalledWith(
-          "chat-1",
-          { turn_id: "turn-stop", authority_epoch: "epoch-stop" },
-          "default",
-        ),
+        expect(mockStopChat).toHaveBeenCalledWith("chat-1", {
+          turn_id: "turn-stop",
+          authority_epoch: "epoch-stop",
+        }),
       );
       if (outcome !== "accepted") {
         expect(

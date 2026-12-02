@@ -110,9 +110,14 @@ function chat(id: string, name = id, pinned = false): ChatSpec {
   };
 }
 const savedHeaders = new Map<string, ChatSpec>();
-const emptySearch: ChatSearchResponse = { results: [], offset: 0, limit: 20, total: 0, next_offset: null };
-const standaloneMetadata = vi.fn<typeof chatApi.getMetadata>();
-
+const archivedMetadata = vi.fn<typeof chatApi.getMetadata>();
+const emptySearch: ChatSearchResponse = {
+  results: [],
+  offset: 0,
+  limit: 20,
+  total: 0,
+  next_offset: null,
+};
 function savedPath(
   id: string,
   projectId: string | null = null,
@@ -127,9 +132,12 @@ function savedPath(
 }
 
 function archiveApi(kind: "agent" | "project") {
-  return kind === "project"
-    ? projectChatsApi
-    : { ...chatApi, getMetadata: standaloneMetadata };
+  return {
+    getMetadata: archivedMetadata,
+    updateChat: chatApi.updateChat,
+    listChats:
+      kind === "project" ? projectChatsApi.listChats : chatApi.listChats,
+  };
 }
 
 function deferred<T>() {
@@ -180,18 +188,17 @@ beforeEach(() => {
     data: [chat(`${id}-current`, `${id} chat`)],
     total: 1,
   }));
-  standaloneMetadata.mockReset().mockRejectedValue(new Error("Chat not found"));
-  vi.mocked(chatApi.getMetadata).mockImplementation(
-    async (id, agentId, options) => {
-      if (options?.signal) return standaloneMetadata(id, agentId, options);
-      const header = savedHeaders.get(id);
-      if (!header) throw new Error("Chat not found");
-      return header;
-    },
-  );
-  vi.mocked(projectChatsApi.getMetadata).mockRejectedValue(
-    new Error("Chat not found"),
-  );
+  archivedMetadata.mockReset().mockImplementation(async (id) => {
+    const header = savedHeaders.get(id);
+    if (!header) throw new Error("Chat not found");
+    return header;
+  });
+  vi.mocked(chatApi.getMetadata).mockImplementation(async (id, options) => {
+    if (options?.signal) return archivedMetadata(id, options);
+    const header = savedHeaders.get(id);
+    if (!header) throw new Error("Chat not found");
+    return header;
+  });
   vi.mocked(chatApi.searchChats).mockResolvedValue(emptySearch);
   vi.mocked(projectChatsApi.searchChats).mockResolvedValue(emptySearch);
 });
@@ -209,7 +216,10 @@ describe("ConversationNavigation", () => {
     vi.mocked(projectsApi.list).mockResolvedValue([project("replicated")]);
     act(() => window.dispatchEvent(new Event("rua:foreground")));
     expect(
-      await screen.findByRole("button", { name: "Project replicated", exact: true }),
+      await screen.findByRole("button", {
+        name: "Project replicated",
+        exact: true,
+      }),
     ).toBeInTheDocument();
   });
 
@@ -227,7 +237,10 @@ describe("ConversationNavigation", () => {
       vi.mocked(projectsApi.list).mockResolvedValue([project("replicated")]);
       act(() => vi.advanceTimersByTime(10000));
       expect(
-        await screen.findByRole("button", { name: "Project replicated", exact: true }),
+        await screen.findByRole("button", {
+          name: "Project replicated",
+          exact: true,
+        }),
       ).toBeInTheDocument();
       view.unmount();
     } finally {
@@ -264,19 +277,30 @@ describe("ConversationNavigation", () => {
   it("refreshes conversations replicated into an already expanded project", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     try {
-      vi.mocked(projectChatsApi.listChats).mockResolvedValue({ data: [], total: 0 });
+      vi.mocked(projectChatsApi.listChats).mockResolvedValue({
+        data: [],
+        total: 0,
+      });
       const view = render(
         <ConversationNavigation
           location={{ pathname: savedPath("one-current", "one"), search: "" }}
           onNavigate={vi.fn()}
         />,
       );
-      await waitFor(() => expect(projectChatsApi.listChats).toHaveBeenCalledTimes(1));
+      await waitFor(() =>
+        expect(projectChatsApi.listChats).toHaveBeenCalledTimes(1),
+      );
       vi.mocked(projectChatsApi.listChats).mockResolvedValue({
-        data: [chat("remote", "Synced conversation")], total: 1,
+        data: [chat("remote", "Synced conversation")],
+        total: 1,
       });
       act(() => vi.advanceTimersByTime(10000));
-      expect(await screen.findByRole("button", { name: "Synced conversation", exact: true })).toBeInTheDocument();
+      expect(
+        await screen.findByRole("button", {
+          name: "Synced conversation",
+          exact: true,
+        }),
+      ).toBeInTheDocument();
       view.unmount();
     } finally {
       vi.useRealTimers();
@@ -359,7 +383,7 @@ describe("ConversationNavigation", () => {
   });
 
   it("retains the current archived row while refreshing its loaded group", async () => {
-    vi.mocked(projectChatsApi.getMetadata).mockResolvedValue({
+    vi.mocked(archivedMetadata).mockResolvedValue({
       ...chat("archive", "Open archive"),
       archived: true,
     });
@@ -720,7 +744,7 @@ describe("ConversationNavigation", () => {
         />,
       );
       await waitFor(() => expect(api.getMetadata).toHaveBeenCalledOnce());
-      const options = vi.mocked(api.getMetadata).mock.calls[0][2];
+      const options = vi.mocked(api.getMetadata).mock.calls[0][1];
       rerender(
         <ConversationNavigation
           location={{
@@ -810,7 +834,7 @@ describe("ConversationNavigation", () => {
 
   it("does not overwrite a newer restore update with stale archive metadata", async () => {
     const snapshot = { ...chat("archive", "Archived chat"), archived: true };
-    vi.mocked(projectChatsApi.getMetadata).mockResolvedValueOnce(snapshot);
+    vi.mocked(archivedMetadata).mockResolvedValueOnce(snapshot);
     render(
       <ConversationNavigation
         location={{ pathname: savedPath("archive", "one"), search: "" }}
@@ -819,15 +843,13 @@ describe("ConversationNavigation", () => {
     );
     await screen.findByText("Archived chat");
     const response = deferred<ChatSpec>();
-    vi.mocked(projectChatsApi.getMetadata).mockReturnValue(response.promise);
+    vi.mocked(archivedMetadata).mockReturnValue(response.promise);
     const address = {
       chatId: "archive",
     };
     act(() => invalidateConversationNavigation(address));
     await waitFor(() =>
-      expect(
-        vi.mocked(projectChatsApi.getMetadata).mock.calls.length,
-      ).toBeGreaterThan(1),
+      expect(vi.mocked(archivedMetadata).mock.calls.length).toBeGreaterThan(1),
     );
     act(() => {
       beginConversationMetadataUpdate(address, snapshot, { archived: false });
@@ -1147,7 +1169,9 @@ describe("ConversationNavigation", () => {
     fireEvent.click(
       within(region).getByRole("button", { name: /Actions for/ }),
     );
-    await screen.findByRole("menuitem", {name: "navigation.manageConversations"});
+    await screen.findByRole("menuitem", {
+      name: "navigation.manageConversations",
+    });
     expect(
       screen.queryByRole("menuitem", { name: "common.rename" }),
     ).not.toBeInTheDocument();

@@ -41,26 +41,19 @@ export function projectConversationTarget(
   return { projectId };
 }
 
-function conversationPath(
-  _target: ConversationApiTarget,
-  chatId: string,
-): string {
+function conversationPath(chatId: string): string {
   return `/chats/${encodeURIComponent(chatId)}`;
 }
 
 export const conversationApi = {
-  previewConfiguration: (target: ConversationApiTarget, chatId: string) =>
+  previewConfiguration: (chatId: string) =>
     request<ChatConfigurationPreview>(
-      `${conversationPath(target, chatId)}/configuration`,
+      `${conversationPath(chatId)}/configuration`,
     ),
 
-  applyConfiguration: (
-    target: ConversationApiTarget,
-    chatId: string,
-    preview: ChatConfigurationPreview,
-  ) =>
+  applyConfiguration: (chatId: string, preview: ChatConfigurationPreview) =>
     request<ChatConfigurationPreview>(
-      `${conversationPath(target, chatId)}/configuration`,
+      `${conversationPath(chatId)}/configuration`,
       {
         method: "PUT",
         body: JSON.stringify({
@@ -69,6 +62,7 @@ export const conversationApi = {
         }),
       },
     ),
+
   submit: (
     chatId: string,
     body: Record<string, unknown>,
@@ -102,80 +96,46 @@ export const conversationApi = {
   getHistory: (chatId: string, options?: GetChatOptions) =>
     chatApi.getChat(chatId, options),
 
-  updateModel: (
-    target: ConversationApiTarget,
-    chatId: string,
-    model: ModelSlot,
-  ) => chatApi.updateChat(chatId, { model }, target.agentId),
+  updateModel: (chatId: string, model: ModelSlot) =>
+    chatApi.updateChat(chatId, { model }),
 
-  getRunningConfig: (target: ConversationApiTarget, chatId: string) =>
-    chatApi.getRunningConfig(chatId, target.agentId),
+  getRunningConfig: (chatId: string) => chatApi.getRunningConfig(chatId),
 
-  updateRunningConfig: (
-    target: ConversationApiTarget,
-    chatId: string,
-    config: ChatRunningConfig,
-  ) => chatApi.updateRunningConfig(chatId, config, target.agentId),
+  updateRunningConfig: (chatId: string, config: ChatRunningConfig) =>
+    chatApi.updateRunningConfig(chatId, config),
 
-  persistAcpHistoryPreview: (
-    target: ConversationApiTarget,
-    chatId: string,
-    body: AcpHistoryPreviewRequest,
-  ) => chatApi.persistAcpHistoryPreview(chatId, body, target.agentId),
+  persistAcpHistoryPreview: (chatId: string, body: AcpHistoryPreviewRequest) =>
+    chatApi.persistAcpHistoryPreview(chatId, body),
 
-  stopChat: (
-    target: ConversationApiTarget,
-    chatId: string,
-    body: StopChatRequest,
-  ) => chatApi.stopChat(chatId, body, target.agentId),
+  stopChat: (chatId: string, body: StopChatRequest) =>
+    chatApi.stopChat(chatId, body),
 
-  selectVariant: (
-    target: ConversationApiTarget,
-    chatId: string,
-    turnId: string,
-    variantId: string,
-  ) => chatApi.selectVariant(chatId, turnId, variantId, target.agentId),
+  selectVariant: (chatId: string, turnId: string, variantId: string) =>
+    chatApi.selectVariant(chatId, turnId, variantId),
 
-  rollback: (
-    target: ConversationApiTarget,
-    chatId: string,
-    body: { before_turn_id: string },
-  ) => chatApi.rollback(chatId, body, target.agentId),
+  rollback: (chatId: string, body: { before_turn_id: string }) =>
+    chatApi.rollback(chatId, body),
 
-  getProjectionExclusions: (target: ConversationApiTarget, chatId: string) =>
-    chatApi.getProjectionExclusions(chatId, target.agentId),
+  getProjectionExclusions: (chatId: string) =>
+    chatApi.getProjectionExclusions(chatId),
 
-  updateProjectionExclusions: (
-    target: ConversationApiTarget,
-    chatId: string,
-    messageIds: string[],
-  ) => chatApi.updateProjectionExclusions(chatId, messageIds, target.agentId),
+  updateProjectionExclusions: (chatId: string, messageIds: string[]) =>
+    chatApi.updateProjectionExclusions(chatId, messageIds),
 
-  branch: (
-    target: ConversationApiTarget,
-    chatId: string,
-    body: { before_turn_id: string },
-  ) => chatApi.branch(chatId, body, target.agentId),
+  branch: (chatId: string, body: { before_turn_id: string }) =>
+    chatApi.branch(chatId, body),
 
   sendNowQueuedInput: (
-    target: ConversationApiTarget,
     chatId: string,
     inputId: string,
     body: QueueInputSendNowRequest,
-  ) => chatApi.sendNowQueuedInput(chatId, inputId, body, target.agentId),
+  ) => chatApi.sendNowQueuedInput(chatId, inputId, body),
 
-  deleteQueuedInput: (
-    target: ConversationApiTarget,
-    chatId: string,
-    inputId: string,
-  ) => chatApi.deleteQueuedInput(chatId, inputId, target.agentId),
+  deleteQueuedInput: (chatId: string, inputId: string) =>
+    chatApi.deleteQueuedInput(chatId, inputId),
 
-  editQueuedInput: (
-    target: ConversationApiTarget,
-    chatId: string,
-    inputId: string,
-    message: string,
-  ) => chatApi.editQueuedInput(chatId, inputId, message, target.agentId),
+  editQueuedInput: (chatId: string, inputId: string, message: string) =>
+    chatApi.editQueuedInput(chatId, inputId, message),
 
   getApprovalSnapshot: consoleApi.getApprovalSnapshot,
   decideApproval: consoleApi.decideApproval,
@@ -201,23 +161,14 @@ export const conversationApi = {
       targetDeviceId,
     ),
 
-  enterAcp: (
-    target: ConversationApiTarget,
-    chatId: string,
-    body: ACPChatEnterRequest,
-  ) => acpApi.enterChat(target.agentId, chatId, body),
+  enterAcp: (chatId: string, body: ACPChatEnterRequest) =>
+    acpApi.enterChat(chatId, body),
 
-  exitAcp: (
-    target: ConversationApiTarget,
-    chatId: string,
-    targetDeviceId?: string | null,
-  ) => acpApi.exitChat(target.agentId, chatId, targetDeviceId),
+  exitAcp: (chatId: string, targetDeviceId?: string | null) =>
+    acpApi.exitChat(chatId, targetDeviceId),
 
-  getAcpStatus: (
-    target: ConversationApiTarget,
-    chatId: string,
-    targetDeviceId?: string | null,
-  ) => acpApi.chatStatus(target.agentId, chatId, targetDeviceId),
+  getAcpStatus: (chatId: string, targetDeviceId?: string | null) =>
+    acpApi.chatStatus(chatId, targetDeviceId),
 
   getAcpPermissionSnapshot: acpApi.getPermissionSnapshot,
   decideAcpPermission: acpApi.decidePermission,

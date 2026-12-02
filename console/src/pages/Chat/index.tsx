@@ -452,7 +452,7 @@ export function ChatOptionsModal({
       return;
     }
     conversationApi
-      .getRunningConfig(conversationTarget, chatId)
+      .getRunningConfig(chatId)
       .then((config) => {
         if (cancelled) return;
         setDraft(config);
@@ -563,11 +563,7 @@ export function ChatOptionsModal({
     }
     setSaving(true);
     try {
-      const updated = await conversationApi.updateRunningConfig(
-        conversationTarget,
-        chatId,
-        draft,
-      );
+      const updated = await conversationApi.updateRunningConfig(chatId, draft);
       setDraft(updated);
       toast.success(t("chat.options.saveSuccess"));
       onClose();
@@ -585,7 +581,7 @@ export function ChatOptionsModal({
     setApplyingDefaults(true);
     try {
       const [current, defaults] = await Promise.all([
-        conversationApi.getRunningConfig(conversationTarget, chatId),
+        conversationApi.getRunningConfig(chatId),
         agentsApi.getAgentChatRunningDefaults(selectedAgent),
       ]);
       const changes = configurationChanges(current, defaults);
@@ -614,7 +610,6 @@ export function ChatOptionsModal({
       });
       if (!confirmed) return;
       const config = await conversationApi.updateRunningConfig(
-        conversationTarget,
         chatId,
         defaults,
       );
@@ -946,7 +941,7 @@ export function AgentChatPage({
     setResourcePolicyLoading(true);
     setResourcePolicyError(null);
     projectChatsApi
-      .getResourcePolicy(projectId, effectiveChatId)
+      .getResourcePolicy(effectiveChatId)
       .then((policy) => {
         if (!cancelled) setResourcePolicy(policy);
       })
@@ -1427,11 +1422,7 @@ export function AgentChatPage({
       setCurrentChatTitle(trimmed);
     }
     try {
-      const updated = await chatApi.updateChat(
-        chat.id,
-        { name: trimmed },
-        selectedAgent,
-      );
+      const updated = await chatApi.updateChat(chat.id, { name: trimmed });
       const persistedName = updated.name?.trim() || "";
       invalidateConversationNavigation(
         { chatId: chat.id },
@@ -1477,14 +1468,10 @@ export function AgentChatPage({
       items.map((item) => (item.id === chat.id ? optimistic : item)),
     );
     try {
-      const updated = await chatApi.updateChat(
-        chat.id,
-        {
-          pinned: optimistic.pinned,
-          pin_order: optimistic.pin_order,
-        },
-        selectedAgent,
-      );
+      const updated = await chatApi.updateChat(chat.id, {
+        pinned: optimistic.pinned,
+        pin_order: optimistic.pin_order,
+      });
       invalidateConversationNavigation(
         { chatId: chat.id },
         false,
@@ -1529,11 +1516,9 @@ export function AgentChatPage({
       ),
     );
     try {
-      const updated = await chatApi.updateChat(
-        chat.id,
-        { tag: optimisticTag },
-        selectedAgent,
-      );
+      const updated = await chatApi.updateChat(chat.id, {
+        tag: optimisticTag,
+      });
       invalidateConversationNavigation(
         { chatId: chat.id },
         false,
@@ -1572,11 +1557,9 @@ export function AgentChatPage({
     if (pendingArchiveChatIds.has(chat.id)) return;
     setPendingArchiveChatIds((current) => new Set(current).add(chat.id));
     try {
-      const updated = await chatApi.updateChat(
-        chat.id,
-        { archived: !chat.archived },
-        selectedAgent,
-      );
+      const updated = await chatApi.updateChat(chat.id, {
+        archived: !chat.archived,
+      });
       publishConversationMetadata(
         { chatId: chat.id },
         updated,
@@ -1627,7 +1610,7 @@ export function AgentChatPage({
     });
     if (!ok) return;
     try {
-      await chatApi.deleteChat(chat.id, selectedAgent);
+      await chatApi.deleteChat(chat.id);
       invalidateConversationNavigation(
         { chatId: chat.id },
         false,
@@ -1831,7 +1814,6 @@ export function AgentChatPage({
       const updated = await chatApi.setAuthorityPlacement(
         chatIdForUpdate,
         position,
-        selectedAgent,
       );
       if (mutationSeq !== authorityPlacementMutationSeqRef.current) return;
       const nextMeta = updated.meta ?? {};
@@ -2097,7 +2079,6 @@ export function AgentChatPage({
             <LlmDebugCaptureControl
               agentId={selectedAgent}
               chatId={effectiveChatId}
-              projectId={projectId ?? undefined}
             />
           ) : null
         }
@@ -2164,9 +2145,8 @@ export function AgentChatPage({
                 const chatIdForExit = effectiveChatId;
                 if (!chatIdForExit) return;
                 const exit = projectId
-                  ? conversationApi.exitAcp(conversationTarget, chatIdForExit)
+                  ? conversationApi.exitAcp(chatIdForExit)
                   : acpApi.exitChat(
-                      selectedAgent,
                       chatIdForExit,
                       currentAcpStatus.target_device_id ??
                         authorityPlacementDeviceId,
@@ -2246,7 +2226,6 @@ export function AgentChatPage({
                 chatId={effectiveChatId}
                 chatModel={activeChatModel}
                 draftSelection={conversationLazy}
-                target={conversationTarget}
                 onChatModelChange={handleChatModelChange}
               />
             }
@@ -2517,7 +2496,6 @@ export function AgentChatPage({
         open={acpEnterOpen}
         onClose={() => setACPEnterOpen(false)}
         agentId={selectedAgent}
-        target={conversationTarget}
         chatId={effectiveChatId}
         targetDeviceId={authorityPlacementDeviceId}
         defaultCwd={currentAcpStatus?.workspace_dir}

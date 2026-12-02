@@ -97,7 +97,7 @@ beforeEach(() => {
 
 describe("ConversationRow deletion", () => {
   it("confirms newly busy project work before using force", async () => {
-    vi.mocked(projectChatsApi.deleteChat)
+    vi.mocked(chatApi.deleteChat)
       .mockRejectedValueOnce(
         new Error("Project Chat has active or pending work"),
       )
@@ -111,31 +111,25 @@ describe("ConversationRow deletion", () => {
     await waitFor(() =>
       expect(props.onNavigate).toHaveBeenCalledWith("/chats/remaining"),
     );
-    expect(projectChatsApi.deleteChat).toHaveBeenNthCalledWith(
-      1,
-      "project-one",
-      exampleChat.id,
-      false,
-    );
+    expect(chatApi.deleteChat).toHaveBeenNthCalledWith(1, exampleChat.id, {
+      force: false,
+    });
     expect(Modal.confirm).toHaveBeenCalledTimes(2);
-    expect(projectChatsApi.deleteChat).toHaveBeenNthCalledWith(
-      2,
-      "project-one",
-      exampleChat.id,
-      true,
-    );
+    expect(chatApi.deleteChat).toHaveBeenNthCalledWith(2, exampleChat.id, {
+      force: true,
+    });
   });
   it("does not force deletion when the busy confirmation is cancelled", async () => {
     vi.mocked(Modal.confirm)
       .mockResolvedValueOnce(true)
       .mockResolvedValueOnce(false);
-    vi.mocked(projectChatsApi.deleteChat).mockRejectedValueOnce(
+    vi.mocked(chatApi.deleteChat).mockRejectedValueOnce(
       new Error("Project Chat has active or pending work"),
     );
     const props = show();
     await clickDelete();
     await waitFor(() => expect(Modal.confirm).toHaveBeenCalledTimes(2));
-    expect(projectChatsApi.deleteChat).toHaveBeenCalledTimes(1);
+    expect(chatApi.deleteChat).toHaveBeenCalledTimes(1);
     expect(props.onRemoved).not.toHaveBeenCalled();
   });
   it("does not navigate back if the user changes scope while deletion is pending", async () => {
@@ -144,11 +138,11 @@ describe("ConversationRow deletion", () => {
       chat_id: string;
       was_busy: boolean;
     }>();
-    vi.mocked(projectChatsApi.deleteChat).mockReturnValue(result.promise);
+    vi.mocked(chatApi.deleteChat).mockReturnValue(result.promise);
     let current: ConversationAddress = address;
     const props = show({ getCurrentAddress: () => current });
     await clickDelete();
-    await waitFor(() => expect(projectChatsApi.deleteChat).toHaveBeenCalled());
+    await waitFor(() => expect(chatApi.deleteChat).toHaveBeenCalled());
     current = { chatId: "other-chat" };
     await act(async () =>
       result.resolve({
@@ -169,7 +163,6 @@ describe("ConversationRow deletion", () => {
     expect(action).toHaveAttribute("aria-disabled", "true");
     fireEvent.click(action);
     expect(Modal.confirm).not.toHaveBeenCalled();
-    expect(projectChatsApi.deleteChat).not.toHaveBeenCalled();
     expect(chatApi.deleteChat).not.toHaveBeenCalled();
   });
 });
@@ -206,8 +199,7 @@ describe.each(groups)("%s sidebar metadata", (kind) => {
   };
   const list =
     kind === "project" ? projectChatsApi.listChats : chatApi.listChats;
-  const update =
-    kind === "project" ? projectChatsApi.updateChat : chatApi.updateChat;
+  const update = chatApi.updateChat;
   it("shows a tag immediately and retains the acknowledged value over a stale reload", async () => {
     const pending = deferred<ChatSpec>();
     vi.mocked(list).mockResolvedValue({ data: [chat], total: 1 });

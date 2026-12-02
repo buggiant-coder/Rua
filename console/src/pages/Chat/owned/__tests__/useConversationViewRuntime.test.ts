@@ -3344,7 +3344,6 @@ describe("useConversationViewRuntime", () => {
       expect(chatApiMock.deleteQueuedInput).toHaveBeenCalledWith(
         "chat-1",
         "input-1",
-        "agent-a",
       );
       expect(result.current.queuedSubmissions).toHaveLength(0);
     });
@@ -3410,7 +3409,6 @@ describe("useConversationViewRuntime", () => {
       "chat-1",
       "input-1",
       "edited server queued",
-      "agent-a",
     );
     await waitFor(() => {
       expect(result.current.queuedSubmissions[0].text).toBe(
@@ -3934,7 +3932,6 @@ describe("useConversationViewRuntime", () => {
       expect.objectContaining({
         authority_epoch: "0000000000000001000000000000000000000000",
       }),
-      "agent-a",
     );
     expect(
       (fetch as ReturnType<typeof vi.fn>).mock.calls.filter(([url]) =>
@@ -4022,7 +4019,6 @@ describe("useConversationViewRuntime", () => {
       expect.objectContaining({
         authority_epoch: "0000000000000001000000000000000000000000",
       }),
-      "agent-a",
     );
 
     chatApiMock.getChat.mockResolvedValueOnce({
@@ -4232,7 +4228,6 @@ describe("useConversationViewRuntime", () => {
       expect.objectContaining({
         authority_epoch: "0000000000000001000000000000000000000000",
       }),
-      "agent-a",
     );
   });
 
@@ -4383,7 +4378,6 @@ describe("useConversationViewRuntime", () => {
       expect.objectContaining({
         authority_epoch: "0000000000000001000000000000000000000000",
       }),
-      "agent-a",
     );
   });
 
@@ -5169,7 +5163,6 @@ describe("useConversationViewRuntime", () => {
       expect.objectContaining({
         authority_epoch: "0000000000000001000000000000000000000000",
       }),
-      "agent-a",
     );
     firstStream.close();
     await act(async () => {
@@ -5244,14 +5237,10 @@ describe("useConversationViewRuntime", () => {
       await result.current.stop();
     });
 
-    expect(chatApiMock.stopChat).toHaveBeenCalledWith(
-      "chat-1",
-      {
-        turn_id: "turn-stop",
-        authority_epoch: "0000000000000001000000000000000000000000",
-      },
-      "agent-a",
-    );
+    expect(chatApiMock.stopChat).toHaveBeenCalledWith("chat-1", {
+      turn_id: "turn-stop",
+      authority_epoch: "0000000000000001000000000000000000000000",
+    });
     expect(chatApiMock.getChat).toHaveBeenCalledTimes(1);
   });
 
@@ -5476,14 +5465,10 @@ describe("useConversationViewRuntime", () => {
       await result.current.stop();
     });
 
-    expect(chatApiMock.stopChat).toHaveBeenCalledWith(
-      "chat-1",
-      {
-        turn_id: "turn-stop",
-        authority_epoch: "0000000000000001000000000000000000000000",
-      },
-      "agent-a",
-    );
+    expect(chatApiMock.stopChat).toHaveBeenCalledWith("chat-1", {
+      turn_id: "turn-stop",
+      authority_epoch: "0000000000000001000000000000000000000000",
+    });
     expect(isTurnActive(result)).toBe(true);
     expect(JSON.stringify(result.current.history?.messages)).not.toContain(
       "<turn_aborted>",
@@ -5596,14 +5581,10 @@ describe("useConversationViewRuntime", () => {
       await result.current.stop();
     });
 
-    expect(chatApiMock.stopChat).toHaveBeenCalledWith(
-      "chat-1",
-      {
-        turn_id: "turn-project-stop",
-        authority_epoch: "0000000000000001000000000000000000000000",
-      },
-      "agent-a",
-    );
+    expect(chatApiMock.stopChat).toHaveBeenCalledWith("chat-1", {
+      turn_id: "turn-project-stop",
+      authority_epoch: "0000000000000001000000000000000000000000",
+    });
     expect(isTurnActive(result)).toBe(true);
     expect(JSON.stringify(result.current.history?.messages)).not.toContain(
       "<turn_aborted>",
@@ -5821,7 +5802,6 @@ describe("useConversationViewRuntime", () => {
           text: "previous ACP transcript",
           runner: "codex",
         },
-        "agent-a",
       ),
     );
     await waitFor(() =>
@@ -7767,7 +7747,6 @@ describe("useConversationViewRuntime", () => {
       expect.objectContaining({
         authority_epoch: "0000000000000001000000000000000000000000",
       }),
-      "agent-a",
     );
     expect(result.current.queuedSubmissions).toHaveLength(1);
 
@@ -9735,24 +9714,19 @@ describe("useConversationViewRuntime", () => {
       "chat-1",
       "turn-1",
       "variant-2",
-      "agent-a",
     );
 
     await act(async () => {
       await result.current.rollback("turn-2");
     });
-    expect(chatApiMock.rollback).toHaveBeenCalledWith(
-      "chat-1",
-      { before_turn_id: "turn-2" },
-      "agent-a",
-    );
+    expect(chatApiMock.rollback).toHaveBeenCalledWith("chat-1", {
+      before_turn_id: "turn-2",
+    });
 
     await expect(result.current.branch("turn-2")).resolves.toBe("branch-chat");
-    expect(chatApiMock.branch).toHaveBeenCalledWith(
-      "chat-1",
-      { before_turn_id: "turn-2" },
-      "agent-a",
-    );
+    expect(chatApiMock.branch).toHaveBeenCalledWith("chat-1", {
+      before_turn_id: "turn-2",
+    });
   });
 
   it("applies variant, rollback, and branch actions to the Project Chat ID", async () => {
@@ -9784,18 +9758,13 @@ describe("useConversationViewRuntime", () => {
       "chat-project-1",
       "turn-1",
       "variant-2",
-      "agent-a",
     );
-    expect(chatApiMock.rollback).toHaveBeenCalledWith(
-      "chat-project-1",
-      { before_turn_id: "turn-2" },
-      "agent-a",
-    );
-    expect(chatApiMock.branch).toHaveBeenCalledWith(
-      "chat-project-1",
-      { before_turn_id: "turn-2" },
-      "agent-a",
-    );
+    expect(chatApiMock.rollback).toHaveBeenCalledWith("chat-project-1", {
+      before_turn_id: "turn-2",
+    });
+    expect(chatApiMock.branch).toHaveBeenCalledWith("chat-project-1", {
+      before_turn_id: "turn-2",
+    });
     expect(chatApiMock.getChat).toHaveBeenCalledTimes(2);
   });
 
@@ -10401,24 +10370,20 @@ describe("useConversationViewRuntime", () => {
       "chat-project-1",
       "input-project-1",
       expect.objectContaining({ authority_epoch: "epoch-project-1" }),
-      "agent-a",
     );
     expect(chatApiMock.editQueuedInput).toHaveBeenCalledWith(
       "chat-project-1",
       "input-project-1",
       "edited project input",
-      "agent-a",
     );
     expect(chatApiMock.deleteQueuedInput).toHaveBeenCalledWith(
       "chat-project-1",
       "input-project-1",
-      "agent-a",
     );
-    expect(chatApiMock.stopChat).toHaveBeenCalledWith(
-      "chat-project-1",
-      { turn_id: "turn-project-queue", authority_epoch: "epoch-project-1" },
-      "agent-a",
-    );
+    expect(chatApiMock.stopChat).toHaveBeenCalledWith("chat-project-1", {
+      turn_id: "turn-project-queue",
+      authority_epoch: "epoch-project-1",
+    });
   });
 
   it("uses the existing optimistic Chat history when Project approval fails", async () => {

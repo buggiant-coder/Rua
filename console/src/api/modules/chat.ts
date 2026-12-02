@@ -7,7 +7,6 @@ import type {
   ChatTag,
   ChatHistory,
   ChatAgentState,
-  ChatDeleteResponse,
   ChatUpdateRequest,
   ConversationAuthorityPlacementUpdateRequest,
   AcpHistoryPreviewRequest,
@@ -55,6 +54,15 @@ export type StopChatResult = {
   mode?: "remote_control";
   control?: "remote_stop";
   detail?: string;
+};
+
+export type DeleteChatOptions = { force?: boolean };
+
+export type ChatDeleteResult = {
+  deleted?: boolean;
+  success?: boolean;
+  chat_id?: string;
+  was_busy?: boolean;
 };
 
 export type LlmDebugCaptureStatus = {
@@ -127,16 +135,12 @@ export const chatApi = {
       },
     ),
 
-  getRunningConfig: (chatId: string, _agentId?: string) =>
+  getRunningConfig: (chatId: string) =>
     request<ChatRunningConfig>(
       `/chats/${encodeURIComponent(chatId)}/running-config`,
     ),
 
-  updateRunningConfig: (
-    chatId: string,
-    config: ChatRunningConfig,
-    _agentId?: string,
-  ) =>
+  updateRunningConfig: (chatId: string, config: ChatRunningConfig) =>
     request<ChatRunningConfig>(
       `/chats/${encodeURIComponent(chatId)}/running-config`,
       {
@@ -145,27 +149,27 @@ export const chatApi = {
       },
     ),
 
-  getLlmDebugCapture: (chatId: string, _agentId?: string) =>
+  getLlmDebugCapture: (chatId: string) =>
     request<LlmDebugCaptureStatus>(
       `/chats/${encodeURIComponent(chatId)}/llm-debug-capture`,
     ),
 
-  startLlmDebugCapture: (chatId: string, _agentId?: string) =>
+  startLlmDebugCapture: (chatId: string) =>
     request<LlmDebugCaptureStatus>(
       `/chats/${encodeURIComponent(chatId)}/llm-debug-capture`,
       { method: "POST" },
     ),
 
-  stopLlmDebugCapture: (chatId: string, _agentId?: string) =>
+  stopLlmDebugCapture: (chatId: string) =>
     request<LlmDebugCaptureStatus>(
       `/chats/${encodeURIComponent(chatId)}/llm-debug-capture`,
       { method: "DELETE" },
     ),
 
-  submitPath: (chatId: string, _agentId?: string) =>
+  submitPath: (chatId: string) =>
     `/chats/${encodeURIComponent(chatId)}/console/submit`,
 
-  livePath: (chatId: string, _agentId?: string) =>
+  livePath: (chatId: string) =>
     `/chats/${encodeURIComponent(chatId)}/console/live`,
 
   uploadFile: async (
@@ -243,25 +247,16 @@ export const chatApi = {
   getChat: (chatId: string, options?: GetChatOptions) =>
     request<ChatHistory>(chatHistoryPath(chatId, options)),
 
-  getMetadata: (
-    chatId: string,
-    _agentId?: string,
-    options?: { signal?: AbortSignal },
-  ) =>
+  getMetadata: (chatId: string, options?: { signal?: AbortSignal }) =>
     request<ChatSpec>(`/chats/${encodeURIComponent(chatId)}/metadata`, options),
 
-  updateChat: (chatId: string, chat: ChatUpdateRequest, _agentId?: string) =>
+  updateChat: (chatId: string, chat: ChatUpdateRequest) =>
     request<ChatSpec>(`/chats/${encodeURIComponent(chatId)}`, {
       method: "PUT",
       body: JSON.stringify(chat),
     }),
 
-  selectVariant: (
-    chatId: string,
-    turnId: string,
-    variantId: string,
-    _agentId?: string,
-  ) =>
+  selectVariant: (chatId: string, turnId: string, variantId: string) =>
     request<ChatSpec>(`/chats/${encodeURIComponent(chatId)}`, {
       method: "PUT",
       body: JSON.stringify({
@@ -270,11 +265,7 @@ export const chatApi = {
       }),
     }),
 
-  rollback: (
-    chatId: string,
-    body: { before_turn_id: string },
-    _agentId?: string,
-  ) =>
+  rollback: (chatId: string, body: { before_turn_id: string }) =>
     request<{ chat: ChatSpec; cancelled_tasks: number }>(
       `/chats/${encodeURIComponent(chatId)}/rollback`,
       {
@@ -283,16 +274,12 @@ export const chatApi = {
       },
     ),
 
-  getProjectionExclusions: (chatId: string, _agentId?: string) =>
+  getProjectionExclusions: (chatId: string) =>
     request<{ message_ids: string[] }>(
       `/chats/${encodeURIComponent(chatId)}/projection-exclusions`,
     ),
 
-  updateProjectionExclusions: (
-    chatId: string,
-    messageIds: string[],
-    _agentId?: string,
-  ) =>
+  updateProjectionExclusions: (chatId: string, messageIds: string[]) =>
     request<{ message_ids: string[] }>(
       `/chats/${encodeURIComponent(chatId)}/projection-exclusions`,
       {
@@ -301,11 +288,7 @@ export const chatApi = {
       },
     ),
 
-  branch: (
-    chatId: string,
-    body: { before_turn_id: string },
-    _agentId?: string,
-  ) =>
+  branch: (chatId: string, body: { before_turn_id: string }) =>
     request<{ chat: ChatSpec }>(`/chats/${encodeURIComponent(chatId)}/branch`, {
       method: "POST",
       body: JSON.stringify(body),
@@ -314,7 +297,6 @@ export const chatApi = {
   setAuthorityPlacement: (
     chatId: string,
     position: ConversationAuthorityPlacementUpdateRequest,
-    _agentId?: string,
     model?: ModelSlot,
   ) =>
     request<ChatSpec>(
@@ -328,11 +310,7 @@ export const chatApi = {
       },
     ),
 
-  persistAcpHistoryPreview: (
-    chatId: string,
-    body: AcpHistoryPreviewRequest,
-    _agentId?: string,
-  ) =>
+  persistAcpHistoryPreview: (chatId: string, body: AcpHistoryPreviewRequest) =>
     request<AcpHistoryPreviewResponse>(
       `/chats/${encodeURIComponent(chatId)}/acp-history-preview`,
       {
@@ -341,7 +319,7 @@ export const chatApi = {
       },
     ),
 
-  deleteQueuedInput: (chatId: string, inputId: string, _agentId?: string) =>
+  deleteQueuedInput: (chatId: string, inputId: string) =>
     request<QueueInputDeleteResponse>(
       `/chats/${encodeURIComponent(chatId)}/queue/${encodeURIComponent(
         inputId,
@@ -351,12 +329,7 @@ export const chatApi = {
       },
     ),
 
-  editQueuedInput: (
-    chatId: string,
-    inputId: string,
-    message: string,
-    _agentId?: string,
-  ) =>
+  editQueuedInput: (chatId: string, inputId: string, message: string) =>
     request<QueueInputEditResponse>(
       `/chats/${encodeURIComponent(chatId)}/queue/${encodeURIComponent(
         inputId,
@@ -371,7 +344,6 @@ export const chatApi = {
     chatId: string,
     inputId: string,
     body: QueueInputSendNowRequest,
-    _agentId?: string,
   ) =>
     request<QueueInputSendNowResponse>(
       `/chats/${encodeURIComponent(chatId)}/queue/${encodeURIComponent(
@@ -383,21 +355,21 @@ export const chatApi = {
       },
     ),
 
-  deleteChat: (chatId: string, _agentId?: string) =>
-    request<ChatDeleteResponse>(`/chats/${encodeURIComponent(chatId)}`, {
-      method: "DELETE",
-    }),
+  deleteChat: (chatId: string, options?: DeleteChatOptions) =>
+    request<ChatDeleteResult>(
+      `/chats/${encodeURIComponent(chatId)}${
+        options?.force ? "?force=true" : ""
+      }`,
+      { method: "DELETE" },
+    ),
 
-  updatePinOrder: (
-    items: { id: string; pin_order: number }[],
-    _agentId?: string,
-  ) =>
+  updatePinOrder: (items: { id: string; pin_order: number }[]) =>
     request<{ success: boolean }>(`/chats/pin-order`, {
       method: "PUT",
       body: JSON.stringify(items),
     }),
 
-  batchDeleteChats: (chatIds: string[], _agentId?: string) =>
+  batchDeleteChats: (chatIds: string[]) =>
     request<{ success: boolean; deleted_count: number }>(
       `/chats/batch-delete`,
       {
@@ -406,7 +378,7 @@ export const chatApi = {
       },
     ),
 
-  stopChat: (chatId: string, body: StopChatRequest, _agentId?: string) =>
+  stopChat: (chatId: string, body: StopChatRequest) =>
     request<StopChatResult>(
       `/chats/${encodeURIComponent(chatId)}/console/stop`,
       {

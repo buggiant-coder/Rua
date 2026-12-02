@@ -1997,11 +1997,10 @@ describe("owned ChatPage route identity", () => {
 
     fireEvent.click(screen.getByLabelText(label("chat.pinTooltip")));
     await waitFor(() =>
-      expect(chatApiMock.updateChat).toHaveBeenCalledWith(
-        "agent-b-chat",
-        { pinned: true, pin_order: expect.any(Number) },
-        "agent-b",
-      ),
+      expect(chatApiMock.updateChat).toHaveBeenCalledWith("agent-b-chat", {
+        pinned: true,
+        pin_order: expect.any(Number),
+      }),
     );
 
     fireEvent.change(
@@ -2399,11 +2398,10 @@ describe("owned ChatPage route identity", () => {
       screen.getByLabelText(label("chat.unpinTooltip")),
     ).toBeInTheDocument();
     await waitFor(() =>
-      expect(chatApiMock.updateChat).toHaveBeenCalledWith(
-        "chat-1",
-        { pinned: true, pin_order: 42 },
-        "default",
-      ),
+      expect(chatApiMock.updateChat).toHaveBeenCalledWith("chat-1", {
+        pinned: true,
+        pin_order: 42,
+      }),
     );
 
     await act(async () => update.reject(new Error("offline")));
@@ -2498,7 +2496,6 @@ describe("owned ChatPage route identity", () => {
           auto_continue_on_text_only: true,
           max_iters: 12,
         }),
-        "default",
       );
     });
   });
@@ -2519,10 +2516,7 @@ describe("owned ChatPage route identity", () => {
         name: label("common.save"),
       });
       await waitFor(() => expect(save).toBeEnabled());
-      expect(chatApiMock.getRunningConfig).toHaveBeenCalledWith(
-        "chat-1",
-        "default",
-      );
+      expect(chatApiMock.getRunningConfig).toHaveBeenCalledWith("chat-1");
       expect(previewSpy).not.toHaveBeenCalled();
     } finally {
       previewSpy.mockRestore();
@@ -2566,7 +2560,6 @@ describe("owned ChatPage route identity", () => {
         expect(chatApiMock.updateRunningConfig).toHaveBeenCalledWith(
           "chat-1",
           defaults,
-          "default",
         ),
       );
       expect(agentsApiMock.getAgentChatRunningDefaults).toHaveBeenCalledWith(
@@ -2615,7 +2608,6 @@ describe("owned ChatPage route identity", () => {
       expect(chatApiMock.updateRunningConfig).toHaveBeenCalledWith(
         "chat-1",
         defaults,
-        "default",
       ),
     );
     await waitFor(() =>
@@ -2823,7 +2815,6 @@ describe("owned ChatPage route identity", () => {
             recent_n: 3,
           }),
         }),
-        "default",
       );
     });
   });
@@ -2847,7 +2838,6 @@ describe("owned ChatPage route identity", () => {
       expect(chatApiMock.updateRunningConfig).toHaveBeenCalledWith(
         "chat-1",
         config,
-        "default",
       );
     });
   });
@@ -2882,7 +2872,6 @@ describe("owned ChatPage route identity", () => {
       expect(chatApiMock.updateRunningConfig).toHaveBeenCalledWith(
         "chat-1",
         config,
-        "default",
       );
     });
   });
@@ -2928,11 +2917,9 @@ describe("owned ChatPage route identity", () => {
     fireEvent.click(screen.getByRole("button", { name: label("common.save") }));
 
     await waitFor(() =>
-      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith(
-        "chat-1",
-        { device_id: "device-remote" },
-        "default",
-      ),
+      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith("chat-1", {
+        device_id: "device-remote",
+      }),
     );
     await waitFor(() =>
       expect(ownedSurfaceRenderMock).toHaveBeenLastCalledWith(
@@ -2987,11 +2974,9 @@ describe("owned ChatPage route identity", () => {
     // Selecting a Device in the chip applies the Chat-managed directory
     // immediately; there is no intermediate directory confirmation step.
     await waitFor(() =>
-      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith(
-        "chat-1",
-        { device_id: "device-remote" },
-        "default",
-      ),
+      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith("chat-1", {
+        device_id: "device-remote",
+      }),
     );
     expect(directoryBrowseMock).not.toHaveBeenCalled();
   });
@@ -3066,7 +3051,6 @@ describe("owned ChatPage route identity", () => {
     expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledExactlyOnceWith(
       "chat-1",
       { device_id: "device-remote" },
-      "default",
     );
     expect(ownedSurfaceRenderMock).toHaveBeenLastCalledWith(
       "chat-1",
@@ -3188,7 +3172,6 @@ describe("owned ChatPage route identity", () => {
       expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledExactlyOnceWith(
         "chat-1",
         { device_id: "device-remote" },
-        "default",
       ),
     );
   });
@@ -3353,11 +3336,9 @@ describe("owned ChatPage route identity", () => {
     fireEvent.click(screen.getByRole("button", { name: label("common.save") }));
 
     await waitFor(() =>
-      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith(
-        "chat-1",
-        { device_id: "device-remote" },
-        "default",
-      ),
+      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith("chat-1", {
+        device_id: "device-remote",
+      }),
     );
     await waitFor(() =>
       expect(ownedSurfaceRenderMock).toHaveBeenLastCalledWith(
@@ -3393,11 +3374,9 @@ describe("owned ChatPage route identity", () => {
     fireEvent.click(save);
 
     await waitFor(() =>
-      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith(
-        "chat-1",
-        { device_id: "device-remote" },
-        "default",
-      ),
+      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith("chat-1", {
+        device_id: "device-remote",
+      }),
     );
     await waitFor(() =>
       expect(
@@ -3500,11 +3479,9 @@ describe("owned ChatPage route identity", () => {
     fireEvent.click(screen.getByRole("button", { name: label("common.save") }));
 
     await waitFor(() =>
-      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith(
-        "chat-1",
-        { device_id: "device-current" },
-        "default",
-      ),
+      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith("chat-1", {
+        device_id: "device-current",
+      }),
     );
     await waitFor(() =>
       expect(ownedSurfaceRenderMock).toHaveBeenLastCalledWith(
@@ -3648,7 +3625,6 @@ describe("owned ChatPage route identity", () => {
     fireEvent.click(screen.getByText(label("chat.acpBanner.exit")));
     await waitFor(() =>
       expect(acpApiMock.exitChat).toHaveBeenCalledWith(
-        "default",
         "chat-1",
         "device-remote",
       ),
@@ -3888,11 +3864,9 @@ describe("owned ChatPage route identity", () => {
         within(drawer).getByLabelText(label("projects.chat.archive")),
       );
       await waitFor(() =>
-        expect(chatApiMock.updateChat).toHaveBeenCalledWith(
-          "agent-b-chat",
-          { archived: true },
-          "agent-b",
-        ),
+        expect(chatApiMock.updateChat).toHaveBeenCalledWith("agent-b-chat", {
+          archived: true,
+        }),
       );
       await waitFor(() =>
         expect(
@@ -3934,7 +3908,6 @@ describe("owned ChatPage route identity", () => {
         expect(chatApiMock.updateChat).toHaveBeenLastCalledWith(
           "agent-b-chat",
           { archived: false },
-          "agent-b",
         ),
       );
       await waitFor(() =>
@@ -4384,7 +4357,7 @@ describe("owned ChatPage route identity", () => {
     );
 
     await waitFor(() =>
-      expect(chatApiMock.deleteChat).toHaveBeenCalledWith("chat-1", "default"),
+      expect(chatApiMock.deleteChat).toHaveBeenCalledWith("chat-1"),
     );
     await waitFor(() =>
       expect(screen.getByTestId("location")).toHaveTextContent(
@@ -4477,11 +4450,9 @@ describe("owned ChatPage route identity", () => {
       screen.queryByLabelText(label("chat.renameChatInput")),
     ).not.toBeInTheDocument();
     await waitFor(() =>
-      expect(chatApiMock.updateChat).toHaveBeenCalledWith(
-        "chat-1",
-        { name: "Renamed chat" },
-        "default",
-      ),
+      expect(chatApiMock.updateChat).toHaveBeenCalledWith("chat-1", {
+        name: "Renamed chat",
+      }),
     );
     await act(async () => update.reject(new Error("offline")));
     expect((await screen.findAllByText("Active chat")).length).toBeGreaterThan(
@@ -4517,11 +4488,9 @@ describe("owned ChatPage route identity", () => {
     fireEvent.keyDown(input, { key: "Enter" });
 
     await waitFor(() =>
-      expect(chatApiMock.updateChat).toHaveBeenCalledWith(
-        "chat-1",
-        { name: "Renamed by Enter" },
-        "default",
-      ),
+      expect(chatApiMock.updateChat).toHaveBeenCalledWith("chat-1", {
+        name: "Renamed by Enter",
+      }),
     );
   });
 

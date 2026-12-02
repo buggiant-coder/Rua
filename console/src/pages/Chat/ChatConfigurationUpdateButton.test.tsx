@@ -63,7 +63,7 @@ describe("ChatConfigurationUpdateButton", () => {
       screen.getByRole("button", { name: "tools.selectionPolicy.updateChat" }),
     );
     const dialog = await screen.findByRole("dialog");
-    expect(api.previewConfiguration).toHaveBeenCalledWith(target, "chat");
+    expect(api.previewConfiguration).toHaveBeenCalledWith("chat");
     expect(
       within(dialog).getByText(
         "capability_configuration.selection_policy.mode",
@@ -77,11 +77,7 @@ describe("ChatConfigurationUpdateButton", () => {
       }),
     );
     await waitFor(() =>
-      expect(api.applyConfiguration).toHaveBeenCalledWith(
-        target,
-        "chat",
-        preview,
-      ),
+      expect(api.applyConfiguration).toHaveBeenCalledWith("chat", preview),
     );
     expect(onApplied).toHaveBeenCalledOnce();
   });

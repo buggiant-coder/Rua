@@ -4,7 +4,6 @@ import { useTranslation } from "react-i18next";
 import { toast, Toggle } from "@/ui";
 import { chatApi, type LlmDebugCaptureStatus } from "../../api/modules/chat";
 import { agentsApi } from "../../api/modules/agents";
-import { projectChatsApi } from "../../api/modules/projectChats";
 import {
   isDesktopShell,
   openLlmDebugCaptureDirectory,
@@ -13,13 +12,11 @@ import {
 interface LlmDebugCaptureControlProps {
   agentId: string;
   chatId: string;
-  projectId?: string;
 }
 
 export default function LlmDebugCaptureControl({
   agentId,
   chatId,
-  projectId,
 }: LlmDebugCaptureControlProps) {
   const { t } = useTranslation();
   const [debugVisible, setDebugVisible] = useState(false);
@@ -37,9 +34,7 @@ export default function LlmDebugCaptureControl({
       .then(async (config) => {
         if (cancelled || !config.show_debug_menu) return undefined;
         setDebugVisible(true);
-        return projectId
-          ? projectChatsApi.getLlmDebugCapture(projectId, chatId)
-          : chatApi.getLlmDebugCapture(chatId, agentId);
+        return chatApi.getLlmDebugCapture(chatId);
       })
       .then((next) => {
         if (!cancelled && next) setStatus(next);
@@ -48,25 +43,17 @@ export default function LlmDebugCaptureControl({
     return () => {
       cancelled = true;
     };
-  }, [agentId, chatId, projectId]);
+  }, [agentId, chatId]);
 
   async function setCaptureEnabled(enabled: boolean) {
     if (enabled === status.active) return;
     setBusy(true);
     try {
-      if (projectId) {
-        setStatus(
-          enabled
-            ? await projectChatsApi.startLlmDebugCapture(projectId, chatId)
-            : await projectChatsApi.stopLlmDebugCapture(projectId, chatId),
-        );
-      } else {
-        setStatus(
-          enabled
-            ? await chatApi.startLlmDebugCapture(chatId, agentId)
-            : await chatApi.stopLlmDebugCapture(chatId, agentId),
-        );
-      }
+      setStatus(
+        enabled
+          ? await chatApi.startLlmDebugCapture(chatId)
+          : await chatApi.stopLlmDebugCapture(chatId),
+      );
     } finally {
       setBusy(false);
     }

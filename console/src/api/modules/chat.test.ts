@@ -33,9 +33,7 @@ describe("chatApi file helpers", () => {
 
   it("requests only scoped Chat metadata and forwards cancellation", async () => {
     const controller = new AbortController();
-    await chatApi.getMetadata("chat/one", "agent/one", {
-      signal: controller.signal,
-    });
+    await chatApi.getMetadata("chat/one", { signal: controller.signal });
     expect(request).toHaveBeenCalledWith("/chats/chat%2Fone/metadata", {
       signal: controller.signal,
     });
@@ -165,6 +163,16 @@ describe("chatApi file helpers", () => {
       chatApi.uploadFile("chat-1", new File(["bad"], "bad.bin")),
     ).rejects.toThrow("Upload failed: 500 Internal Server Error");
   });
+
+  it("requests forced deletion explicitly when the caller asked to stop a busy Chat", async () => {
+    vi.mocked(request).mockResolvedValue({});
+
+    await chatApi.deleteChat("chat/2", { force: true });
+
+    expect(request).toHaveBeenCalledWith("/chats/chat%2F2?force=true", {
+      method: "DELETE",
+    });
+  });
 });
 
 describe("chatApi Rust independent Chat routes", () => {
@@ -254,12 +262,12 @@ describe("chatApi Rust independent Chat routes", () => {
       turnLimit: 20,
       beforeTurnOrdinal: 7,
     });
-    await chatApi.updateChat("chat/1", { name: "Renamed" }, "agent-1");
-    await chatApi.getRunningConfig("chat/1", "agent-1");
-    await chatApi.updateRunningConfig("chat/1", { max_iters: 12 }, "agent-1");
-    await chatApi.deleteChat("chat/1", "agent-1");
-    await chatApi.updatePinOrder([{ id: "chat/1", pin_order: 1 }], "agent-1");
-    await chatApi.batchDeleteChats(["chat/1"], "agent-1");
+    await chatApi.updateChat("chat/1", { name: "Renamed" });
+    await chatApi.getRunningConfig("chat/1");
+    await chatApi.updateRunningConfig("chat/1", { max_iters: 12 });
+    await chatApi.deleteChat("chat/1");
+    await chatApi.updatePinOrder([{ id: "chat/1", pin_order: 1 }]);
+    await chatApi.batchDeleteChats(["chat/1"]);
     await chatApi.stopChat("chat/1", {
       turn_id: "turn-1",
       authority_epoch: "epoch-1",
@@ -319,5 +327,15 @@ describe("chatApi Rust independent Chat routes", () => {
       11,
       "/chats/search?agent_id=agent-1&without_project=true&archived=true&offset=20&q=hello+world",
     );
+  });
+
+  it("requests forced deletion explicitly when the caller asked to stop a busy Chat", async () => {
+    vi.mocked(request).mockResolvedValue({});
+
+    await chatApi.deleteChat("chat/2", { force: true });
+
+    expect(request).toHaveBeenCalledWith("/chats/chat%2F2?force=true", {
+      method: "DELETE",
+    });
   });
 });

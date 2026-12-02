@@ -85,9 +85,6 @@ describe("useSessions", () => {
       });
       deleteSessionMock.mockRejectedValue(new Error("denied"));
       batchDeleteSessionsMock.mockRejectedValue(new Error("denied"));
-      vi.mocked(projectChatsApi.deleteChat).mockRejectedValue(
-        new Error("denied"),
-      );
       const { result } = renderHook(() =>
         useSessions(undefined, kind === "project" ? "project-1" : undefined),
       );
@@ -120,8 +117,7 @@ describe("useSessions", () => {
       vi.mocked(projectChatsApi.listChats).mockImplementation(async (id) =>
         id === "other" ? { data: [session("unrelated")], total: 1 } : list(),
       );
-      deleteSessionMock.mockImplementation(remove);
-      vi.mocked(projectChatsApi.deleteChat).mockImplementation(async () => {
+      deleteSessionMock.mockImplementation(async () => {
         await remove();
         return { deleted: true, chat_id: "a", was_busy: false };
       });
@@ -169,13 +165,11 @@ describe("useSessions", () => {
         chats = [];
         return { deleted_count: 2 };
       });
-      vi.mocked(projectChatsApi.deleteChat).mockImplementation(
-        async (_project, id) => {
-          if (id === "b") throw new Error("busy");
-          chats = chats.filter((chat) => chat.id !== id);
-          return { deleted: true, chat_id: id, was_busy: false };
-        },
-      );
+      deleteSessionMock.mockImplementation(async (id: string) => {
+        if (id === "b") throw new Error("busy");
+        chats = chats.filter((chat) => chat.id !== id);
+        return { deleted: true, chat_id: id, was_busy: false };
+      });
       const { result, rerender } = renderHook(
         ({ expanded }) => ({
           history: useSessions(
@@ -212,8 +206,8 @@ describe("useSessions", () => {
       data: [session("p")],
       total: 21,
     });
-    vi.mocked(projectChatsApi.updateChat).mockResolvedValue(session("p"));
-    vi.mocked(projectChatsApi.deleteChat).mockResolvedValue({
+    updateSessionMock.mockResolvedValue(session("p"));
+    deleteSessionMock.mockResolvedValue({
       deleted: true,
       chat_id: "p",
       was_busy: false,
@@ -232,15 +226,12 @@ describe("useSessions", () => {
     await act(async () => {
       await result.current.updateSession("p", { name: "New" });
     });
-    expect(projectChatsApi.updateChat).toHaveBeenCalledWith("project-1", "p", {
-      name: "New",
-    });
+    expect(updateSessionMock).toHaveBeenCalledWith("p", { name: "New" });
     await act(async () => {
       await result.current.deleteSession("p");
     });
-    expect(projectChatsApi.deleteChat).toHaveBeenCalledWith("project-1", "p");
-    expect(updateSessionMock).not.toHaveBeenCalled();
-    expect(deleteSessionMock).not.toHaveBeenCalled();
+    expect(deleteSessionMock).toHaveBeenCalledWith("p");
+    expect(listSessionsMock).not.toHaveBeenCalled();
   });
 
   it("refreshes after partially failed Project batch deletion", async () => {
@@ -248,7 +239,7 @@ describe("useSessions", () => {
       data: [session("p")],
       total: 1,
     });
-    vi.mocked(projectChatsApi.deleteChat)
+    deleteSessionMock
       .mockResolvedValueOnce({ deleted: true, chat_id: "a", was_busy: false })
       .mockRejectedValueOnce(new Error("busy"));
     const { result } = renderHook(() => useSessions(undefined, "project-1"));
@@ -358,11 +349,9 @@ describe("useSessions", () => {
         result.current.updateSession("b", { name: "Renamed" }),
       ).resolves.toBe(true);
     });
-    expect(updateSessionMock).toHaveBeenCalledWith(
-      "b",
-      { name: "Renamed" },
-      "agent-1",
-    );
+    expect(updateSessionMock).toHaveBeenCalledWith("b", {
+      name: "Renamed",
+    });
     expect(result.current.sessions.find((item) => item.id === "b")?.name).toBe(
       "Renamed",
     );
@@ -375,7 +364,7 @@ describe("useSessions", () => {
     await act(async () => {
       await expect(result.current.deleteSession("a")).resolves.toBe(true);
     });
-    expect(deleteSessionMock).toHaveBeenCalledWith("a", "agent-1");
+    expect(deleteSessionMock).toHaveBeenCalledWith("a");
     expect(listSessionsMock).toHaveBeenLastCalledWith({
       offset: 0,
       limit: 10,
@@ -398,7 +387,7 @@ describe("useSessions", () => {
         result.current.batchDeleteSessions(["b", "c"]),
       ).resolves.toBe(true);
     });
-    expect(batchDeleteSessionsMock).toHaveBeenCalledWith(["b", "c"], "agent-1");
+    expect(batchDeleteSessionsMock).toHaveBeenCalledWith(["b", "c"]);
     expect(listSessionsMock).toHaveBeenLastCalledWith({
       offset: 0,
       limit: 10,

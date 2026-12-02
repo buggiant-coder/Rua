@@ -4,11 +4,7 @@ import { Play, Plus, Zap } from "lucide-react";
 import { Btn, Modal, Select, Spinner } from "@/ui";
 import { projectsApi } from "@/api/modules/projects";
 import DirectoryPicker from "@/components/DirectoryPicker";
-import {
-  agentConversationTarget,
-  conversationApi,
-  type ConversationApiTarget,
-} from "@/api/modules/conversation";
+import { conversationApi } from "@/api/modules/conversation";
 import type {
   ACPChatSessionEntry,
   ACPChatStatus,
@@ -56,7 +52,6 @@ interface ACPEnterDialogProps {
   open: boolean;
   onClose: () => void;
   agentId: string;
-  target?: ConversationApiTarget;
 
   chatId: string | undefined;
   targetDeviceId?: string | null;
@@ -73,7 +68,6 @@ export default function ACPEnterDialog({
   open,
   onClose,
   agentId,
-  target,
   chatId,
   targetDeviceId,
   defaultCwd,
@@ -93,10 +87,6 @@ export default function ACPEnterDialog({
   const [sessionsError, setSessionsError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
-  const conversationTarget = useMemo(
-    () => target ?? agentConversationTarget(agentId),
-    [agentId, target],
-  );
   const acpDiscoveryTarget = useMemo(
     () => (unmaterialized ? { agentId } : {}),
     [unmaterialized, agentId],
@@ -217,7 +207,7 @@ export default function ACPEnterDialog({
         onClose();
         return;
       }
-      const resp = await conversationApi.enterAcp(conversationTarget, chatId, {
+      const resp = await conversationApi.enterAcp(chatId, {
         agent_id: agentId,
         runner: runnerKey,
         cwd: trimmedCwd || undefined,
@@ -239,7 +229,6 @@ export default function ACPEnterDialog({
     chatId,
     unmaterialized,
     onDraftSelected,
-    conversationTarget,
     agentId,
     runnerKey,
     runners,
@@ -266,17 +255,13 @@ export default function ACPEnterDialog({
           onClose();
           return;
         }
-        const resp = await conversationApi.enterAcp(
-          conversationTarget,
-          chatId,
-          {
-            agent_id: agentId,
-            runner: runnerKey,
-            cwd: trimmedCwd || undefined,
-            resume_session_id: sessionId,
-            target_device_id: targetDeviceId || undefined,
-          },
-        );
+        const resp = await conversationApi.enterAcp(chatId, {
+          agent_id: agentId,
+          runner: runnerKey,
+          cwd: trimmedCwd || undefined,
+          resume_session_id: sessionId,
+          target_device_id: targetDeviceId || undefined,
+        });
         if (!resp.ok) {
           setSubmitError(resp.message || t("chat.acpEnter.errorGeneric"));
           return;
@@ -294,7 +279,6 @@ export default function ACPEnterDialog({
       chatId,
       unmaterialized,
       onDraftSelected,
-      conversationTarget,
       agentId,
       runnerKey,
       runners,

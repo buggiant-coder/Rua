@@ -8,6 +8,7 @@ import {
 import type { ReactNode } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
+import { chatApi } from "@/api/modules/chat";
 import { projectChatsApi } from "@/api/modules/projectChats";
 import { Modal } from "@/ui";
 
@@ -19,11 +20,17 @@ vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: translate }),
 }));
 
+vi.mock("@/api/modules/chat", () => ({
+  chatApi: {
+    updateChat: vi.fn(),
+    deleteChat: vi.fn(),
+  },
+}));
+
 vi.mock("@/api/modules/projectChats", () => ({
   projectChatsApi: {
     listChats: vi.fn(),
     searchChats: vi.fn(),
-    updateChat: vi.fn(),
     clearArchive: vi.fn(),
   },
 }));
@@ -152,7 +159,7 @@ describe("ProjectChatsDrawer", () => {
 
   it("archives without navigating away and restores from the archive", async () => {
     const removed = vi.fn();
-    vi.mocked(projectChatsApi.updateChat).mockResolvedValue({
+    vi.mocked(chatApi.updateChat).mockResolvedValue({
       id: "chat-a",
       archived: true,
     } as never);
@@ -171,11 +178,9 @@ describe("ProjectChatsDrawer", () => {
       await screen.findByRole("button", { name: "archive-chat-a" }),
     );
     await waitFor(() =>
-      expect(projectChatsApi.updateChat).toHaveBeenCalledWith(
-        "project-a",
-        "chat-a",
-        { archived: true },
-      ),
+      expect(chatApi.updateChat).toHaveBeenCalledWith("chat-a", {
+        archived: true,
+      }),
     );
     await waitFor(() =>
       expect(projectChatsApi.listChats).toHaveBeenCalledTimes(2),
@@ -189,11 +194,9 @@ describe("ProjectChatsDrawer", () => {
     await screen.findByText("Archived");
     fireEvent.click(screen.getByRole("button", { name: "archive-chat-a" }));
     await waitFor(() =>
-      expect(projectChatsApi.updateChat).toHaveBeenLastCalledWith(
-        "project-a",
-        "chat-a",
-        { archived: false },
-      ),
+      expect(chatApi.updateChat).toHaveBeenLastCalledWith("chat-a", {
+        archived: false,
+      }),
     );
   });
 
@@ -371,15 +374,14 @@ describe("ProjectChatsDrawer", () => {
       pinned: boolean;
       pin_order: number;
     }>();
-    vi.mocked(projectChatsApi.updateChat).mockReturnValue(update.promise);
+    vi.mocked(chatApi.updateChat).mockReturnValue(update.promise);
 
     renderDrawer();
     await screen.findByRole("button", { name: "Conversation A" });
     fireEvent.click(screen.getByRole("button", { name: "toggle-chat-a" }));
 
     expect(screen.getByText("pinned")).toBeInTheDocument();
-    expect(projectChatsApi.updateChat).toHaveBeenCalledWith(
-      "project-a",
+    expect(chatApi.updateChat).toHaveBeenCalledWith(
       "chat-a",
       expect.objectContaining({ pinned: true }),
     );
@@ -391,13 +393,13 @@ describe("ProjectChatsDrawer", () => {
       pinned: true,
       pin_order: 42,
     });
-    await waitFor(() => expect(projectChatsApi.updateChat).toHaveResolved());
+    await waitFor(() => expect(chatApi.updateChat).toHaveResolved());
     expect(projectChatsApi.listChats).toHaveBeenCalledTimes(1);
   });
 
   it("rolls pin state back when the remote update fails", async () => {
     const update = deferred<never>();
-    vi.mocked(projectChatsApi.updateChat).mockReturnValue(update.promise);
+    vi.mocked(chatApi.updateChat).mockReturnValue(update.promise);
 
     renderDrawer();
     await screen.findByRole("button", { name: "Conversation A" });
@@ -409,7 +411,7 @@ describe("ProjectChatsDrawer", () => {
   });
 
   it("cycles the tag to red without reloading the list", async () => {
-    vi.mocked(projectChatsApi.updateChat).mockResolvedValue({
+    vi.mocked(chatApi.updateChat).mockResolvedValue({
       id: "chat-a",
       name: "Conversation A",
       tag: "red",
@@ -420,20 +422,16 @@ describe("ProjectChatsDrawer", () => {
     fireEvent.click(screen.getByRole("button", { name: "tag-chat-a" }));
 
     expect(screen.getByText("red")).toBeInTheDocument();
-    expect(projectChatsApi.updateChat).toHaveBeenCalledWith(
-      "project-a",
-      "chat-a",
-      {
-        tag: "red",
-      },
-    );
-    await waitFor(() => expect(projectChatsApi.updateChat).toHaveResolved());
+    expect(chatApi.updateChat).toHaveBeenCalledWith("chat-a", {
+      tag: "red",
+    });
+    await waitFor(() => expect(chatApi.updateChat).toHaveResolved());
     expect(projectChatsApi.listChats).toHaveBeenCalledTimes(1);
   });
 
   it("updates a title immediately and rolls it back when saving fails", async () => {
     const update = deferred<never>();
-    vi.mocked(projectChatsApi.updateChat).mockReturnValue(update.promise);
+    vi.mocked(chatApi.updateChat).mockReturnValue(update.promise);
     vi.mocked(Modal.confirm).mockImplementation(async (config) => {
       const content = config.content as {
         props: { onChange: (event: { target: { value: string } }) => void };
