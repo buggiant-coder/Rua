@@ -1,10 +1,72 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { agentsApi } from "../../../api/modules/agents";
-import type { MCPClientInfo } from "../../../api/types";
+import type {
+  MCPClientCreateRequest,
+  MCPClientInfo,
+  MCPClientUpdateRequest,
+} from "../../../api/types";
 import type { MCPApplication } from "../../../api/types/mcp";
 import { useTranslation } from "react-i18next";
 import { useAgentStore } from "../../../stores/agentStore";
 import { toast } from "@/ui";
+
+export type McpCreateInput = MCPClientCreateRequest["client"];
+export type McpUpdateInput = MCPClientUpdateRequest;
+
+/**
+ * One Agent-scoped MCP mutation. Single actions and batch actions (JSON import,
+ * batch delete) all execute through `mutateMcpClients`, so save and runtime
+ * application results are captured the same way.
+ */
+export type McpMutationOp =
+  | { op: "create"; key: string; client: McpCreateInput }
+  | { op: "update"; key: string; updates: McpUpdateInput }
+  | { op: "toggle"; key: string }
+  | { op: "delete"; key: string };
+
+export interface McpMutationOutcome {
+  op: McpMutationOp["op"];
+  key: string;
+  /** Config write succeeded (HTTP success). Runtime application is `application`. */
+  saved: boolean;
+  application?: MCPApplication;
+  error?: unknown;
+}
+
+async function sendMcpMutation(
+  agentId: string,
+  op: McpMutationOp,
+): Promise<MCPApplication | undefined> {
+  switch (op.op) {
+    case "create": {
+      const result = await agentsApi.createAgentMCPClient(agentId, {
+        client_key: op.key,
+        client: op.client,
+      });
+      return result.application;
+    }
+    case "update": {
+      const result = await agentsApi.updateAgentMCPClient(
+        agentId,
+        op.key,
+        op.updates,
+      );
+      return result.application;
+    }
+    case "toggle": {
+      const result = await agentsApi.toggleAgentMCPClient(agentId, op.key);
+      return result.application;
+    }
+    case "delete": {
+      const result = await agentsApi.deleteAgentMCPClient(agentId, op.key);
+      return result.application;
+    }
+  }
+}
+
+function mutationErrorText(error: unknown, fallback: string): string {
+  return error instanceof Error && error.message ? error.message : fallback;
+}
 
 export function useMCP() {
   const { t } = useTranslation();
@@ -85,119 +147,144 @@ export function useMCP() {
     loadClients();
   }, [loadClients, selectedAgent]);
 
-  const createClient = useCallback(
-    async (
-      key: string,
-      clientData: {
-        name: string;
-        description?: string;
-        command: string;
-        enabled?: boolean;
-        transport?: "stdio" | "streamable_http" | "sse";
-        url?: string;
-        headers?: Record<string, string>;
-        args?: string[];
-        env?: Record<string, string>;
-        cwd?: string;
-      },
-    ) => {
-      if (!selectedAgent) return false;
-      try {
-        const result = await agentsApi.createAgentMCPClient(selectedAgent, {
-          client_key: key,
-          client: clientData,
-        });
-        recordApplication(result.application, selectedAgent);
-        if (result.application?.status !== "failed")
-          toast.success(t("mcp.createSuccess"));
-        await loadClients();
-        return true;
-      } catch (error: unknown) {
-        const errorMsg =
-          error instanceof Error ? error.message : t("mcp.createError");
-        toast.error(errorMsg);
-        return false;
+  /**
+   * Single entry point for MCP mutations: runs the ops sequentially against the
+   * captured Agent, keeps every save/application result, then refreshes the
+   * client list exactly once for the whole batch.
+   */
+  const mutateMcpClients = useCallback(
+    async (ops: McpMutationOp[]): Promise<McpMutationOutcome[]> => {
+      const agentId = selectedAgent;
+      if (!agentId || ops.length === 0) return [];
+      const outcomes: McpMutationOutcome[] = [];
+      for (const op of ops) {
+        try {
+          outcomes.push({
+            op: op.op,
+            key: op.key,
+            saved: true,
+            application: await sendMcpMutation(agentId, op),
+          });
+        } catch (error) {
+          outcomes.push({ op: op.op, key: op.key, saved: false, error });
+        }
       }
+      const withApplication = outcomes.filter((outcome) => outcome.application);
+      const failed = withApplication.find(
+        (outcome) => outcome.application?.status === "failed",
+      );
+      if (failed) {
+        recordApplication(failed.application, agentId);
+      } else if (withApplication.length > 0) {
+        recordApplication(
+          withApplication[withApplication.length - 1].application,
+          agentId,
+        );
+      }
+      await loadClients();
+      return outcomes;
     },
-    [t, selectedAgent, loadClients],
+    [selectedAgent, recordApplication, loadClients],
+  );
+
+  const createClients = useCallback(
+    async (entries: Array<{ key: string; client: McpCreateInput }>) => {
+      const outcomes = await mutateMcpClients(
+        entries.map(({ key, client }) => ({
+          op: "create" as const,
+          key,
+          client,
+        })),
+      );
+      for (const outcome of outcomes) {
+        if (!outcome.saved) {
+          toast.error(mutationErrorText(outcome.error, t("mcp.createError")));
+        } else if (outcome.application?.status !== "failed") {
+          toast.success(t("mcp.createSuccess"));
+        }
+      }
+      return outcomes;
+    },
+    [mutateMcpClients, t],
+  );
+
+  const createClient = useCallback(
+    async (key: string, clientData: McpCreateInput) => {
+      const [outcome] = await createClients([{ key, client: clientData }]);
+      return outcome?.saved ?? false;
+    },
+    [createClients],
   );
 
   const updateClient = useCallback(
-    async (
-      key: string,
-      updates: {
-        name?: string;
-        description?: string;
-        command?: string;
-        enabled?: boolean;
-        transport?: "stdio" | "streamable_http" | "sse";
-        url?: string;
-        headers?: Record<string, string>;
-        args?: string[];
-        env?: Record<string, string>;
-        cwd?: string;
-      },
-    ) => {
-      if (!selectedAgent) return false;
-      try {
-        const result = await agentsApi.updateAgentMCPClient(
-          selectedAgent,
-          key,
-          updates,
-        );
-        recordApplication(result.application, selectedAgent);
-        if (result.application?.status !== "failed")
-          toast.success(t("mcp.updateSuccess"));
-        await loadClients();
-        return true;
-      } catch (error: unknown) {
-        const errorMsg =
-          error instanceof Error ? error.message : t("mcp.updateError");
-        toast.error(errorMsg);
+    async (key: string, updates: McpUpdateInput) => {
+      const [outcome] = await mutateMcpClients([
+        { op: "update", key, updates },
+      ]);
+      if (!outcome) return false;
+      if (!outcome.saved) {
+        toast.error(mutationErrorText(outcome.error, t("mcp.updateError")));
         return false;
       }
+      if (outcome.application?.status !== "failed")
+        toast.success(t("mcp.updateSuccess"));
+      return true;
     },
-    [t, selectedAgent, loadClients],
+    [mutateMcpClients, t],
   );
 
   const toggleEnabled = useCallback(
     async (client: MCPClientInfo) => {
-      if (!selectedAgent) return;
-      try {
-        const result = await agentsApi.toggleAgentMCPClient(
-          selectedAgent,
-          client.key,
-        );
-        recordApplication(result.application, selectedAgent);
-        if (result.application?.status !== "failed")
-          toast.success(
-            client.enabled ? t("mcp.disableSuccess") : t("mcp.enableSuccess"),
-          );
-        await loadClients();
-      } catch (_error) {
+      const [outcome] = await mutateMcpClients([
+        { op: "toggle", key: client.key },
+      ]);
+      if (!outcome) return;
+      if (!outcome.saved) {
         toast.error(t("mcp.toggleError"));
+        return;
       }
+      if (outcome.application?.status !== "failed")
+        toast.success(
+          client.enabled ? t("mcp.disableSuccess") : t("mcp.enableSuccess"),
+        );
     },
-    [t, selectedAgent, loadClients],
+    [mutateMcpClients, t],
   );
 
   const deleteClient = useCallback(
     async (client: MCPClientInfo) => {
-      if (!selectedAgent) return;
-      try {
-        const result = await agentsApi.deleteAgentMCPClient(
-          selectedAgent,
-          client.key,
-        );
-        recordApplication(result.application, selectedAgent);
-        if (result.application?.status !== "failed")
-          toast.success(t("mcp.deleteSuccess"));
-        await loadClients();
-      } catch (_error) {
+      const [outcome] = await mutateMcpClients([
+        { op: "delete", key: client.key },
+      ]);
+      if (!outcome) return;
+      if (!outcome.saved) {
         toast.error(t("mcp.deleteError"));
+        return;
       }
+      if (outcome.application?.status !== "failed")
+        toast.success(t("mcp.deleteSuccess"));
     },
-    [t, selectedAgent, loadClients],
+    [mutateMcpClients, t],
+  );
+
+  const deleteClients = useCallback(
+    async (keys: string[]) => {
+      const outcomes = await mutateMcpClients(
+        keys.map((key) => ({ op: "delete" as const, key })),
+      );
+      const deleted = outcomes.filter((outcome) => outcome.saved).length;
+      const failed = outcomes.length - deleted;
+      const applyFailed = outcomes.filter(
+        (outcome) => outcome.saved && outcome.application?.status === "failed",
+      ).length;
+      if (failed > 0) {
+        toast.warning(t("common.batchDeletePartial", { deleted, failed }));
+      } else if (deleted > 0 && applyFailed === 0) {
+        toast.success(t("common.batchDeleteSuccess", { count: deleted }));
+      }
+      return outcomes;
+    },
+    [mutateMcpClients, t],
   );
 
   return {
@@ -205,10 +292,13 @@ export function useMCP() {
     loading,
     loadError,
     loadClients,
+    mutateMcpClients,
+    createClients,
     createClient,
     updateClient,
     toggleEnabled,
     deleteClient,
+    deleteClients,
     application,
     applying,
     retryApplication,
