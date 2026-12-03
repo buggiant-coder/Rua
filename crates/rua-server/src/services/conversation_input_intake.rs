@@ -18,7 +18,8 @@ use crate::services::console_chat::{
 use crate::services::conversation_authority::{
     ConversationActiveTurn, ConversationActiveTurnStart, ConversationAuthority,
     ConversationDriverKind, ConversationInputAcceptanceMode, ConversationInputEntrySnapshot,
-    ConversationInputPayload, ConversationSendNowOutcome, ConversationSubmissionAcceptance,
+    ConversationInputPayload, ConversationSendNowOutcome, ConversationStopRequest,
+    ConversationStopTarget, ConversationSubmissionAcceptance,
     ConversationSubmissionPersistCallback, ACCEPTANCE_MODE_KEY, INPUT_ID_KEY, SUBMISSION_ID_KEY,
 };
 use crate::services::conversation_authority_placement::{
@@ -620,6 +621,8 @@ impl ConversationInputIntake {
         mut self,
         approval_authority: Arc<rua_security::ApprovalAuthority>,
     ) -> Self {
+        self.conversation_authority
+            .bind_approval_authority(Arc::clone(&approval_authority));
         self.approval_authority = Some(approval_authority);
         self
     }
@@ -696,6 +699,8 @@ impl ConversationInputIntake {
         mut self,
         registry: Arc<crate::services::acp_chat_registry::AcpChatRegistry>,
     ) -> Self {
+        self.conversation_authority
+            .bind_acp_chat_registry(Arc::clone(&registry));
         self.acp_chat_registry = Some(registry);
         self
     }
@@ -1589,49 +1594,38 @@ impl ConversationInputIntake {
 
         match command.action {
             RemoteChatControlAction::StopCurrentTurn => {
-                self.clear_approvals_for_address(&command.address).await;
                 let target_turn_id = active_turn.turn_id.clone();
-                let mut control_events = authority.subscribe_control_events(&command.address).await;
-                let acp_applied = self
-                    .cancel_acp_turn(&command.agent_id, command.chat_id())
+                let stop = authority
+                    .stop_matching(ConversationStopRequest {
+                        streams: Some(self.streams.as_ref()),
+                        channel_id: CONSOLE_CHANNEL_ID,
+                        address: &command.address,
+                        execution_agent_id: &command.agent_id,
+                        target: ConversationStopTarget::Observed {
+                            turn_id: &target_turn_id,
+                            authority_epoch: command.authority_epoch,
+                        },
+                        pause_queue_when_idle: false,
+                        await_terminal: command.await_terminal,
+                        timeout: REMOTE_CHAT_CONTROL_CONFIRM_TIMEOUT,
+                    })
                     .await;
-                let authority_applied = authority
-                    .request_stop_matching(
-                        Some(self.streams.as_ref()),
-                        CONSOLE_CHANNEL_ID,
-                        &command.address,
-                        Some(&target_turn_id),
-                        Some(command.authority_epoch),
-                    )
-                    .await
-                    .is_some();
-                let applied = acp_applied || authority_applied;
-                if applied
-                    && command.await_terminal
-                    && !authority
-                        .wait_for_turn_handoff(
-                            &mut control_events,
-                            &command.address,
-                            &target_turn_id,
-                            REMOTE_CHAT_CONTROL_CONFIRM_TIMEOUT,
-                        )
-                        .await
-                {
+                if stop.handoff_confirmed == Some(false) {
                     return Err(reject(
                         "stop_confirmation_timeout",
                         "target Turn did not finish persistence and handoff before timeout"
                             .to_string(),
                     ));
                 }
+                let applied = stop.applied();
                 Ok(RemoteChatControlResponse {
                     command_id: command.command_id,
                     target_device_id: command.target_device_id,
                     address: command.address,
                     action: RemoteChatControlAction::StopCurrentTurn,
                     applied,
-                    detail: (!applied).then(|| {
-                        "no active target-side turn was available to stop".to_string()
-                    }),
+                    detail: (!applied)
+                        .then(|| "no active target-side turn was available to stop".to_string()),
                 })
             }
             RemoteChatControlAction::InterjectCurrentTurn => {
@@ -1820,8 +1814,7 @@ impl ConversationInputIntake {
             } => {
                 let applied = self
                     .stop_observed_console_turn(&target, &turn_id, authority_epoch)
-                    .await
-                    .map_err(|detail| reject("stop_failed", detail))?;
+                    .await;
                 Ok(ConversationControlDeviceResponse::StopRequested { applied })
             }
             ConversationControlDeviceAction::ViewAgentSelection => {
@@ -4190,9 +4183,9 @@ impl ConversationInputIntake {
         }
     }
 
-    pub async fn request_local_stop(&self, _agent_id: &str, chat_id: &str) -> bool {
+    pub async fn request_local_stop(&self, agent_id: &str, chat_id: &str) -> bool {
         let address = ChatAddress::new(chat_id);
-        self.request_local_stop_for(&address).await
+        self.request_local_stop_for(agent_id, &address).await
     }
 
     pub(crate) async fn collaboration_active_turn(
@@ -4247,37 +4240,36 @@ impl ConversationInputIntake {
         target: &ConversationControlTarget,
         turn_id: &str,
         authority_epoch: ConversationAuthorityEpoch,
-    ) -> Result<bool, String> {
-        let authority = &self.conversation_authority;
-        let gate = authority.transition_gate_at(&target.address);
-        let _transition = gate.lock().await;
-        if authority
-            .request_stop_matching_locked(
-                Some(self.streams.as_ref()),
-                CONSOLE_CHANNEL_ID,
-                &target.address,
-                Some(turn_id),
-                Some(authority_epoch),
-            )
+    ) -> bool {
+        self.conversation_authority
+            .stop_matching(ConversationStopRequest {
+                streams: Some(self.streams.as_ref()),
+                channel_id: CONSOLE_CHANNEL_ID,
+                address: &target.address,
+                execution_agent_id: &target.execution_agent_id,
+                target: ConversationStopTarget::Observed {
+                    turn_id,
+                    authority_epoch,
+                },
+                pause_queue_when_idle: false,
+                await_terminal: false,
+                timeout: LOCAL_STOP_CONFIRM_TIMEOUT,
+            })
             .await
-            .is_none()
-        {
-            return Ok(false);
-        }
-        self.clear_approvals_for_address(&target.address).await;
-        self.cancel_acp_turn(
-            &target.execution_agent_id,
-            target.address.chat_id().as_str(),
-        )
-        .await;
-        Ok(true)
+            .applied()
     }
 
     pub(crate) async fn apply_inbound_chat_delete(
         &self,
         address: &ChatAddress,
     ) -> Result<(), String> {
-        let _ = self.request_local_stop_for(address).await;
+        let agent_id = self
+            .live_execution_agent(address)
+            .await
+            .ok()
+            .flatten()
+            .unwrap_or_default();
+        let _ = self.request_local_stop_for(&agent_id, address).await;
         self.conversation_authority.clear_queue(address).await;
         let _ = self.conversation_authority.finish_active_turn(address).await;
         self.clear_approvals_for_address(address).await;
@@ -4293,32 +4285,29 @@ impl ConversationInputIntake {
         Ok(())
     }
 
-    async fn request_local_stop_for(&self, address: &ChatAddress) -> bool {
+    async fn request_local_stop_for(&self, agent_id: &str, address: &ChatAddress) -> bool {
         let authority = &self.conversation_authority;
-        let Some(active_turn) = authority.active_turn(address).await else {
-            return authority.pause_queued_inputs(address).await;
+        let active_turn = authority.active_turn(address).await;
+        let target = match active_turn.as_ref() {
+            Some(turn) => ConversationStopTarget::Observed {
+                turn_id: &turn.turn_id,
+                authority_epoch: turn.authority_epoch,
+            },
+            None => ConversationStopTarget::NoneObserved,
         };
-        let mut control_events = authority.subscribe_control_events(address).await;
-        let stopped = authority
-            .request_stop_matching(
-                Some(self.streams.as_ref()),
-                CONSOLE_CHANNEL_ID,
-                address,
-                Some(&active_turn.turn_id),
-                Some(active_turn.authority_epoch),
-            )
-            .await;
-        if stopped.is_none() {
-            return false;
-        }
         authority
-            .wait_for_turn_handoff(
-                &mut control_events,
+            .stop_matching(ConversationStopRequest {
+                streams: Some(self.streams.as_ref()),
+                channel_id: CONSOLE_CHANNEL_ID,
                 address,
-                &active_turn.turn_id,
-                LOCAL_STOP_CONFIRM_TIMEOUT,
-            )
+                execution_agent_id: agent_id,
+                target,
+                pause_queue_when_idle: true,
+                await_terminal: true,
+                timeout: LOCAL_STOP_CONFIRM_TIMEOUT,
+            })
             .await
+            .finished()
     }
 
     pub(crate) async fn clear_approvals_for_address(&self, address: &ChatAddress) {
@@ -6332,33 +6321,9 @@ impl ConversationInputIntake {
     }
 
     async fn cancel_acp_turn(&self, agent_id: &str, chat_id: &str) -> bool {
-        let Some(registry) = self.acp_chat_registry.as_ref() else {
-            return false;
-        };
-        let Some(handle) = registry.get(agent_id) else {
-            return false;
-        };
-        let Some(session) = handle.manager.get(chat_id).await else {
-            return false;
-        };
-        let runtime_session_id = rua_core::id::SessionId::new(chat_id.to_string());
-        match handle
-            .service
-            .cancel_turn(&runtime_session_id, &session.runner)
+        self.conversation_authority
+            .cancel_acp_driver(agent_id, chat_id)
             .await
-        {
-            Ok(()) => true,
-            Err(error) => {
-                tracing::warn!(
-                    agent_id,
-                    chat_id,
-                    runner = %session.runner,
-                    error = %error,
-                    "failed to cancel ACP turn"
-                );
-                false
-            }
-        }
     }
 
     async fn deliver_remote_authority(
