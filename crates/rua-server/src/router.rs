@@ -278,7 +278,6 @@ fn api_routes(state: &AppState) -> Router<AppState> {
         .merge(endpoints::approval_stream::router())
         .merge(endpoints::config_channels::dingtalk_webhook_router())
         .merge(crate::endpoints::messages::channel_webhook_router())
-        .route("/voice/asr", post(endpoints::voice::voice_asr_transcribe))
         .merge(endpoints::memory::root_router())
         .merge(endpoints::memory::agent_scoped_router())
         .merge(endpoints::tunnel_status::router())
