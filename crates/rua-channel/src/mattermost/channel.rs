@@ -8,7 +8,10 @@ use tokio::sync::{watch, Mutex, RwLock};
 use tokio::task::JoinHandle;
 
 use crate::core::channel::{self, AgentRequest, OutMessage, Process, ToHandle};
-use crate::core::content::OutgoingContentPart;
+use crate::core::content::{
+    part_has_media_location, render_parts_to_string, render_parts_to_string_with,
+    OutgoingContentPart, TextProjectionOptions,
+};
 use crate::core::event_dedup::{EventDedupDecision, EventDeduper};
 use crate::core::pipeline;
 use crate::core::renderer::{MessageRenderOptions, MessageRenderer, RenderStyle};
@@ -155,87 +158,14 @@ impl MattermostChannel {
         .await
     }
 
-    fn render_content(parts: &[OutgoingContentPart]) -> String {
-        let mut segments = Vec::new();
-        for part in parts {
-            match part {
-                OutgoingContentPart::Text { text } => segments.push(text.clone()),
-                OutgoingContentPart::Markdown { text } => segments.push(text.clone()),
-                OutgoingContentPart::Refusal { text } => segments.push(text.clone()),
-                OutgoingContentPart::Tool { name, status, .. } => {
-                    segments.push(format!("[Tool: {name} - {status:?}]"));
-                }
-                OutgoingContentPart::Image { alt, .. } => {
-                    segments.push(alt.as_deref().unwrap_or("[Image]").to_string());
-                }
-                OutgoingContentPart::File { name, .. } => {
-                    let label = name.as_deref().unwrap_or("file");
-                    segments.push(format!("[File: {label}]"));
-                }
-                OutgoingContentPart::Audio { name, .. } => {
-                    if let Some(label) = name.as_deref().filter(|s| !s.is_empty()) {
-                        segments.push(format!("[Audio: {label}]"));
-                    } else {
-                        segments.push("[Audio]".to_string());
-                    }
-                }
-                OutgoingContentPart::Video { name, .. } => {
-                    if let Some(label) = name.as_deref().filter(|s| !s.is_empty()) {
-                        segments.push(format!("[Video: {label}]"));
-                    } else {
-                        segments.push("[Video]".to_string());
-                    }
-                }
-                OutgoingContentPart::Raw { value } => {
-                    segments.push(value.to_string());
-                }
-                OutgoingContentPart::Thinking { .. } => {}
-            }
-        }
-        segments.join("\n")
-    }
-
     fn render_text_and_unresolved_media(parts: &[OutgoingContentPart]) -> String {
-        let mut segments = Vec::new();
-        for part in parts {
-            match part {
-                OutgoingContentPart::Text { text }
-                | OutgoingContentPart::Markdown { text }
-                | OutgoingContentPart::Refusal { text } => {
-                    if !text.is_empty() {
-                        segments.push(text.clone());
-                    }
-                }
-                OutgoingContentPart::Tool { name, status, .. } => {
-                    segments.push(format!("[Tool: {name} - {status:?}]"));
-                }
-                OutgoingContentPart::Image { url, path, alt } => {
-                    if url.is_none() && path.is_none() {
-                        segments.push(alt.as_deref().unwrap_or("[Image]").to_string());
-                    }
-                }
-                OutgoingContentPart::File { url, path, name } => {
-                    if url.is_none() && path.is_none() {
-                        segments.push(format!("[File: {}]", name.as_deref().unwrap_or("file")));
-                    }
-                }
-                OutgoingContentPart::Audio { url, path, name } => {
-                    if url.is_none() && path.is_none() {
-                        segments.push(format!("[Audio: {}]", name.as_deref().unwrap_or("audio")));
-                    }
-                }
-                OutgoingContentPart::Video { url, path, name } => {
-                    if url.is_none() && path.is_none() {
-                        segments.push(format!("[Video: {}]", name.as_deref().unwrap_or("video")));
-                    }
-                }
-                OutgoingContentPart::Raw { value } => {
-                    segments.push(value.to_string());
-                }
-                OutgoingContentPart::Thinking { .. } => {}
-            }
-        }
-        segments.join("\n")
+        render_parts_to_string_with(
+            parts.iter().filter(|part| !part_has_media_location(part)),
+            TextProjectionOptions {
+                skip_empty_text: true,
+                name_unnamed_media: true,
+            },
+        )
     }
 }
 
@@ -548,8 +478,7 @@ impl channel::Channel for MattermostChannel {
                             Ok(file_id) => file_ids.push(file_id),
                             Err(err) => {
                                 tracing::warn!(error = %err, "mattermost media upload failed");
-                                let fallback =
-                                    MattermostChannel::render_content(std::slice::from_ref(part));
+                                let fallback = render_parts_to_string(std::slice::from_ref(part));
                                 if !fallback.is_empty() {
                                     sender
                                         .post_message(mm_channel_id, &fallback, root_id)
@@ -755,7 +684,7 @@ impl channel::Channel for MattermostChannel {
                 Ok(file_id) => file_ids.push(file_id),
                 Err(err) => {
                     tracing::warn!(error = %err, "mattermost media upload failed");
-                    let fallback = Self::render_content(std::slice::from_ref(part));
+                    let fallback = render_parts_to_string(std::slice::from_ref(part));
                     if !fallback.is_empty() {
                         self.sender
                             .post_message(mm_channel_id, &fallback, root_id)

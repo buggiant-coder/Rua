@@ -17,7 +17,9 @@ use crate::core::approval_card::{
     ApprovalCardCallback, ApprovalCardResolveError, ApprovalCardResolver,
 };
 use crate::core::channel::{self, AgentRequest, OutMessage, Process, ToHandle};
-use crate::core::content::{AgentChannelRequest, IncomingContentPart, OutgoingContentPart};
+use crate::core::content::{
+    render_parts_to_string, AgentChannelRequest, IncomingContentPart, OutgoingContentPart,
+};
 use crate::core::event_dedup::{EventDedupDecision, EventDeduper};
 use crate::core::pipeline;
 use crate::core::renderer::{ChannelKind, MessageRenderOptions, MessageRenderer, RenderStyle};
@@ -339,90 +341,12 @@ impl WecomChannel {
         download_wecom_inbound_media(&self.media_dir, native).await
     }
 
-    fn render_content(parts: &[OutgoingContentPart]) -> String {
-        let mut segments = Vec::new();
-        for part in parts {
-            match part {
-                OutgoingContentPart::Text { text } => segments.push(text.clone()),
-                OutgoingContentPart::Markdown { text } => segments.push(text.clone()),
-                OutgoingContentPart::Refusal { text } => segments.push(text.clone()),
-                OutgoingContentPart::Tool { name, status, .. } => {
-                    segments.push(format!("[Tool: {name} - {status:?}]"));
-                }
-                OutgoingContentPart::Image { alt, .. } => {
-                    segments.push(alt.as_deref().unwrap_or("[Image]").to_string());
-                }
-                OutgoingContentPart::File { name, .. } => {
-                    let label = name.as_deref().unwrap_or("file");
-                    segments.push(format!("[File: {label}]"));
-                }
-                OutgoingContentPart::Audio { name, .. } => {
-                    if let Some(label) = name.as_deref().filter(|s| !s.is_empty()) {
-                        segments.push(format!("[Audio: {label}]"));
-                    } else {
-                        segments.push("[Audio]".to_string());
-                    }
-                }
-                OutgoingContentPart::Video { name, .. } => {
-                    if let Some(label) = name.as_deref().filter(|s| !s.is_empty()) {
-                        segments.push(format!("[Video: {label}]"));
-                    } else {
-                        segments.push("[Video]".to_string());
-                    }
-                }
-                OutgoingContentPart::Raw { value } => {
-                    segments.push(value.to_string());
-                }
-                OutgoingContentPart::Thinking { .. } => {}
-            }
-        }
-        segments.join("\n")
-    }
-
     fn render_text_and_unresolved_media(parts: &[OutgoingContentPart]) -> String {
-        let mut segments = Vec::new();
-        for part in parts {
-            match part {
-                OutgoingContentPart::Text { text }
-                | OutgoingContentPart::Markdown { text }
-                | OutgoingContentPart::Refusal { text } => segments.push(text.clone()),
-                OutgoingContentPart::Tool { name, status, .. } => {
-                    segments.push(format!("[Tool: {name} - {status:?}]"));
-                }
-                OutgoingContentPart::Image { path, alt, .. } => {
-                    if path.is_none() {
-                        segments.push(alt.as_deref().unwrap_or("[Image]").to_string());
-                    }
-                }
-                OutgoingContentPart::File { path, name, .. } => {
-                    if path.is_none() {
-                        let label = name.as_deref().unwrap_or("file");
-                        segments.push(format!("[File: {label}]"));
-                    }
-                }
-                OutgoingContentPart::Audio { path, name, .. } => {
-                    if path.is_none() {
-                        if let Some(label) = name.as_deref().filter(|s| !s.is_empty()) {
-                            segments.push(format!("[Audio: {label}]"));
-                        } else {
-                            segments.push("[Audio]".to_string());
-                        }
-                    }
-                }
-                OutgoingContentPart::Video { path, name, .. } => {
-                    if path.is_none() {
-                        if let Some(label) = name.as_deref().filter(|s| !s.is_empty()) {
-                            segments.push(format!("[Video: {label}]"));
-                        } else {
-                            segments.push("[Video]".to_string());
-                        }
-                    }
-                }
-                OutgoingContentPart::Raw { value } => segments.push(value.to_string()),
-                OutgoingContentPart::Thinking { .. } => {}
-            }
-        }
-        segments.join("\n")
+        render_parts_to_string(
+            parts
+                .iter()
+                .filter(|part| wecom_media_path_and_type(part).is_none()),
+        )
     }
 
     fn is_media_part(part: &OutgoingContentPart) -> bool {
@@ -562,7 +486,7 @@ impl WecomChannel {
                 Ok(true) | Ok(false) => {}
                 Err(err) => {
                     tracing::warn!(error = %err, "wecom media send failed; sending fallback text");
-                    let fallback = Self::render_content(std::slice::from_ref(part));
+                    let fallback = render_parts_to_string(std::slice::from_ref(part));
                     if fallback.is_empty() {
                         continue;
                     }
@@ -1607,7 +1531,7 @@ impl channel::Channel for WecomChannel {
 
     async fn send(&self, to: ToHandle, msg: OutMessage) -> Result<()> {
         let Some(sender) = self.ws_sender.read().await.clone() else {
-            let rendered = Self::render_content(&msg.content);
+            let rendered = render_parts_to_string(&msg.content);
             if rendered.is_empty() {
                 return Ok(());
             }

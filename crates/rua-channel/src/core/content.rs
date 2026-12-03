@@ -477,42 +477,102 @@ fn utf8_chunk_end(text: &str, start: usize, max: usize) -> usize {
     i
 }
 
-pub fn render_parts_to_string(parts: &[OutgoingContentPart]) -> String {
-    let mut segments = Vec::new();
-    for part in parts {
-        match part {
-            OutgoingContentPart::Text { text }
-            | OutgoingContentPart::Markdown { text }
-            | OutgoingContentPart::Refusal { text } => segments.push(text.clone()),
-            OutgoingContentPart::Tool { name, status, .. } => {
-                segments.push(format!("[Tool: {name} - {status:?}]"));
-            }
-            OutgoingContentPart::Image { alt, .. } => {
-                segments.push(alt.as_deref().unwrap_or("[Image]").to_string());
-            }
-            OutgoingContentPart::File { name, .. } => {
-                let label = name.as_deref().unwrap_or("file");
-                segments.push(format!("[File: {label}]"));
-            }
-            OutgoingContentPart::Audio { name, .. } => {
-                if let Some(name) = name.as_deref().filter(|name| !name.is_empty()) {
-                    segments.push(format!("[Audio: {name}]"));
-                } else {
-                    segments.push("[Audio]".to_string());
-                }
-            }
-            OutgoingContentPart::Video { name, .. } => {
-                if let Some(name) = name.as_deref().filter(|name| !name.is_empty()) {
-                    segments.push(format!("[Video: {name}]"));
-                } else {
-                    segments.push("[Video]".to_string());
-                }
-            }
-            OutgoingContentPart::Raw { value } => {
-                segments.push(value.to_string());
-            }
-            OutgoingContentPart::Thinking { .. } => {}
-        }
-    }
+/// Style knobs for the plain-text projection of outgoing content.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct TextProjectionOptions {
+    /// Drop empty text segments instead of preserving blank lines between parts.
+    pub skip_empty_text: bool,
+    /// Label unnamed audio/video as `[Audio: audio]` / `[Video: video]` instead of
+    /// the default `[Audio]` / `[Video]` placeholders.
+    pub name_unnamed_media: bool,
+}
+
+/// Project outgoing content to a single plain-text string.
+///
+/// Channel adapters that need to keep a platform-specific caption shape should
+/// filter the parts first and use [`render_parts_to_string_with`].
+pub fn render_parts_to_string<'a>(
+    parts: impl IntoIterator<Item = &'a OutgoingContentPart>,
+) -> String {
+    render_parts_to_string_with(parts, TextProjectionOptions::default())
+}
+
+/// Project outgoing content to plain text with explicit platform options.
+pub fn render_parts_to_string_with<'a>(
+    parts: impl IntoIterator<Item = &'a OutgoingContentPart>,
+    options: TextProjectionOptions,
+) -> String {
+    let segments: Vec<String> = parts
+        .into_iter()
+        .filter_map(|part| render_part_to_string(part, options))
+        .collect();
     segments.join("\n")
+}
+
+/// Whether an outgoing media part carries a concrete location (remote URL or
+/// local path). Non-media parts always return false.
+pub fn part_has_media_location(part: &OutgoingContentPart) -> bool {
+    matches!(
+        part,
+        OutgoingContentPart::Image { url, path, .. }
+            | OutgoingContentPart::File { url, path, .. }
+            | OutgoingContentPart::Audio { url, path, .. }
+            | OutgoingContentPart::Video { url, path, .. }
+            if url.is_some() || path.is_some()
+    )
+}
+
+fn render_part_to_string(
+    part: &OutgoingContentPart,
+    options: TextProjectionOptions,
+) -> Option<String> {
+    match part {
+        OutgoingContentPart::Text { text }
+        | OutgoingContentPart::Markdown { text }
+        | OutgoingContentPart::Refusal { text } => {
+            if options.skip_empty_text && text.is_empty() {
+                None
+            } else {
+                Some(text.clone())
+            }
+        }
+        OutgoingContentPart::Tool { name, status, .. } => {
+            Some(format!("[Tool: {name} - {status:?}]"))
+        }
+        OutgoingContentPart::Image { alt, .. } => {
+            Some(alt.as_deref().unwrap_or("[Image]").to_string())
+        }
+        OutgoingContentPart::File { name, .. } => {
+            Some(format!("[File: {}]", name.as_deref().unwrap_or("file")))
+        }
+        OutgoingContentPart::Audio { name, .. } => Some(render_named_media(
+            "Audio",
+            "audio",
+            name.as_deref(),
+            options,
+        )),
+        OutgoingContentPart::Video { name, .. } => Some(render_named_media(
+            "Video",
+            "video",
+            name.as_deref(),
+            options,
+        )),
+        OutgoingContentPart::Raw { value } => Some(value.to_string()),
+        OutgoingContentPart::Thinking { .. } => None,
+    }
+}
+
+fn render_named_media(
+    kind: &str,
+    unnamed_label: &str,
+    name: Option<&str>,
+    options: TextProjectionOptions,
+) -> String {
+    if options.name_unnamed_media {
+        return format!("[{kind}: {}]", name.unwrap_or(unnamed_label));
+    }
+    match name.filter(|name| !name.is_empty()) {
+        Some(name) => format!("[{kind}: {name}]"),
+        None => format!("[{kind}]"),
+    }
 }

@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use rua_channel::core::content::{
-    render_parts_to_string, IncomingContentPart, OutgoingContentPart,
+    render_parts_to_string, render_parts_to_string_with, IncomingContentPart, OutgoingContentPart,
+    TextProjectionOptions,
 };
 
 #[test]
@@ -103,4 +104,29 @@ fn render_parts_to_string_has_audio_video_fallbacks() {
         rendered,
         "[Audio: voice.ogg]\n[Video: clip.mp4]\n[Audio]\n[Video]"
     );
+}
+
+#[test]
+fn render_parts_to_string_with_options_skips_empty_text_and_labels_unnamed_media() {
+    let rendered = render_parts_to_string_with(
+        &[
+            OutgoingContentPart::Text {
+                text: String::new(),
+            },
+            OutgoingContentPart::Text {
+                text: "hello".into(),
+            },
+            OutgoingContentPart::Audio {
+                url: None,
+                path: None,
+                name: None,
+            },
+        ],
+        TextProjectionOptions {
+            skip_empty_text: true,
+            name_unnamed_media: true,
+        },
+    );
+
+    assert_eq!(rendered, "hello\n[Audio: audio]");
 }
