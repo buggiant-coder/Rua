@@ -275,7 +275,7 @@ async fn asr_transcribe_raw_audio_without_provider_returns_unsupported_payload()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn asr_transcribe_api_compat_route_matches_root_disabled_contract() {
+async fn asr_transcribe_api_compat_alias_is_not_registered() {
     let app = build_app();
 
     let resp = request_raw(
@@ -287,11 +287,11 @@ async fn asr_transcribe_api_compat_route_matches_root_disabled_contract() {
     )
     .await;
 
-    assert_eq!(resp.status(), StatusCode::OK);
-    let body = read_json(resp).await;
-    assert_eq!(body["text"], "");
-    assert_eq!(body["supported"], false);
-    assert_eq!(body["detail"], "audio transcription is not configured");
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    assert_eq!(
+        read_json(resp).await,
+        serde_json::json!({"detail": "Not found"})
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

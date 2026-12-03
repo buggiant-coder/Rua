@@ -17,17 +17,6 @@ pub struct CompatRouteEntry {
 
 pub const COMPAT_ROUTE_LEDGER: &[CompatRouteEntry] = &[
     CompatRouteEntry {
-        surface: "voice_asr",
-        status: CompatRouteStatus::Active,
-        compat_routes: &["/api/voice/asr"],
-        canonical_routes: &[
-            "/voice/* channel routes",
-            "/api/agents/{agentId}/console/* media flows",
-        ],
-        retention_reason: "Python-compatible ASR clients call /api/voice/asr while newer voice handling lives outside /api or flows through console media handling.",
-        exit_condition: "Remove after contract_voice_http no longer asserts /api/voice/asr and mobile/WebUI voice clients use canonical voice or console media routes.",
-    },
-    CompatRouteEntry {
         surface: "agent_app",
         status: CompatRouteStatus::Deprecated,
         compat_routes: &["/api/agent/stream_query", "/api/agent/query"],
