@@ -241,29 +241,6 @@ pub struct ChatModelDto {
     pub reasoning_effort_options: Vec<String>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
-pub enum ChatModelInput {
-    Structured(ChatModelDto),
-    LegacyId(String),
-}
-
-impl ChatModelInput {
-    pub fn model_id(&self) -> &str {
-        match self {
-            Self::Structured(model) => &model.model,
-            Self::LegacyId(model) => model,
-        }
-    }
-
-    pub fn structured(&self) -> Option<&ChatModelDto> {
-        match self {
-            Self::Structured(model) => Some(model),
-            Self::LegacyId(_) => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ChatRequest {
     #[serde(default)]
@@ -281,7 +258,7 @@ pub struct ChatRequest {
     #[serde(default)]
     pub stream: Option<bool>,
     #[serde(default)]
-    pub model: Option<ChatModelInput>,
+    pub model: Option<ChatModelDto>,
     #[serde(default)]
     pub attachments: Vec<AttachmentDto>,
     #[serde(flatten)]
@@ -317,23 +294,25 @@ impl ChatLiveRequest {
 }
 
 impl ChatRequest {
-    pub fn structured_model(&self) -> Option<&ChatModelDto> {
-        self.model.as_ref().and_then(ChatModelInput::structured)
+    /// A model slot is only usable as an execution position when its Provider
+    /// is known. A provider-less id is still a runtime override, but not a slot.
+    pub fn requested_model_slot(&self) -> Option<&ChatModelDto> {
+        self.model
+            .as_ref()
+            .filter(|model| !model.provider_id.trim().is_empty())
     }
 
-    pub fn prepare_model_for_console(&mut self) -> Option<String> {
-        let model_id = self
-            .model
+    /// The model id requested at the boundary, if any.
+    ///
+    /// The HTTP boundary accepts exactly one model shape (a structured slot).
+    /// The id is the only model fact later stages need; they never re-interpret
+    /// the wire payload.
+    pub fn requested_model_id(&self) -> Option<String> {
+        self.model
             .as_ref()
-            .map(ChatModelInput::model_id)
-            .map(str::to_string);
-        if let Some(model) = self.structured_model().cloned() {
-            self.extra.insert(
-                "chat_model_slot".to_string(),
-                serde_json::to_value(model).expect("Chat model is serializable"),
-            );
-        }
-        model_id
+            .map(|model| model.model.trim())
+            .filter(|model| !model.is_empty())
+            .map(str::to_string)
     }
 
     pub fn effective_message(&self) -> String {

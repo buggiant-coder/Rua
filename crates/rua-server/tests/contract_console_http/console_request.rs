@@ -69,7 +69,7 @@ fn chat_request() -> ChatRequest {
 }
 
 #[test]
-fn chat_request_uses_structured_model_and_accepts_legacy_string() {
+fn chat_request_accepts_only_a_structured_model_slot() {
     let structured: ChatRequest = serde_json::from_value(json!({
         "message": "hello",
         "model": {
@@ -80,23 +80,33 @@ fn chat_request_uses_structured_model_and_accepts_legacy_string() {
     }))
     .expect("structured model");
     let structured_model = structured.model.expect("model");
-    assert_eq!(structured_model.model_id(), "deepseek-v4-flash-free");
-    assert_eq!(
-        structured_model
-            .structured()
-            .expect("structured slot")
-            .provider_id,
-        "opencode"
-    );
+    assert_eq!(structured_model.provider_id, "opencode");
+    assert_eq!(structured_model.model, "deepseek-v4-flash-free");
+    assert_eq!(structured_model.thinking_strength.as_deref(), Some("high"));
 
-    let legacy: ChatRequest = serde_json::from_value(json!({
+    // The wire contract has exactly one model shape; a bare id must be rejected
+    // instead of being guessed at a later layer.
+    let legacy = serde_json::from_value::<ChatRequest>(json!({
         "message": "hello",
         "model": "deepseek-v4-flash-free"
+    }));
+    assert!(legacy.is_err());
+}
+
+#[test]
+fn provider_less_model_is_an_override_not_a_persisted_slot() {
+    // `rua chat send --model <id>` knows the model id but not the Provider.
+    // It must stay a runtime override instead of becoming an unusable slot.
+    let request: ChatRequest = serde_json::from_value(json!({
+        "message": "hello",
+        "model": { "provider_id": "", "model": "deepseek-v4-flash-free" }
     }))
-    .expect("legacy model id");
-    let legacy_model = legacy.model.expect("legacy model");
-    assert_eq!(legacy_model.model_id(), "deepseek-v4-flash-free");
-    assert!(legacy_model.structured().is_none());
+    .expect("provider-less model id");
+    assert_eq!(
+        request.requested_model_id().as_deref(),
+        Some("deepseek-v4-flash-free")
+    );
+    assert!(request.requested_model_slot().is_none());
 }
 
 #[tokio::test]
