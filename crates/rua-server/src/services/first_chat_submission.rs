@@ -130,27 +130,6 @@ pub(crate) async fn persist_first_submission(
     Ok(())
 }
 
-pub(crate) async fn persist_first_agent_submission(
-    scope_root: &Path,
-    address: &ChatAddress,
-    agent_id: &str,
-    input: &ConversationInputPayload,
-    persistence_context: &FirstConversationSubmissionPersistenceContext,
-    placement: &ConversationAuthorityPlacement,
-    snapshot: AgentChatMaterializationSnapshot,
-) -> Result<(), String> {
-    persist_first_submission(
-        scope_root,
-        address,
-        agent_id,
-        input,
-        persistence_context,
-        placement,
-        FirstSubmissionMaterialization::Standalone(snapshot),
-    )
-    .await
-}
-
 #[allow(clippy::too_many_arguments)]
 async fn stage_standalone_first_turn(
     scope_root: &Path,

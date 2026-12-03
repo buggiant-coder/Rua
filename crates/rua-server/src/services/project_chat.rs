@@ -740,3 +740,24 @@ pub enum ProjectChatArchiveStatus {
     Skipped,
     Failed,
 }
+
+impl crate::services::conversation_input_intake::ConversationInputIntake {
+    /// Project-scoped submission facade.
+    ///
+    /// Callers that name their Project explicitly seed that membership here and
+    /// delegate to the single `submit_delivery` entry, which owns discovery,
+    /// membership/lifecycle validation and local/remote routing. No routing or
+    /// persistence logic lives in this adapter.
+    #[doc(hidden)]
+    pub async fn submit_project_delivery(
+        &self,
+        project_id: &rua_core::ProjectId,
+        execution_agent_id: &str,
+        mut request: rua_channel::core::console::ConsoleChatRequest,
+    ) -> crate::services::conversation_input_intake::ConversationInputDeliveryOutcome {
+        request
+            .extra
+            .insert("project_id".into(), serde_json::json!(project_id));
+        self.submit_delivery(execution_agent_id, request).await
+    }
+}
