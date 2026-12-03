@@ -34,7 +34,8 @@ use crate::services::device_command_bus::{
     AcpChatDeviceResponse, AcpChatDeviceSessionEntry, AcpChatDeviceStatus,
     ConversationApprovalDecision, ConversationAuthorityRedirect, ConversationControlDeviceAction,
     ConversationControlDeviceCommand, ConversationControlDeviceResponse,
-    DeviceCommandDeliveryError, ProjectResourcePolicyView, RemoteConversationInputAck,
+    DeviceCommandDeliveryError, ProjectResourcePolicyView, RemoteChatControlAction,
+    RemoteChatControlCommand, RemoteChatControlResponse, RemoteConversationInputAck,
     RemoteConversationInputRequest,
 };
 use crate::services::device_context::current_sync_device_id;
@@ -56,6 +57,7 @@ mod handoff_settings;
 use configuration_update::ChatConfigurationUpdate;
 
 const LOCAL_STOP_CONFIRM_TIMEOUT: Duration = Duration::from_secs(8);
+const REMOTE_CHAT_CONTROL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(8);
 
 pub(crate) const TASK_WATCH_NOTIFICATION_META_KEY: &str = "task_watch_notification";
 pub(crate) const RUNTIME_OBSERVATION_META_KEY: &str = "runtime_observation";
@@ -1539,6 +1541,155 @@ impl ConversationInputIntake {
         command: ConversationControlDeviceCommand,
     ) -> Result<ConversationControlDeviceResponse, DeviceCommandDeliveryError> {
         Box::pin(self.apply_conversation_control_with_local_login(command, None)).await
+    }
+
+    /// Remote Chat Stop/Interject is a transport envelope for the same
+    /// Conversation Control domain entry. Keep its execution here so the Device
+    /// Command Bus only authenticates, deduplicates and routes.
+    pub(crate) async fn apply_remote_chat_control(
+        &self,
+        command: RemoteChatControlCommand,
+    ) -> Result<RemoteChatControlResponse, DeviceCommandDeliveryError> {
+        let reject = |reason: &str, detail: String| DeviceCommandDeliveryError::Rejected {
+            reason: reason.to_string(),
+            detail,
+        };
+        // Resolve the target through the formal Conversation Control entry so a
+        // stale Authority Epoch redirects instead of executing on this Device.
+        let _target = self
+            .resolve_conversation_control_target(&ConversationControlDeviceCommand {
+                command_id: command.command_id.clone(),
+                agent_id: command.agent_id.clone(),
+                address: command.address.clone(),
+                source_device_id: command.source_device_id.clone(),
+                target_device_id: command.target_device_id.clone(),
+                authority_epoch: command.authority_epoch,
+                action: ConversationControlDeviceAction::View,
+            })
+            .await?;
+        let authority = &self.conversation_authority;
+        let Some(active_turn) = authority.active_turn(&command.address).await else {
+            return Ok(RemoteChatControlResponse {
+                command_id: command.command_id,
+                target_device_id: command.target_device_id,
+                address: command.address,
+                action: command.action,
+                applied: false,
+                detail: Some("target conversation has no active turn".to_string()),
+            });
+        };
+        if active_turn.authority_device_id != command.target_device_id
+            || active_turn.authority_epoch != command.authority_epoch
+        {
+            return Err(reject(
+                "stale_authority_epoch",
+                "remote control targets a stale conversation authority Epoch".to_string(),
+            ));
+        }
+
+        match command.action {
+            RemoteChatControlAction::StopCurrentTurn => {
+                self.clear_approvals_for_address(&command.address).await;
+                let target_turn_id = active_turn.turn_id.clone();
+                let mut control_events = authority.subscribe_control_events(&command.address).await;
+                let acp_applied = self
+                    .cancel_acp_turn(&command.agent_id, command.chat_id())
+                    .await;
+                let authority_applied = authority
+                    .request_stop_matching(
+                        Some(self.streams.as_ref()),
+                        CONSOLE_CHANNEL_ID,
+                        &command.address,
+                        Some(&target_turn_id),
+                        Some(command.authority_epoch),
+                    )
+                    .await
+                    .is_some();
+                let applied = acp_applied || authority_applied;
+                if applied
+                    && command.await_terminal
+                    && !authority
+                        .wait_for_turn_handoff(
+                            &mut control_events,
+                            &command.address,
+                            &target_turn_id,
+                            REMOTE_CHAT_CONTROL_CONFIRM_TIMEOUT,
+                        )
+                        .await
+                {
+                    return Err(reject(
+                        "stop_confirmation_timeout",
+                        "target Turn did not finish persistence and handoff before timeout"
+                            .to_string(),
+                    ));
+                }
+                Ok(RemoteChatControlResponse {
+                    command_id: command.command_id,
+                    target_device_id: command.target_device_id,
+                    address: command.address,
+                    action: RemoteChatControlAction::StopCurrentTurn,
+                    applied,
+                    detail: (!applied).then(|| {
+                        "no active target-side turn was available to stop".to_string()
+                    }),
+                })
+            }
+            RemoteChatControlAction::InterjectCurrentTurn => {
+                if let Some(detail) = self.remote_interjection_fifo_rejection(&command).await {
+                    return Ok(RemoteChatControlResponse {
+                        command_id: command.command_id,
+                        target_device_id: command.target_device_id,
+                        address: command.address,
+                        action: RemoteChatControlAction::InterjectCurrentTurn,
+                        applied: false,
+                        detail: Some(detail),
+                    });
+                }
+                let acp_applied = self
+                    .cancel_acp_turn(&command.agent_id, command.chat_id())
+                    .await;
+                let stream_interjected = self
+                    .streams
+                    .interject_all_priorities(CONSOLE_CHANNEL_ID, &command.address)
+                    .await
+                    > 0;
+                let applied = acp_applied || stream_interjected;
+                if applied {
+                    let _ = authority.request_interjection(&command.address).await;
+                }
+                Ok(RemoteChatControlResponse {
+                    command_id: command.command_id,
+                    target_device_id: command.target_device_id,
+                    address: command.address,
+                    action: RemoteChatControlAction::InterjectCurrentTurn,
+                    applied,
+                    detail: (!applied).then(|| {
+                        "no active target-side run was available to interject".to_string()
+                    }),
+                })
+            }
+        }
+    }
+
+    async fn remote_interjection_fifo_rejection(
+        &self,
+        command: &RemoteChatControlCommand,
+    ) -> Option<String> {
+        let device_delivery_id = command.device_delivery_id.as_deref()?;
+        match self
+            .conversation_authority
+            .queued_device_delivery_head(&command.address)
+            .await
+        {
+            Some(head) if head == device_delivery_id => None,
+            Some(head) => Some(format!(
+                "device delivery '{}' is not the FIFO queue head '{}'",
+                device_delivery_id, head
+            )),
+            None => Some(format!(
+                "device delivery '{device_delivery_id}' is not pending on the target"
+            )),
+        }
     }
 
     async fn lock_history_mutation(
