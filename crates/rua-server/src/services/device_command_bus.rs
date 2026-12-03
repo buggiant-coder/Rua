@@ -17,7 +17,6 @@ use crate::services::chat_file_read_admission::{
     FileReadAdmission, TargetFileReadContext, TargetReadRejection,
 };
 use crate::services::chat_metadata_store::ChatMetadataRecord;
-use crate::services::console_chat::CONSOLE_CHANNEL_ID;
 use crate::services::conversation_authority::{
     ConversationAuthority, ConversationControlView, ConversationInputAcceptanceMode,
     ConversationInputEntrySnapshot,
@@ -48,7 +47,6 @@ const TERMINAL_ATTACHMENT_CHUNK_BYTES: usize = 512 * 1024;
 const TERMINAL_ATTACHMENT_TRANSFER_TTL: Duration = Duration::from_secs(60);
 const TERMINAL_ATTACHMENT_TRANSFER_LIMIT: usize = 8;
 const COMMAND_RESULT_CACHE_LIMIT: usize = 1024;
-const REMOTE_CHAT_CONTROL_CONFIRM_TIMEOUT: Duration = Duration::from_secs(8);
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemoteConversationInputRequest {
@@ -3262,196 +3260,21 @@ impl DeviceCommandHandler {
                 detail: "target device has no unified conversation intake".to_string(),
             };
         };
-        let validation = ConversationControlDeviceCommand {
-            command_id: command.command_id.clone(),
-            agent_id: command.agent_id.clone(),
-            address: command.address.clone(),
-            source_device_id: command.source_device_id.clone(),
-            target_device_id: command.target_device_id.clone(),
-            authority_epoch: command.authority_epoch,
-            action: ConversationControlDeviceAction::View,
-        };
-        match intake
-            .resolve_conversation_control_target(&validation)
-            .await
-        {
-            Ok(_) => {}
+        match intake.apply_remote_chat_control(command).await {
+            Ok(response) => DeviceCommandResponse::RemoteChatControl { response },
             Err(DeviceCommandDeliveryError::AuthorityRedirect(redirect)) => {
-                return DeviceCommandResponse::AuthorityRedirect {
+                DeviceCommandResponse::AuthorityRedirect {
                     redirect: *redirect,
-                };
+                }
             }
             Err(DeviceCommandDeliveryError::Rejected { reason, detail }) => {
-                return DeviceCommandResponse::Rejected { reason, detail };
+                DeviceCommandResponse::Rejected { reason, detail }
             }
-            Err(error) => {
-                return DeviceCommandResponse::Rejected {
-                    reason: "remote_chat_control_failed".to_string(),
-                    detail: error.to_string(),
-                };
-            }
+            Err(error) => DeviceCommandResponse::Rejected {
+                reason: "remote_chat_control_failed".to_string(),
+                detail: error.to_string(),
+            },
         }
-        let Some(authority) = self.conversation_authority.as_ref() else {
-            return DeviceCommandResponse::Rejected {
-                reason: "conversation_authority_unavailable".to_string(),
-                detail: "target conversation authority is unavailable".to_string(),
-            };
-        };
-        let Some(active_turn) = authority.active_turn(&command.address).await else {
-            return DeviceCommandResponse::RemoteChatControl {
-                response: RemoteChatControlResponse {
-                    command_id: command.command_id,
-                    target_device_id: command.target_device_id,
-                    address: command.address,
-                    action: command.action,
-                    applied: false,
-                    detail: Some("target conversation has no active turn".to_string()),
-                },
-            };
-        };
-        if active_turn.authority_device_id != command.target_device_id
-            || active_turn.authority_epoch != command.authority_epoch
-        {
-            return DeviceCommandResponse::Rejected {
-                reason: "stale_authority_epoch".to_string(),
-                detail: "remote control targets a stale conversation authority Epoch".to_string(),
-            };
-        }
-
-        match command.action {
-            RemoteChatControlAction::StopCurrentTurn => {
-                intake.clear_approvals_for_address(&command.address).await;
-                let target_turn_id = active_turn.turn_id.clone();
-                let mut control_events = authority.subscribe_control_events(&command.address).await;
-                let acp_applied = self.cancel_acp_passthrough_turn(&command).await;
-                let authority_applied = authority
-                    .request_stop_matching(
-                        self.remote_chat_control_streams.as_deref(),
-                        CONSOLE_CHANNEL_ID,
-                        &command.address,
-                        Some(&target_turn_id),
-                        Some(command.authority_epoch),
-                    )
-                    .await
-                    .is_some();
-                let applied = acp_applied || authority_applied;
-                if applied
-                    && command.await_terminal
-                    && !authority
-                        .wait_for_turn_handoff(
-                            &mut control_events,
-                            &command.address,
-                            &target_turn_id,
-                            REMOTE_CHAT_CONTROL_CONFIRM_TIMEOUT,
-                        )
-                        .await
-                {
-                    return DeviceCommandResponse::Rejected {
-                        reason: "stop_confirmation_timeout".to_string(),
-                        detail: "target Turn did not finish persistence and handoff before timeout"
-                            .to_string(),
-                    };
-                }
-                DeviceCommandResponse::RemoteChatControl {
-                    response: RemoteChatControlResponse {
-                        command_id: command.command_id,
-                        target_device_id: command.target_device_id,
-                        address: command.address,
-                        action: RemoteChatControlAction::StopCurrentTurn,
-                        applied,
-                        detail: (!applied).then(|| {
-                            "no active target-side turn was available to stop".to_string()
-                        }),
-                    },
-                }
-            }
-            RemoteChatControlAction::InterjectCurrentTurn => {
-                if let Some(detail) = self.remote_interjection_fifo_rejection(&command).await {
-                    return DeviceCommandResponse::RemoteChatControl {
-                        response: RemoteChatControlResponse {
-                            command_id: command.command_id,
-                            target_device_id: command.target_device_id,
-                            address: command.address,
-                            action: RemoteChatControlAction::InterjectCurrentTurn,
-                            applied: false,
-                            detail: Some(detail),
-                        },
-                    };
-                }
-
-                let acp_applied = self.cancel_acp_passthrough_turn(&command).await;
-                let stream_interjected = if let Some(streams) = &self.remote_chat_control_streams {
-                    streams
-                        .interject_all_priorities(CONSOLE_CHANNEL_ID, &command.address)
-                        .await
-                        > 0
-                } else {
-                    false
-                };
-                let applied = acp_applied || stream_interjected;
-                if applied {
-                    let _ = authority.request_interjection(&command.address).await;
-                }
-                DeviceCommandResponse::RemoteChatControl {
-                    response: RemoteChatControlResponse {
-                        command_id: command.command_id,
-                        target_device_id: command.target_device_id,
-                        address: command.address,
-                        action: RemoteChatControlAction::InterjectCurrentTurn,
-                        applied,
-                        detail: (!applied).then(|| {
-                            "no active target-side run was available to interject".to_string()
-                        }),
-                    },
-                }
-            }
-        }
-    }
-
-    async fn remote_interjection_fifo_rejection(
-        &self,
-        command: &RemoteChatControlCommand,
-    ) -> Option<String> {
-        let device_delivery_id = command.device_delivery_id.as_deref()?;
-        let Some(authority) = self.conversation_authority.as_ref() else {
-            return Some("target conversation authority is unavailable".to_string());
-        };
-        match authority
-            .queued_device_delivery_head(&command.address)
-            .await
-        {
-            Some(head) if head == device_delivery_id => None,
-            Some(head) => Some(format!(
-                "device delivery '{}' is not the FIFO queue head '{}'",
-                device_delivery_id, head
-            )),
-            None => Some(format!(
-                "device delivery '{device_delivery_id}' is not pending on the target"
-            )),
-        }
-    }
-
-    async fn cancel_acp_passthrough_turn(&self, command: &RemoteChatControlCommand) -> bool {
-        let Some(registry) = &self.acp_chat_registry else {
-            return false;
-        };
-        let Some(handle) = registry.get(&command.agent_id) else {
-            return false;
-        };
-        let Some(session) = handle.manager.get(command.chat_id()).await else {
-            return false;
-        };
-        let sid = rua_core::id::SessionId::new(command.chat_id());
-        if let Err(error) = handle.service.cancel_turn(&sid, &session.runner).await {
-            tracing::warn!(
-                agent_id = %command.agent_id,
-                chat_id = %command.chat_id(),
-                runner = %session.runner,
-                error = %error,
-                "failed to cancel target ACP passthrough turn for remote chat control"
-            );
-        }
-        true
     }
 }
 

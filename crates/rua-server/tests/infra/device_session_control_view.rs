@@ -12202,3 +12202,92 @@ async fn remote_input_confirmation_same_prepared_attempt_reuses_cached_acceptanc
     assert_eq!(requests.len(), 2);
     assert_eq!(requests[0], requests[1]);
 }
+
+/// The transport handler must not carry a second remote-control implementation.
+/// With only the unified intake injected, a remote Stop still resolves the
+/// target, stops the active Turn and waits for its handoff; a handler without
+/// the intake reports the explicit unavailable dependency instead of executing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_stop_routes_through_intake_instead_of_bus_local_execution() {
+    let state_dir = TempDir::new().expect("state tempdir");
+    let state = test_state(state_dir.path().to_path_buf());
+    let target_device_id =
+        rua_server::services::device_context::current_sync_device_id(&state.sync_device)
+            .expect("target Device identity");
+    let chat_id = "00000000-0000-0000-0000-000000003636";
+    let workspace_dir = state.chat_workspace().as_path().to_path_buf();
+    seed_authority_placement(&workspace_dir, chat_id, &target_device_id).await;
+    seed_chat_header(&workspace_dir, chat_id, &target_device_id).await;
+    let address = ChatAddress::new(chat_id);
+    let key = StreamKey::new(CONSOLE_CHANNEL_ID, address.clone(), Priority::Normal);
+    let (producer_id, mut cancel_rx) = state.streams.register_active_keyed(&key).await;
+    state
+        .conversation_authority
+        .start_active_turn(ConversationActiveTurnStart {
+            address: address.clone(),
+            driver: ConversationDriverKind::Rua,
+            authority_device_id: target_device_id.clone(),
+            authority_epoch: epoch(1),
+            driver_detail: None,
+        })
+        .await
+        .unwrap();
+
+    // Only the formal domain entry is injected; the bus-local Authority,
+    // stream registry and ACP registry stay unset.
+    let handler = DeviceCommandHandler::new(
+        state.rua_root.join("device_commands"),
+        target_device_id.clone(),
+    )
+    .with_conversation_input_intake(state.conversation_input_intake.clone());
+
+    let command = RemoteChatControlCommand {
+        command_id: "remote-stop-through-intake".to_string(),
+        agent_id: "default".to_string(),
+        address: address.clone(),
+        source_device_id: "source-device".to_string(),
+        target_device_id: target_device_id.clone(),
+        authority_epoch: epoch(1),
+        device_delivery_id: None,
+        await_terminal: true,
+        action: RemoteChatControlAction::StopCurrentTurn,
+    };
+    let payload = serde_json::to_vec(&serde_json::json!({
+        "command": "remote_chat_control",
+        "payload": command,
+    }))
+    .unwrap();
+
+    let authority = Arc::clone(&state.conversation_authority);
+    let streams = Arc::clone(&state.streams);
+    let finish_address = address.clone();
+    let finish_key = key.clone();
+    let finish = tokio::spawn(async move {
+        cancel_rx.changed().await.expect("stop signal");
+        authority.finish_active_turn(&finish_address).await;
+        streams.mark_completed(&finish_key, producer_id).await;
+    });
+
+    let response = handler
+        .handle_command_from("source-device", &payload)
+        .await
+        .expect("remote Stop response");
+    let response: serde_json::Value = serde_json::from_slice(&response).unwrap();
+    assert_eq!(response["status"], "remote_chat_control");
+    assert_eq!(response["response"]["applied"], true);
+    finish.await.expect("handoff task");
+    assert!(state.conversation_authority.active_turn(&address).await.is_none());
+
+    // Without the intake the bus reports a clear unavailable dependency.
+    let bare = DeviceCommandHandler::new(
+        state.rua_root.join("device_commands"),
+        target_device_id.clone(),
+    );
+    let rejected = bare
+        .handle_command_from("source-device", &payload)
+        .await
+        .expect("bare handler response");
+    let rejected: serde_json::Value = serde_json::from_slice(&rejected).unwrap();
+    assert_eq!(rejected["status"], "rejected");
+    assert_eq!(rejected["reason"], "conversation_input_intake_unavailable");
+}
