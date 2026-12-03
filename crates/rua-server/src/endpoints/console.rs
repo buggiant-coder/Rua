@@ -297,10 +297,10 @@ async fn prepare_chat_submission(
         crate::services::chat_context::requested_project(body.extra.get("project_id"))?,
     )
     .await?;
-    body.extra
-        .insert("agent_id".into(), serde_json::json!(context.agent_id));
-    body.extra
-        .insert("project_id".into(), serde_json::json!(context.project_id));
+    // The submitted Chat resolves its own Agent/Project membership inside
+    // conversation intake. Do not echo the endpoint context back into the
+    // request payload; that only forced the lower layer to re-derive and
+    // overwrite the same values.
     Ok((
         context.agent_id,
         prepare_agent_console_request(state, body, webui_submit).await?,

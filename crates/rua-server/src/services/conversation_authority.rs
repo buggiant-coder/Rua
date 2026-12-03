@@ -1731,6 +1731,26 @@ impl ConversationAuthority {
         }
     }
 
+    /// The Chat configuration the Chat storage actually committed, if a header
+    /// exists. Used inside the admission gate to reconcile a concurrent winner.
+    async fn committed_chat_configuration(
+        &self,
+        address: &ChatAddress,
+    ) -> Option<crate::services::product_hooks::ChatHookConfiguration> {
+        let binding = self.handoff_admission.get()?;
+        let scope = rua_core::ChatStore::resolve(&binding.rua_root, address.clone());
+        let header = rua_session::WorkspaceSessionStore::new(scope.root())
+            .load_chat_header(address.chat_id().as_str())
+            .await
+            .ok()
+            .flatten()?;
+        let value = header
+            .extra
+            .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+            .cloned()?;
+        crate::services::product_hooks::ChatHookConfiguration::from_persisted(value).ok()
+    }
+
     pub async fn accept_submission(
         &self,
         streams: &ActiveStreamRegistry,
@@ -1866,15 +1886,19 @@ impl ConversationAuthority {
                     "authority_epoch".to_string(),
                     serde_json::json!(placement.authority_epoch),
                 );
-                if let Some(value) = pending
-                    .extra
-                    .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-                    .cloned()
-                {
-                    let configuration =
-                        crate::services::product_hooks::ChatHookConfiguration::from_persisted(
-                            value,
-                        )?;
+                // A concurrent submission may have won materialization after
+                // this input was prepared. Follow the configuration the Chat
+                // actually committed instead of the stale preparation.
+                let configuration = match self.committed_chat_configuration(&address).await {
+                    Some(configuration) => Some(configuration),
+                    None => pending
+                        .extra
+                        .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                        .cloned()
+                        .map(crate::services::product_hooks::ChatHookConfiguration::from_persisted)
+                        .transpose()?,
+                };
+                if let Some(configuration) = configuration {
                     pending = crate::services::first_chat_submission::input_with_configuration(
                         &pending,
                         &configuration,

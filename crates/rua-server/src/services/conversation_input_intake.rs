@@ -205,9 +205,28 @@ struct AuthorityRouteTarget<'a> {
 }
 
 struct FirstAgentSubmission {
-    placement: ConversationAuthorityPlacement,
     initial_model: Option<serde_json::Value>,
     configuration: crate::services::product_hooks::ChatHookConfiguration,
+}
+
+/// Everything a local admission needs from its caller. Standalone Agent Chats
+/// and Project Chats both flow through [`ConversationInputIntake::admit_local_submission`];
+/// the caller only contributes its own context (Project membership/lifecycle,
+/// or a pre-prepared standalone first-submission draft).
+struct LocalAdmissionContext<'a> {
+    /// Project membership; `None` for a standalone Agent Chat.
+    project_id: Option<&'a ProjectId>,
+    requested_agent_id: &'a str,
+    request: ConsoleChatRequest,
+    address: ChatAddress,
+    scope_root: PathBuf,
+    placement: ConversationAuthorityPlacement,
+    /// Device that submitted the input. Project Chats always carry `Some`.
+    submit_device_id: Option<String>,
+    /// Standalone first submission prepared outside the gate.
+    prepared_first: Option<FirstAgentSubmission>,
+    include_control: bool,
+    emit_project_publication: bool,
 }
 
 pub(crate) const INITIAL_ACP_KEY: &str = "initial_acp";
@@ -4297,26 +4316,49 @@ impl ConversationInputIntake {
             .unwrap_or_else(|| agent_id.to_string());
         let agent_id = selected_agent.as_str();
         let requested_project =
-            crate::services::chat_context::requested_project(request.extra.get("project_id"));
-        let project_id = match requested_project.and_then(|requested| {
-            if let Some(header) = saved.as_ref() {
-                crate::services::chat_context::check_project_membership(
-                    header.project_id.as_deref(),
-                    requested,
-                )?;
-                Ok(header.project_id.clone())
-            } else {
-                Ok(requested.flatten().map(str::to_string))
-            }
-        }) {
-            Ok(project_id) => project_id,
-            Err(error) => {
-                return ConversationInputDeliveryOutcome::Rejected {
-                    detail: error.to_string(),
-                    target_device_id: None,
-                    failure_kind: Some("invalid_request".into()),
+            match crate::services::chat_context::requested_project(request.extra.get("project_id")) {
+                Ok(requested) => requested,
+                Err(error) => {
+                    return ConversationInputDeliveryOutcome::Rejected {
+                        detail: error.to_string(),
+                        target_device_id: None,
+                        failure_kind: Some("invalid_request".into()),
+                    }
+                }
+            };
+        // Membership is owned here; the endpoint no longer echoes it back. A
+        // Device that holds only the synchronized Chat Index entry (no local
+        // header) must still address the Project Chat as a Project.
+        let known_project = match saved.as_ref() {
+            Some(header) => Some(header.project_id.clone()),
+            None => {
+                match crate::services::chat_context::saved_project_membership(data_dir, &chat_id).await {
+                    Ok(known) => known,
+                    Err(error) => {
+                        return ConversationInputDeliveryOutcome::Rejected {
+                            detail: error.to_string(),
+                            target_device_id: None,
+                            failure_kind: Some("invalid_request".into()),
+                        }
+                    }
                 }
             }
+        };
+        let project_id = match known_project {
+            Some(saved_project) => {
+                if let Err(error) = crate::services::chat_context::check_project_membership(
+                    saved_project.as_deref(),
+                    requested_project,
+                ) {
+                    return ConversationInputDeliveryOutcome::Rejected {
+                        detail: error.to_string(),
+                        target_device_id: None,
+                        failure_kind: Some("invalid_request".into()),
+                    };
+                }
+                saved_project
+            }
+            None => requested_project.flatten().map(str::to_string),
         };
         request
             .extra
@@ -4325,8 +4367,33 @@ impl ConversationInputIntake {
             .extra
             .insert("project_id".into(), serde_json::json!(project_id));
         if let Some(project_id) = project_id {
+            if request.chat_id.is_none() {
+                return ConversationInputDeliveryOutcome::Rejected {
+                    detail: "Project Chat id is required".to_string(),
+                    target_device_id: None,
+                    failure_kind: Some("invalid_request".to_string()),
+                };
+            }
+            if agent_id.trim().is_empty() {
+                return ConversationInputDeliveryOutcome::Rejected {
+                    detail: "execution Agent id is required".to_string(),
+                    target_device_id: None,
+                    failure_kind: Some("invalid_request".to_string()),
+                };
+            }
+            let address = rua_core::ChatAddress::new(&chat_id);
+            let scope_root = rua_core::ChatStore::resolve(data_dir, address.clone())
+                .root()
+                .to_path_buf();
             return self
-                .submit_project_delivery(&rua_core::ProjectId::new(project_id), agent_id, request)
+                .submit_project_submission(
+                    rua_core::ProjectId::new(project_id),
+                    agent_id.to_string(),
+                    request,
+                    address,
+                    scope_root,
+                    saved,
+                )
                 .await;
         }
         let local_device_id = current_sync_device_id(&self.sync_device);
@@ -4483,75 +4550,6 @@ impl ConversationInputIntake {
                 serde_json::json!(placement.base_manifest_hash),
             );
         }
-        let captured_assignment = match saved.and_then(|header| {
-            header
-                .extra
-                .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-                .cloned()
-        }) {
-            Some(value) => {
-                match crate::services::product_hooks::ChatHookConfiguration::from_persisted(value) {
-                    Ok(configuration) => configuration.agent_assignment,
-                    Err(error) => {
-                        return ConversationInputDeliveryOutcome::Rejected {
-                            detail: error,
-                            target_device_id: None,
-                            failure_kind: Some("invalid_request".to_string()),
-                        }
-                    }
-                }
-            }
-            None => None,
-        };
-        let assignment = match match captured_assignment {
-            Some(assignment) => Ok(assignment),
-            None => self.resolve_agent_turn_assignment(agent_id).await,
-        } {
-            Ok(assignment) => assignment,
-            Err(error) => {
-                return ConversationInputDeliveryOutcome::Rejected {
-                    detail: error,
-                    target_device_id: None,
-                    failure_kind: Some("invalid_request".to_string()),
-                };
-            }
-        };
-        request.extra.insert(
-            rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY.to_string(),
-            serde_json::to_value(assignment).expect("Turn Agent Assignment is serializable"),
-        );
-        if !first_submission {
-            let chat_service = rua_chat::ChatService::from_workspace(workspace.clone());
-            let chat = match chat_service.load(&address).await {
-                Ok(Some(chat)) => chat,
-                Ok(None) => {
-                    return ConversationInputDeliveryOutcome::Rejected {
-                        detail: "Chat disappeared after materialization".to_string(),
-                        target_device_id: None,
-                        failure_kind: None,
-                    };
-                }
-                Err(error) => {
-                    return ConversationInputDeliveryOutcome::Rejected {
-                        detail: error.to_string(),
-                        target_device_id: None,
-                        failure_kind: None,
-                    };
-                }
-            };
-            let (turn_model, turn_thinking) =
-                rua_chat::capture_turn_model_and_thinking(chat.model(), chat.thinking());
-            if let Some(turn_model) = turn_model {
-                request
-                    .extra
-                    .insert(rua_chat::TURN_MODEL_KEY.to_string(), turn_model);
-            }
-            if let Some(turn_thinking) = turn_thinking {
-                request
-                    .extra
-                    .insert(rua_chat::TURN_THINKING_KEY.to_string(), turn_thinking);
-            }
-        }
         let route = ConversationAuthorityRouter
             .resolve_submit_route(ConversationSubmitRouteRequest {
                 workspace_dir: Some(workspace_dir),
@@ -4654,24 +4652,28 @@ impl ConversationInputIntake {
                         }
                     };
                     Some(FirstAgentSubmission {
-                        placement,
                         initial_model,
                         configuration,
                     })
                 } else {
                     None
                 };
-                self.deliver_local_authority(
-                    agent_id,
+                self.admit_local_submission(LocalAdmissionContext {
+                    project_id: None,
+                    requested_agent_id: agent_id,
                     request,
-                    chat_id,
-                    Some(workspace_dir.to_owned()),
-                    AuthorityRouteTarget {
-                        device_id: &authority_device_id,
-                        epoch: authority_epoch,
+                    address: address.clone(),
+                    scope_root: workspace_dir.to_path_buf(),
+                    placement: ConversationAuthorityPlacement {
+                        device_id: authority_device_id,
+                        authority_epoch,
+                        base_manifest_hash,
                     },
-                    first_submission,
-                )
+                    submit_device_id: current_sync_device_id(&self.sync_device),
+                    prepared_first: first_submission,
+                    include_control: false,
+                    emit_project_publication: false,
+                })
                 .await
             }
             ConversationSubmitRoute::RemoteAuthority {
@@ -4751,19 +4753,19 @@ impl ConversationInputIntake {
         }
     }
 
-    pub async fn submit_project_delivery(
+    /// Project adapter for the single admission path. `submit_delivery` has
+    /// already resolved the Chat, its fixed membership, the execution Agent and
+    /// the shared workspace; this helper contributes only Project lifecycle
+    /// constraints and the Project default directory before routing.
+    async fn submit_project_submission(
         &self,
-        project_id: &ProjectId,
-        execution_agent_id: &str,
+        project_id: ProjectId,
+        selected_agent_id: String,
         mut request: ConsoleChatRequest,
+        address: ChatAddress,
+        scope_root: PathBuf,
+        saved: Option<rua_session::ChatSessionHeader>,
     ) -> ConversationInputDeliveryOutcome {
-        request
-            .extra
-            .insert("project_id".into(), serde_json::json!(project_id));
-        request
-            .extra
-            .insert("agent_id".into(), serde_json::json!(execution_agent_id));
-        let data_dir = self.session_sync.rua_root();
         let Some(catalog) = self.project_catalog.as_ref() else {
             return ConversationInputDeliveryOutcome::Rejected {
                 detail: "Project Catalog is unavailable".to_string(),
@@ -4771,14 +4773,14 @@ impl ConversationInputIntake {
                 failure_kind: Some("business".to_string()),
             };
         };
-        if catalog.lifecycle_transition_in_progress(project_id) {
+        if catalog.lifecycle_transition_in_progress(&project_id) {
             return ConversationInputDeliveryOutcome::Rejected {
                 detail: "Project lifecycle transition is in progress".to_string(),
                 target_device_id: None,
                 failure_kind: Some("business".to_string()),
             };
         }
-        let project = match catalog.get(project_id) {
+        let project = match catalog.get(&project_id) {
             Ok(Some(project)) if project.lifecycle == rua_project::ProjectLifecycle::Active => {
                 project
             }
@@ -4804,60 +4806,12 @@ impl ConversationInputIntake {
                 };
             }
         };
-        let Some(raw_chat_id) = request.chat_id.as_deref() else {
-            return ConversationInputDeliveryOutcome::Rejected {
-                detail: "Project Chat id is required".to_string(),
-                target_device_id: None,
-                failure_kind: Some("invalid_request".to_string()),
-            };
-        };
-        let chat_id = match resolve_chat_id(raw_chat_id) {
-            Ok(chat_id) => chat_id,
-            Err(error) => {
-                return ConversationInputDeliveryOutcome::Rejected {
-                    detail: error,
-                    target_device_id: None,
-                    failure_kind: Some("invalid_request".to_string()),
-                };
-            }
-        };
-        if let Err(error) =
-            crate::services::chat_context::ensure_chat_not_deleted(data_dir, &chat_id)
-        {
-            return ConversationInputDeliveryOutcome::Rejected {
-                detail: error.to_string(),
-                target_device_id: None,
-                failure_kind: Some("chat_not_found".into()),
-            };
-        }
-        if execution_agent_id.trim().is_empty() {
-            return ConversationInputDeliveryOutcome::Rejected {
-                detail: "execution Agent id is required".to_string(),
-                target_device_id: None,
-                failure_kind: Some("invalid_request".to_string()),
-            };
-        }
         let Some(source_device_id) = current_sync_device_id(&self.sync_device) else {
             return ConversationInputDeliveryOutcome::Rejected {
                 detail: "source Device identity is unavailable".to_string(),
                 target_device_id: None,
                 failure_kind: Some("delivery".to_string()),
             };
-        };
-
-        let address = ChatAddress::new(&chat_id);
-        let scope_root = ChatStore::resolve(data_dir, address.clone())
-            .root()
-            .to_path_buf();
-        let saved = match self.optional_chat_header(&address).await {
-            Ok(header) => header,
-            Err(detail) => {
-                return ConversationInputDeliveryOutcome::Rejected {
-                    detail,
-                    target_device_id: None,
-                    failure_kind: Some("chat_not_ready".into()),
-                }
-            }
         };
         let selected_agent_id = match saved.as_ref() {
             Some(header) => {
@@ -4879,17 +4833,23 @@ impl ConversationInputIntake {
                     }
                 }
             }
-            None => execution_agent_id.trim().to_owned(),
+            None => selected_agent_id,
         };
-        let acknowledged = match load_optional_chat_authority_placement(&scope_root, &chat_id).await
-        {
-            Ok(Some(_)) => None,
-            Ok(None) => match self
-                .remote_input_delivery
-                .read_source_pending(&address)
+        let acknowledged =
+            match load_optional_chat_authority_placement(&scope_root, address.chat_id().as_str())
                 .await
             {
-                Ok(pending) => pending,
+                Ok(Some(_)) => None,
+                Ok(None) => match self.remote_input_delivery.read_source_pending(&address).await {
+                    Ok(pending) => pending,
+                    Err(detail) => {
+                        return ConversationInputDeliveryOutcome::Rejected {
+                            detail,
+                            target_device_id: None,
+                            failure_kind: Some("chat_not_ready".into()),
+                        }
+                    }
+                },
                 Err(detail) => {
                     return ConversationInputDeliveryOutcome::Rejected {
                         detail,
@@ -4897,15 +4857,7 @@ impl ConversationInputIntake {
                         failure_kind: Some("chat_not_ready".into()),
                     }
                 }
-            },
-            Err(detail) => {
-                return ConversationInputDeliveryOutcome::Rejected {
-                    detail,
-                    target_device_id: None,
-                    failure_kind: Some("chat_not_ready".into()),
-                }
-            }
-        };
+            };
         if saved.is_none() && acknowledged.is_none() {
             if let Err(detail) = crate::services::execution_directory::select_draft(
                 &mut request.extra,
@@ -4963,19 +4915,22 @@ impl ConversationInputIntake {
                 base_manifest_hash,
                 ..
             } => {
-                self.deliver_local_project_authority(
-                    project_id,
-                    &selected_agent_id,
+                self.admit_local_submission(LocalAdmissionContext {
+                    project_id: Some(&project_id),
+                    requested_agent_id: &selected_agent_id,
                     request,
                     address,
                     scope_root,
-                    &source_device_id,
-                    ConversationAuthorityPlacement {
+                    placement: ConversationAuthorityPlacement {
                         device_id: authority_device_id,
                         authority_epoch,
                         base_manifest_hash,
                     },
-                )
+                    submit_device_id: Some(source_device_id),
+                    prepared_first: None,
+                    include_control: true,
+                    emit_project_publication: true,
+                })
                 .await
             }
             ConversationSubmitRoute::RemoteAuthority {
@@ -4993,7 +4948,7 @@ impl ConversationInputIntake {
                     target_device_id: &target_device_id,
                     authority_epoch,
                     base_manifest_hash: &base_manifest_hash,
-                    workspace_dir: Some(&scope_root),
+                    workspace_dir: Some(scope_root.as_path()),
                     materialize_conversation,
                 };
                 self.send_routed_remote_input(params).await
@@ -5007,342 +4962,6 @@ impl ConversationInputIntake {
                 failure_kind: Some("delivery".to_string()),
             },
         }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn deliver_local_project_authority(
-        &self,
-        project_id: &ProjectId,
-        requested_agent_id: &str,
-        mut request: ConsoleChatRequest,
-        address: ChatAddress,
-        scope_root: PathBuf,
-        submit_device_id: &str,
-        placement: ConversationAuthorityPlacement,
-    ) -> ConversationInputDeliveryOutcome {
-        let reject = |detail: String| ConversationInputDeliveryOutcome::Rejected {
-            detail,
-            target_device_id: Some(placement.device_id.clone()),
-            failure_kind: Some("business".to_string()),
-        };
-        if let Err(detail) = self
-            .validate_local_submission_media(&address, &request, &placement.device_id)
-            .await
-        {
-            return reject(detail);
-        }
-        let Some(catalog) = self.project_catalog.as_ref() else {
-            return reject("Project catalog unavailable".into());
-        };
-        let _admission = match catalog.begin_admission(project_id) {
-            Ok(guard) => guard,
-            Err(error) => return reject(error.to_string()),
-        };
-        let indexed =
-            match crate::services::chat_index::get(&scope_root, address.chat_id().as_str()).await {
-                Ok(indexed) => indexed,
-                Err(error) => return reject(error),
-            };
-        let header = match rua_session::WorkspaceSessionStore::new(&scope_root)
-            .load_chat_header(address.chat_id().as_str())
-            .await
-        {
-            Ok(header) => header,
-            Err(error) => return reject(error.to_string()),
-        };
-        let first_submission = indexed.is_none() && header.is_none();
-        if indexed.is_none() && header.is_some() {
-            return reject(
-                "unindexed Project Chat storage does not match this submission".to_string(),
-            );
-        }
-
-        let initial_model = if first_submission {
-            match self
-                .resolve_initial_authority_chat_model(request.extra.get("chat_model_slot").cloned())
-                .await
-            {
-                Ok(model) => model,
-                Err(error) => return reject(error),
-            }
-        } else {
-            None
-        };
-        let selected_agent_id = if first_submission {
-            requested_agent_id.to_string()
-        } else {
-            let Some(header) = header.as_ref() else {
-                return reject("Project Chat header is unavailable".to_string());
-            };
-            match crate::services::project_chat::selection_from_header(header) {
-                Ok(selection) => selection.agent_id,
-                Err(error) => return reject(error),
-            }
-        };
-        if !first_submission && requested_agent_id != selected_agent_id {
-            return reject(format!(
-                "stale Project Chat Agent Selection: requested '{}', current '{}'",
-                requested_agent_id, selected_agent_id
-            ));
-        }
-        let directory = match self
-            .submission_directory(
-                header.as_ref(),
-                &address,
-                &placement.device_id,
-                &request.extra,
-            )
-            .await
-        {
-            Ok(directory) => directory,
-            Err(error) => return reject(error),
-        };
-        let working_dir = match directory.host_path() {
-            Ok(path) => path,
-            Err(error) => return reject(error.to_string()),
-        };
-        request.extra.insert(
-            rua_session::EXECUTION_DIRECTORY_KEY.into(),
-            serde_json::json!(directory),
-        );
-        if let Err(error) = self.resolve_project_turn_agent(&selected_agent_id).await {
-            return reject(error);
-        }
-        let captured_assignment = match self
-            .load_chat_configuration(&address, &selected_agent_id, &scope_root)
-            .await
-        {
-            Ok(configuration) => configuration.and_then(|config| config.agent_assignment),
-            Err(error) => return reject(error),
-        };
-        let assignment = match match captured_assignment {
-            Some(assignment) => Ok(assignment),
-            None => self.resolve_project_turn_agent(&selected_agent_id).await,
-        } {
-            Ok(assignment) => assignment,
-            Err(error) => return reject(error),
-        };
-        if let Err(error) = self.registry.get_or_create(&selected_agent_id).await {
-            return reject(format!("workspace unavailable: {error}"));
-        }
-        request.extra.insert(
-            rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY.to_string(),
-            match serde_json::to_value(&assignment) {
-                Ok(value) => value,
-                Err(error) => return reject(error.to_string()),
-            },
-        );
-        let (turn_model, turn_thinking) = if first_submission {
-            rua_chat::capture_turn_model_and_thinking(initial_model.as_ref(), None)
-        } else {
-            let current_chat = match rua_chat::ChatService::from_workspace(
-                rua_core::WorkspaceRoot::new(&scope_root),
-            )
-            .load(&address)
-            .await
-            {
-                Ok(Some(chat)) => chat,
-                Ok(None) => return reject("Project Chat Session File is unavailable".to_string()),
-                Err(error) => return reject(error.to_string()),
-            };
-            rua_chat::capture_turn_model_and_thinking(current_chat.model(), current_chat.thinking())
-        };
-        if let Some(turn_model) = turn_model {
-            request
-                .extra
-                .insert(rua_chat::TURN_MODEL_KEY.to_string(), turn_model);
-        }
-        if let Some(turn_thinking) = turn_thinking {
-            request
-                .extra
-                .insert(rua_chat::TURN_THINKING_KEY.to_string(), turn_thinking);
-        }
-
-        let authority = &self.conversation_authority;
-        let key = StreamKey::new(CONSOLE_CHANNEL_ID, address.clone(), Priority::Normal);
-        let (driver, driver_detail) = self
-            .conversation_driver_for(
-                &selected_agent_id,
-                address.chat_id().as_str(),
-                Some(scope_root.as_path()),
-            )
-            .await;
-        let start = ConversationActiveTurnStart {
-            address: address.clone(),
-            driver,
-            authority_device_id: placement.device_id.clone(),
-            authority_epoch: placement.authority_epoch,
-            driver_detail,
-        };
-        let mut pending = build_authority_pending_message(
-            &request,
-            &placement.device_id,
-            placement.authority_epoch,
-        );
-        if first_submission {
-            if let Err(error) = self.validate_initial_acp(
-                &selected_agent_id,
-                &address,
-                &working_dir,
-                &pending.extra,
-            ) {
-                return reject(error);
-            }
-        } else {
-            pending.extra.remove(INITIAL_ACP_KEY);
-        }
-        if let Err(error) = self
-            .attach_chat_configuration(&scope_root, &address, &selected_agent_id, &mut pending)
-            .await
-        {
-            return reject(error);
-        }
-        if pending
-            .extra
-            .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-            .is_none()
-        {
-            if let Some(product_hooks) = self.product_hooks.as_ref() {
-                let running = match self
-                    .authority_running_config_typed(&assignment.agent_id)
-                    .await
-                {
-                    Ok(running) => rua_config::ChatRunningConfig::from_agent_defaults(&running),
-                    Err(error) => return reject(error.to_string()),
-                };
-                let materialization = match self
-                    .capture_chat_configuration(
-                        assignment.clone(),
-                        running,
-                        Some(&working_dir),
-                        crate::services::chat_configuration_capture::ChatConfigurationSelection {
-                            chat_id: address.chat_id().clone(),
-                            execution_directory: directory.clone(),
-                            project_id: Some(project_id.to_string()),
-                            model: initial_model.clone(),
-                            thinking: request.extra.get(rua_chat::TURN_THINKING_KEY).cloned(),
-                            collaboration_mode: request
-                                .extra
-                                .get("collaboration_mode")
-                                .or_else(|| {
-                                    request
-                                        .extra
-                                        .get(rua_core::TURN_COLLABORATION_MODE_OVERRIDE_KEY)
-                                })
-                                .cloned()
-                                .unwrap_or_else(|| {
-                                    serde_json::json!(rua_core::AgentCollaborationMode::default())
-                                }),
-                            harness_configuration: request
-                                .extra
-                                .get("harness_configuration")
-                                .cloned(),
-                            authority_device_id: placement.device_id.clone(),
-                        },
-                    )
-                    .await
-                {
-                    Ok(configuration) => configuration,
-                    Err(error) => return reject(error),
-                };
-                let configuration = match product_hooks
-                    .resolve_complete_chat_configuration(&address, materialization)
-                    .await
-                {
-                    Ok(configuration) => configuration,
-                    Err(error) => return reject(error),
-                };
-                pending.extra.insert(
-                    crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY.to_string(),
-                    serde_json::to_value(configuration)
-                        .expect("Chat Hook Configuration serializes"),
-                );
-            }
-        }
-        if first_submission {
-            pending.extra.insert(
-                crate::services::conversation_authority::FIRST_CHAT_SUBMISSION_CANDIDATE_KEY
-                    .to_string(),
-                serde_json::Value::Bool(true),
-            );
-        }
-        let persist = if first_submission {
-            let scope_root_for_persist = scope_root.clone();
-            let address_for_persist = address.clone();
-            let placement_for_persist = placement.clone();
-            Some(Box::new(
-                move |pending,
-                      prepared|
-                      -> std::pin::Pin<
-                    Box<dyn std::future::Future<Output = Result<(), String>> + Send>,
-                > {
-                    Box::pin(async move {
-                        crate::services::project_chat::persist_first_project_submission(
-                            &scope_root_for_persist,
-                            &address_for_persist,
-                            &assignment,
-                            &pending,
-                            &prepared,
-                            &placement_for_persist,
-                            crate::services::project_chat::ProjectChatMaterializationSnapshot {
-                                project_id: pending.extra.get("project_id").and_then(serde_json::Value::as_str)
-                                    .ok_or("Project identity is required for initial submission")?.to_string(),
-                                initial_model,
-                                configuration: crate::services::product_hooks::ChatHookConfiguration::from_persisted(pending.extra[crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY].clone())?,
-                            },
-                        )
-                        .await
-                    })
-                },
-            ) as ConversationSubmissionPersistCallback)
-        } else {
-            None
-        };
-        let acceptance = match authority
-            .accept_submission(
-                self.streams.as_ref(),
-                &key,
-                start,
-                pending,
-                Some(submit_device_id.to_string()),
-                persist,
-            )
-            .await
-        {
-            Ok(acceptance) => acceptance,
-            Err(error) => return reject(error),
-        };
-        let outcome = self
-            .finish_local_submission(
-                acceptance,
-                key,
-                ConversationExecutionContext {
-                    address: address.clone(),
-                    execution_agent_id: selected_agent_id,
-                    scope_root: scope_root.clone(),
-                    working_dir: working_dir.clone(),
-                },
-                truncate_chat_name(&request.message),
-                true,
-                true,
-            )
-            .await;
-        if first_submission {
-            if let Ok(Some(entry)) =
-                crate::services::chat_index::get(&scope_root, address.chat_id().as_str()).await
-            {
-                self.session_sync
-                    .emit_chat_index_upsert_for(
-                        &address,
-                        crate::services::console_chat::chat_index_entry_to_json(&entry),
-                    )
-                    .await;
-            }
-            self.session_sync
-                .emit_evergreen_chat_snapshot(&scope_root, &address)
-                .await;
-        }
-        outcome
     }
 
     pub async fn send_now(
@@ -6724,201 +6343,512 @@ impl ConversationInputIntake {
         ConversationInputDeliveryOutcome::remote(address.chat_id().to_string(), outcome)
     }
 
-    async fn deliver_local_authority(
+    /// The single owner of a local first submission and of local enqueue.
+    ///
+    /// Standalone Agent Chats and Project Chats both call this with their own
+    /// context: a Project only contributes membership/lifecycle constraints,
+    /// while a standalone Chat contributes a first-submission draft prepared
+    /// before routing. This function prepares the Agent/model/directory/
+    /// configuration, re-checks the storage version inside the admission gate,
+    /// then either materializes the first Turn or enqueues onto the active one.
+    async fn admit_local_submission(
         &self,
-        agent_id: &str,
-        request: ConsoleChatRequest,
-        chat_id: String,
-        workspace_dir: Option<PathBuf>,
-        route_target: AuthorityRouteTarget<'_>,
-        first_submission: Option<FirstAgentSubmission>,
+        context: LocalAdmissionContext<'_>,
     ) -> ConversationInputDeliveryOutcome {
-        let address = rua_core::ChatAddress::new(&chat_id);
+        let LocalAdmissionContext {
+            project_id,
+            requested_agent_id,
+            mut request,
+            address,
+            scope_root,
+            placement,
+            submit_device_id,
+            prepared_first,
+            include_control,
+            emit_project_publication,
+        } = context;
+        let reject = |detail: String| ConversationInputDeliveryOutcome::Rejected {
+            detail,
+            target_device_id: Some(placement.device_id.clone()),
+            failure_kind: Some("business".to_string()),
+        };
+
         if let Err(detail) = self
-            .validate_local_submission_media(&address, &request, route_target.device_id)
+            .validate_local_submission_media(&address, &request, &placement.device_id)
             .await
         {
-            return ConversationInputDeliveryOutcome::Rejected {
-                detail,
-                target_device_id: Some(route_target.device_id.to_owned()),
-                failure_kind: Some("invalid_request".into()),
-            };
+            return reject(detail);
         }
-        let directory = async {
-            if let Some(first) = first_submission.as_ref() {
-                let value = first
+
+        // Project membership/lifecycle is a real constraint. Hold its admission
+        // guard for the whole gate so an archive transition cannot race the
+        // version re-check or the materialization below.
+        let _admission = match project_id {
+            Some(project_id) => match self.project_catalog.as_ref() {
+                Some(catalog) => match catalog.begin_admission(project_id) {
+                    Ok(guard) => Some(guard),
+                    Err(error) => return reject(error.to_string()),
+                },
+                None => return reject("Project catalog unavailable".into()),
+            },
+            None => None,
+        };
+
+        // The caller chose the route on an earlier storage read. Re-derive the
+        // first-submission state here, inside the gate, so a concurrent winner is
+        // reconciled against the version the materialization actually sees.
+        let indexed =
+            match crate::services::chat_index::get(&scope_root, address.chat_id().as_str()).await {
+                Ok(indexed) => indexed,
+                Err(error) => return reject(error),
+            };
+        let header = match rua_session::WorkspaceSessionStore::new(&scope_root)
+            .load_chat_header(address.chat_id().as_str())
+            .await
+        {
+            Ok(header) => header,
+            Err(error) => return reject(error.to_string()),
+        };
+        if project_id.is_some() && indexed.is_none() && header.is_some() {
+            return reject(
+                "unindexed Project Chat storage does not match this submission".to_string(),
+            );
+        }
+        // A standalone submission prepared a first-Turn draft before routing; keep
+        // it on the first path so the shared materializer reconciles a concurrent
+        // winner. Project firstness is re-derived inside the gate from storage.
+        let first_submission = prepared_first.is_some() || (indexed.is_none() && header.is_none());
+
+        let selected_agent_id = if first_submission {
+            requested_agent_id.to_string()
+        } else if project_id.is_some() {
+            let Some(header) = header.as_ref() else {
+                return reject("Project Chat header is unavailable".to_string());
+            };
+            match crate::services::project_chat::selection_from_header(header) {
+                Ok(selection) => selection.agent_id,
+                Err(error) => return reject(error),
+            }
+        } else {
+            requested_agent_id.to_string()
+        };
+        if project_id.is_some() && !first_submission && requested_agent_id != selected_agent_id {
+            return reject(format!(
+                "stale Project Chat Agent Selection: requested '{}', current '{}'",
+                requested_agent_id, selected_agent_id
+            ));
+        }
+
+        let initial_model = if first_submission {
+            match prepared_first.as_ref() {
+                Some(prepared) => prepared.initial_model.clone(),
+                None => match self
+                    .resolve_initial_authority_chat_model(
+                        request.extra.get("chat_model_slot").cloned(),
+                    )
+                    .await
+                {
+                    Ok(model) => model,
+                    Err(error) => return reject(error),
+                },
+            }
+        } else {
+            None
+        };
+
+        // A standalone first submission reuses the execution directory captured
+        // with its prepared configuration. Everything else resolves the saved or
+        // initial directory for this target Device.
+        let directory = match prepared_first.as_ref().filter(|_| first_submission) {
+            Some(prepared) => {
+                let captured = prepared
                     .configuration
                     .capability_configuration
                     .as_ref()
                     .and_then(|capabilities| {
                         capabilities.extra.get(rua_session::EXECUTION_DIRECTORY_KEY)
                     })
-                    .ok_or("Chat configuration requires an execution directory")?;
-                let directory: rua_session::ChatExecutionDirectory =
-                    serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
-                return directory.host_path().map_err(|e| e.to_string());
+                    .cloned()
+                    .ok_or_else(|| {
+                        "Chat configuration requires an execution directory".to_string()
+                    })
+                    .and_then(|value| {
+                        serde_json::from_value::<rua_session::ChatExecutionDirectory>(value)
+                            .map_err(|error| error.to_string())
+                    });
+                match captured {
+                    Ok(directory) => directory,
+                    Err(error) => return reject(error),
+                }
             }
-            let header = self.optional_chat_header(&address).await?;
-            self.submission_directory(
-                header.as_ref(),
-                &address,
-                route_target.device_id,
-                &request.extra,
-            )
-            .await?
-            .host_path()
-            .map_err(|e| e.to_string())
+            None => match self
+                .submission_directory(
+                    header.as_ref(),
+                    &address,
+                    &placement.device_id,
+                    &request.extra,
+                )
+                .await
+            {
+                Ok(directory) => directory,
+                Err(error) => return reject(error),
+            },
+        };
+        let working_dir = match directory.host_path() {
+            Ok(path) => path,
+            Err(error) => return reject(error.to_string()),
+        };
+        request.extra.insert(
+            rua_session::EXECUTION_DIRECTORY_KEY.into(),
+            serde_json::json!(directory.clone()),
+        );
+
+        if project_id.is_some() {
+            if let Err(error) = self.resolve_project_turn_agent(&selected_agent_id).await {
+                return reject(error);
+            }
         }
-        .await;
-        let working_dir = match directory {
-            Ok(directory) => directory,
-            Err(error) => {
-                return ConversationInputDeliveryOutcome::Rejected {
-                    detail: error.to_string(),
-                    target_device_id: Some(route_target.device_id.to_string()),
-                    failure_kind: None,
+        let captured_assignment = if project_id.is_some() {
+            match self
+                .load_chat_configuration(&address, &selected_agent_id, &scope_root)
+                .await
+            {
+                Ok(configuration) => configuration.and_then(|config| config.agent_assignment),
+                Err(error) => return reject(error),
+            }
+        } else {
+            match header
+                .as_ref()
+                .and_then(|header| {
+                    header
+                        .extra
+                        .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                })
+                .cloned()
+            {
+                Some(value) => {
+                    match crate::services::product_hooks::ChatHookConfiguration::from_persisted(
+                        value,
+                    ) {
+                        Ok(configuration) => configuration.agent_assignment,
+                        Err(error) => return reject(error),
+                    }
+                }
+                None => None,
+            }
+        };
+        let assignment = match captured_assignment {
+            Some(assignment) => assignment,
+            None => {
+                let resolution = if project_id.is_some() {
+                    self.resolve_project_turn_agent(&selected_agent_id).await
+                } else {
+                    self.resolve_agent_turn_assignment(&selected_agent_id).await
+                };
+                match resolution {
+                    Ok(assignment) => assignment,
+                    Err(error) => return reject(error),
                 }
             }
         };
-        let key = StreamKey::new(CONSOLE_CHANNEL_ID, address.clone(), Priority::Normal);
-        let authority = &self.conversation_authority;
-        let (driver, driver_detail) = if let Some(first) = first_submission.as_ref() {
+        if project_id.is_some() {
+            if let Err(error) = self.registry.get_or_create(&selected_agent_id).await {
+                return reject(format!("workspace unavailable: {error}"));
+            }
+        }
+        request.extra.insert(
+            rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY.to_string(),
+            match serde_json::to_value(&assignment) {
+                Ok(value) => value,
+                Err(error) => return reject(error.to_string()),
+            },
+        );
+
+        let (turn_model, turn_thinking) = if first_submission {
+            rua_chat::capture_turn_model_and_thinking(initial_model.as_ref(), None)
+        } else {
+            let current_chat = match rua_chat::ChatService::from_workspace(
+                rua_core::WorkspaceRoot::new(&scope_root),
+            )
+            .load(&address)
+            .await
+            {
+                Ok(Some(chat)) => chat,
+                Ok(None) => return reject("Chat Session File is unavailable".to_string()),
+                Err(error) => return reject(error.to_string()),
+            };
+            rua_chat::capture_turn_model_and_thinking(current_chat.model(), current_chat.thinking())
+        };
+        if let Some(turn_model) = turn_model {
+            request
+                .extra
+                .insert(rua_chat::TURN_MODEL_KEY.to_string(), turn_model);
+        }
+        if let Some(turn_thinking) = turn_thinking {
+            request
+                .extra
+                .insert(rua_chat::TURN_THINKING_KEY.to_string(), turn_thinking);
+        }
+
+        let (driver, driver_detail) = if first_submission && project_id.is_none() {
             (
                 ConversationDriverKind::Rua,
-                active_turn_driver_detail(None, first.initial_model.clone()),
+                active_turn_driver_detail(None, initial_model.clone()),
             )
         } else {
-            self.conversation_driver_for(agent_id, &chat_id, workspace_dir.as_deref())
-                .await
+            self.conversation_driver_for(
+                &selected_agent_id,
+                address.chat_id().as_str(),
+                Some(scope_root.as_path()),
+            )
+            .await
         };
-        let mut pending =
-            build_authority_pending_message(&request, route_target.device_id, route_target.epoch);
-        if first_submission.is_some() {
-            if let Err(detail) =
-                self.validate_initial_acp(agent_id, &address, &working_dir, &pending.extra)
-            {
-                return ConversationInputDeliveryOutcome::Rejected {
-                    detail,
-                    target_device_id: Some(route_target.device_id.to_string()),
-                    failure_kind: Some("invalid_request".into()),
-                };
+
+        let mut pending = build_authority_pending_message(
+            &request,
+            &placement.device_id,
+            placement.authority_epoch,
+        );
+        if first_submission {
+            if let Err(detail) = self.validate_initial_acp(
+                &selected_agent_id,
+                &address,
+                &working_dir,
+                &pending.extra,
+            ) {
+                return reject(detail);
             }
         } else {
             pending.extra.remove(INITIAL_ACP_KEY);
         }
-        let persist = if let Some(first) = first_submission {
+
+        if let Some(prepared) = prepared_first.as_ref().filter(|_| first_submission) {
             pending.extra.insert(
                 crate::services::conversation_authority::FIRST_CHAT_SUBMISSION_CANDIDATE_KEY
                     .to_string(),
                 serde_json::Value::Bool(true),
             );
+            let configuration = match serde_json::to_value(&prepared.configuration) {
+                Ok(value) => value,
+                Err(error) => return reject(error.to_string()),
+            };
             pending.extra.insert(
                 crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY.to_string(),
-                serde_json::to_value(&first.configuration)
-                    .expect("Chat Hook Configuration serializes"),
+                configuration,
             );
-            self.set_chat_configuration(&address, first.configuration.clone())
-                .await;
             pending = match crate::services::first_chat_submission::input_with_configuration(
                 &pending,
-                &first.configuration,
+                &prepared.configuration,
             ) {
                 Ok(pending) => pending,
-                Err(detail) => {
-                    return ConversationInputDeliveryOutcome::Rejected {
-                        detail,
-                        target_device_id: Some(route_target.device_id.to_string()),
-                        failure_kind: Some("invalid_request".to_string()),
-                    };
-                }
+                Err(detail) => return reject(detail),
             };
-            let workspace_dir_for_persist = workspace_dir
-                .clone()
-                .expect("Agent Chat workspace was resolved");
+        } else {
+            if let Err(detail) = self
+                .attach_chat_configuration(&scope_root, &address, &selected_agent_id, &mut pending)
+                .await
+            {
+                return reject(detail);
+            }
+            if first_submission {
+                if pending
+                    .extra
+                    .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                    .is_none()
+                {
+                    if let Some(product_hooks) = self.product_hooks.as_ref() {
+                        let running = match self
+                            .authority_running_config_typed(&assignment.agent_id)
+                            .await
+                        {
+                            Ok(running) => {
+                                rua_config::ChatRunningConfig::from_agent_defaults(&running)
+                            }
+                            Err(error) => return reject(error.to_string()),
+                        };
+                        let materialization = match self
+                            .capture_chat_configuration(
+                                assignment.clone(),
+                                running,
+                                Some(&working_dir),
+                                crate::services::chat_configuration_capture::ChatConfigurationSelection {
+                                    chat_id: address.chat_id().clone(),
+                                    execution_directory: directory.clone(),
+                                    project_id: project_id.map(|id| id.to_string()),
+                                    model: initial_model.clone(),
+                                    thinking: request
+                                        .extra
+                                        .get(rua_chat::TURN_THINKING_KEY)
+                                        .cloned(),
+                                    collaboration_mode: request
+                                        .extra
+                                        .get("collaboration_mode")
+                                        .or_else(|| {
+                                            request
+                                                .extra
+                                                .get(rua_core::TURN_COLLABORATION_MODE_OVERRIDE_KEY)
+                                        })
+                                        .cloned()
+                                        .unwrap_or_else(|| {
+                                            serde_json::json!(
+                                                rua_core::AgentCollaborationMode::default()
+                                            )
+                                        }),
+                                    harness_configuration: request
+                                        .extra
+                                        .get("harness_configuration")
+                                        .cloned(),
+                                    authority_device_id: placement.device_id.clone(),
+                                },
+                            )
+                            .await
+                        {
+                            Ok(configuration) => configuration,
+                            Err(error) => return reject(error),
+                        };
+                        let configuration = match product_hooks
+                            .resolve_complete_chat_configuration(&address, materialization)
+                            .await
+                        {
+                            Ok(configuration) => configuration,
+                            Err(error) => return reject(error),
+                        };
+                        let configuration = match serde_json::to_value(configuration) {
+                            Ok(value) => value,
+                            Err(error) => return reject(error.to_string()),
+                        };
+                        pending.extra.insert(
+                            crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY
+                                .to_string(),
+                            configuration,
+                        );
+                    }
+                }
+                pending.extra.insert(
+                    crate::services::conversation_authority::FIRST_CHAT_SUBMISSION_CANDIDATE_KEY
+                        .to_string(),
+                    serde_json::Value::Bool(true),
+                );
+            }
+        }
+
+        let persist: Option<ConversationSubmissionPersistCallback> = if first_submission {
+            let scope_root_for_persist = scope_root.clone();
             let address_for_persist = address.clone();
-            let agent_id_for_persist = agent_id.to_string();
-            let placement_for_persist = first.placement.clone();
-            let initial_model = first.initial_model.clone();
-            let configuration = first.configuration.clone();
+            let agent_id_for_persist = selected_agent_id.clone();
+            let placement_for_persist = placement.clone();
+            let project_id_for_persist = project_id.map(|id| id.to_string());
+            let initial_model_for_persist = initial_model.clone();
+            let standalone_configuration = prepared_first
+                .as_ref()
+                .filter(|_| project_id.is_none())
+                .map(|prepared| prepared.configuration.clone());
             Some(Box::new(
-                move |pending,
-                      prepared|
+                move |pending: ConversationInputPayload,
+                      prepared: crate::services::conversation_authority::FirstConversationSubmissionPersistenceContext|
                       -> std::pin::Pin<
                     Box<dyn std::future::Future<Output = Result<(), String>> + Send>,
                 > {
                     Box::pin(async move {
-                        crate::services::first_chat_submission::persist_first_agent_submission(
-                            &workspace_dir_for_persist,
+                        let materialization = match project_id_for_persist {
+                            Some(project_id) => {
+                                let mut configuration = crate::services::product_hooks::ChatHookConfiguration::from_persisted(
+                                    pending
+                                        .extra
+                                        .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                                        .cloned()
+                                        .ok_or("Project Chat configuration is unavailable")?,
+                                )?;
+                                configuration.agent_assignment = Some(assignment);
+                                crate::services::first_chat_submission::FirstSubmissionMaterialization::Project(
+                                    crate::services::project_chat::ProjectChatMaterializationSnapshot {
+                                        project_id,
+                                        initial_model: initial_model_for_persist,
+                                        configuration,
+                                    },
+                                )
+                            }
+                            None => {
+                                let configuration = standalone_configuration
+                                    .ok_or("Chat configuration service unavailable")?;
+                                crate::services::first_chat_submission::FirstSubmissionMaterialization::Standalone(
+                                    crate::services::first_chat_submission::AgentChatMaterializationSnapshot {
+                                        initial_model: initial_model_for_persist,
+                                        configuration,
+                                    },
+                                )
+                            }
+                        };
+                        crate::services::first_chat_submission::persist_first_submission(
+                            &scope_root_for_persist,
                             &address_for_persist,
                             &agent_id_for_persist,
                             &pending,
                             &prepared,
                             &placement_for_persist,
-                            crate::services::first_chat_submission::AgentChatMaterializationSnapshot {
-                                                                initial_model,
-                                configuration,
-                            },
+                            materialization,
                         )
                         .await
                     })
                 },
             ) as ConversationSubmissionPersistCallback)
-        } else if let Some(workspace_dir) = workspace_dir.as_deref() {
-            if let Err(detail) = self
-                .attach_chat_configuration(workspace_dir, &address, agent_id, &mut pending)
-                .await
-            {
-                return ConversationInputDeliveryOutcome::Rejected {
-                    detail,
-                    target_device_id: Some(route_target.device_id.to_string()),
-                    failure_kind: Some("invalid_request".to_string()),
-                };
-            }
-            None
         } else {
             None
         };
-        let acceptance = match authority
+        let key = StreamKey::new(CONSOLE_CHANNEL_ID, address.clone(), Priority::Normal);
+        let start = ConversationActiveTurnStart {
+            address: address.clone(),
+            driver,
+            authority_device_id: placement.device_id.clone(),
+            authority_epoch: placement.authority_epoch,
+            driver_detail,
+        };
+        let acceptance = match self
+            .conversation_authority
             .accept_submission(
                 self.streams.as_ref(),
                 &key,
-                ConversationActiveTurnStart {
-                    address,
-                    driver,
-                    authority_device_id: route_target.device_id.to_string(),
-                    authority_epoch: route_target.epoch,
-                    driver_detail,
-                },
+                start,
                 pending,
-                current_sync_device_id(&self.sync_device),
+                submit_device_id,
                 persist,
             )
             .await
         {
             Ok(acceptance) => acceptance,
-            Err(detail) => {
-                return ConversationInputDeliveryOutcome::Rejected {
-                    detail,
-                    target_device_id: Some(route_target.device_id.to_string()),
-                    failure_kind: Some("business".to_string()),
-                };
-            }
+            Err(detail) => return reject(detail),
         };
-        let workspace_dir = workspace_dir.expect("Agent Chat workspace was resolved");
-        self.finish_local_submission(
-            acceptance,
-            key,
-            ConversationExecutionContext {
-                address: rua_core::ChatAddress::new(&chat_id),
-                execution_agent_id: agent_id.to_string(),
-                scope_root: workspace_dir.clone(),
-                working_dir,
-            },
-            truncate_chat_name(&request.message),
-            false,
-            true,
-        )
-        .await
+        let outcome = self
+            .finish_local_submission(
+                acceptance,
+                key,
+                ConversationExecutionContext {
+                    address: address.clone(),
+                    execution_agent_id: selected_agent_id.clone(),
+                    scope_root: scope_root.clone(),
+                    working_dir,
+                },
+                truncate_chat_name(&request.message),
+                include_control,
+                true,
+            )
+            .await;
+        if first_submission && emit_project_publication {
+            if let Ok(Some(entry)) =
+                crate::services::chat_index::get(&scope_root, address.chat_id().as_str()).await
+            {
+                self.session_sync
+                    .emit_chat_index_upsert_for(
+                        &address,
+                        crate::services::console_chat::chat_index_entry_to_json(&entry),
+                    )
+                    .await;
+            }
+            self.session_sync
+                .emit_evergreen_chat_snapshot(&scope_root, &address)
+                .await;
+        }
+        outcome
     }
 
     pub(crate) async fn validate_collaboration_project(
@@ -7686,42 +7616,16 @@ impl ConversationInputIntake {
                     serde_json::Value::Bool(true),
                 );
             }
-            let persist = if requires_atomic_materialization {
-                let scope_root_for_persist = scope_root.clone();
-                let address_for_persist = request.address.clone();
-                let assignment = turn_assignment
-                    .clone()
-                    .ok_or_else(|| "Project Turn Agent Assignment is unavailable".to_string())?;
-                let placement_for_persist = placement.clone();
-                if project_id.as_ref().is_some() {
-                    Some(Box::new(
-                        move |pending: ConversationInputPayload,
-                              prepared|
-                              -> std::pin::Pin<
-                            Box<dyn std::future::Future<Output = Result<(), String>> + Send>,
-                        > {
-                            Box::pin(async move {
-                                crate::services::project_chat::persist_first_project_submission(
-                                &scope_root_for_persist,
-                                &address_for_persist,
-                                &assignment,
-                                &pending,
-                                &prepared,
-                                &placement_for_persist,
-                                crate::services::project_chat::ProjectChatMaterializationSnapshot {
-                                project_id: pending.extra.get("project_id").and_then(serde_json::Value::as_str)
-                                    .ok_or("Project identity is required for initial submission")?.to_string(),
-                                    initial_model,
-                                    configuration: crate::services::product_hooks::ChatHookConfiguration::from_persisted(pending.extra[crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY].clone())?,
-                                },
-                            )
-                            .await
-                            })
-                        },
-                    )
-                        as ConversationSubmissionPersistCallback)
-                } else {
-                    let agent_id = request.agent_id.clone();
+            let persist: Option<ConversationSubmissionPersistCallback> =
+                if requires_atomic_materialization {
+                    let scope_root_for_persist = scope_root.clone();
+                    let address_for_persist = request.address.clone();
+                    let agent_id_for_persist = request.agent_id.clone();
+                    let assignment = turn_assignment
+                        .clone()
+                        .ok_or_else(|| "Project Turn Agent Assignment is unavailable".to_string())?;
+                    let placement_for_persist = placement.clone();
+                    let project_id_for_persist = project_id.as_ref().map(|id| id.to_string());
                     Some(Box::new(
                         move |pending: ConversationInputPayload,
                               prepared: crate::services::conversation_authority::FirstConversationSubmissionPersistenceContext|
@@ -7729,31 +7633,47 @@ impl ConversationInputIntake {
                             Box<dyn std::future::Future<Output = Result<(), String>> + Send>,
                         > {
                             Box::pin(async move {
-                                let configuration =
-                                    crate::services::product_hooks::ChatHookConfiguration::from_persisted(
-                                        pending.extra[crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY]
-                                            .clone(),
-                                    )?;
-                                crate::services::first_chat_submission::persist_first_agent_submission(
+                                let mut configuration = crate::services::product_hooks::ChatHookConfiguration::from_persisted(
+                                    pending
+                                        .extra
+                                        .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                                        .cloned()
+                                        .ok_or("Chat Hook Configuration is unavailable")?,
+                                )?;
+                                let materialization = match project_id_for_persist {
+                                    Some(project_id) => {
+                                        configuration.agent_assignment = Some(assignment);
+                                        crate::services::first_chat_submission::FirstSubmissionMaterialization::Project(
+                                            crate::services::project_chat::ProjectChatMaterializationSnapshot {
+                                                project_id,
+                                                initial_model,
+                                                configuration,
+                                            },
+                                        )
+                                    }
+                                    None => crate::services::first_chat_submission::FirstSubmissionMaterialization::Standalone(
+                                        crate::services::first_chat_submission::AgentChatMaterializationSnapshot {
+                                            initial_model,
+                                            configuration,
+                                        },
+                                    ),
+                                };
+                                crate::services::first_chat_submission::persist_first_submission(
                                     &scope_root_for_persist,
                                     &address_for_persist,
-                                    &agent_id,
+                                    &agent_id_for_persist,
                                     &pending,
                                     &prepared,
                                     &placement_for_persist,
-                                    crate::services::first_chat_submission::AgentChatMaterializationSnapshot {
-                                                                                initial_model,
-                                        configuration,
-                                    },
+                                    materialization,
                                 )
                                 .await
                             })
                         },
                     ) as ConversationSubmissionPersistCallback)
-                }
-            } else {
-                None
-            };
+                } else {
+                    None
+                };
             let acceptance = authority
                 .accept_submission(
                     self.streams.as_ref(),
