@@ -5,7 +5,7 @@ use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBe
 
 use crate::model::{
     TaskAttempt, TaskDependencyResult, TaskDeviceContext, TaskErrorInfo, TaskListFilter, TaskOwner,
-    TaskRecord, TaskResult, TaskState,
+    TaskRecord, TaskResult, TaskRunnerKind, TaskState,
 };
 use crate::runtime::TaskError;
 
@@ -1009,7 +1009,7 @@ fn insert_record(
         params![
             record.task_id,
             record.spec.owner.identity_key(),
-            record.spec.runner.kind().to_string(),
+            TaskRunnerKind::Tool.to_string(),
             serde_json::to_string(&record.spec).map_err(TaskError::serialize)?,
             state_json(record.state)?,
             record.attempt_no,

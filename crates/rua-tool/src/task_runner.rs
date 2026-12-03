@@ -134,18 +134,10 @@ impl TaskRunner for ToolTaskRunner {
     }
 
     async fn run(&self, request: TaskRunRequest) -> Result<TaskRunOutput, TaskRunnerError> {
-        let (tool_name, arguments) = match request.spec.runner.clone() {
-            TaskRunnerSpec::Tool {
-                tool_name,
-                arguments,
-            } => (tool_name, arguments),
-            other => {
-                return Err(TaskRunnerError::new(format!(
-                    "Tool Task Runner cannot execute {} Runner specification",
-                    other.kind()
-                )));
-            }
-        };
+        let TaskRunnerSpec::Tool {
+            tool_name,
+            arguments,
+        } = request.spec.runner.clone();
 
         if tool_name.starts_with("Task_") {
             return Err(TaskRunnerError::new(format!(

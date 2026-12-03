@@ -600,32 +600,6 @@ async fn watcher_is_prospective_idempotent_and_unwatch_stops_delivery() {
         .unwrap();
 }
 
-#[test]
-fn runner_kind_defines_live_output_projection_without_source_name_inference() {
-    assert_eq!(
-        TaskRunnerSpec::Tool {
-            tool_name: "bash".to_string(),
-            arguments: serde_json::json!({}),
-        }
-        .live_output_projection(),
-        TaskLiveOutputProjection::ModelVisible
-    );
-    for runner in [
-        TaskRunnerSpec::RuaAgent {
-            agent_id: "worker".to_string(),
-        },
-        TaskRunnerSpec::SubAgent {},
-        TaskRunnerSpec::Acp {
-            runner: "codex".to_string(),
-        },
-    ] {
-        assert_eq!(
-            runner.live_output_projection(),
-            TaskLiveOutputProjection::ActivityOnly
-        );
-    }
-}
-
 struct RetryWatchRunner {
     sources: Mutex<Vec<(u32, Arc<MemoryLiveOutputSource>)>>,
     started: Notify,

@@ -57,9 +57,12 @@ pub struct TaskContextRef {
 #[serde(rename_all = "snake_case")]
 pub enum TaskRunnerKind {
     Tool,
-    RuaAgent,
-    SubAgent,
-    Acp,
+}
+
+impl fmt::Display for TaskRunnerKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("tool")
+    }
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,18 +73,10 @@ pub enum TaskLiveOutputProjection {
     ActivityOnly,
 }
 
-impl fmt::Display for TaskRunnerKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let value = match self {
-            Self::Tool => "tool",
-            Self::RuaAgent => "rua_agent",
-            Self::SubAgent => "sub_agent",
-            Self::Acp => "acp",
-        };
-        f.write_str(value)
-    }
-}
-
+/// A Task specification describes one execution shape: a background Tool.
+///
+/// Agent, SubAgent, and ACP collaboration run as target Chat Turns instead of
+/// Task Attempts, so they are not representable here.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum TaskRunnerSpec {
@@ -90,40 +85,12 @@ pub enum TaskRunnerSpec {
         #[serde(default)]
         arguments: serde_json::Value,
     },
-    RuaAgent {
-        agent_id: String,
-    },
-    SubAgent {},
-    Acp {
-        runner: String,
-    },
 }
 
 impl TaskRunnerSpec {
-    pub fn kind(&self) -> TaskRunnerKind {
-        match self {
-            Self::Tool { .. } => TaskRunnerKind::Tool,
-            Self::RuaAgent { .. } => TaskRunnerKind::RuaAgent,
-            Self::SubAgent {} => TaskRunnerKind::SubAgent,
-            Self::Acp { .. } => TaskRunnerKind::Acp,
-        }
-    }
-
-    pub fn live_output_projection(&self) -> TaskLiveOutputProjection {
-        match self {
-            Self::Tool { .. } => TaskLiveOutputProjection::ModelVisible,
-            Self::RuaAgent { .. } | Self::SubAgent {} | Self::Acp { .. } => {
-                TaskLiveOutputProjection::ActivityOnly
-            }
-        }
-    }
-
     pub fn display_name(&self) -> &str {
         match self {
             Self::Tool { tool_name, .. } => tool_name,
-            Self::RuaAgent { agent_id } => agent_id,
-            Self::SubAgent {} => "subagent",
-            Self::Acp { runner } => runner,
         }
     }
 
@@ -138,17 +105,6 @@ impl TaskRunnerSpec {
                 }
                 if !arguments.is_object() && !arguments.is_null() {
                     return Err("tool runner arguments must be an object".to_string());
-                }
-            }
-            Self::RuaAgent { agent_id } => {
-                if agent_id.trim().is_empty() {
-                    return Err("rua_agent runner requires agent_id".to_string());
-                }
-            }
-            Self::SubAgent {} => {}
-            Self::Acp { runner } => {
-                if runner.trim().is_empty() {
-                    return Err("acp runner requires runner".to_string());
                 }
             }
         }

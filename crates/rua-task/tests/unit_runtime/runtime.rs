@@ -691,35 +691,22 @@ fn task_spec_loads_legacy_timeout_without_reemitting_it() {
     assert!(current.get("timeout_secs").is_none());
 }
 
-#[tokio::test]
-async fn new_conversation_task_runners_are_rejected_without_creating_records() {
-    let dir = tempfile::tempdir().unwrap();
-    let runtime = Arc::new(TaskRuntime::open(TaskRuntimeConfig::new(dir.path())).unwrap());
-    let owner = TaskOwner::new("chat-a");
-    for runner in [
-        TaskRunnerSpec::RuaAgent {
-            agent_id: "research".to_string(),
-        },
-        TaskRunnerSpec::SubAgent {},
-        TaskRunnerSpec::Acp {
-            runner: "codex".to_string(),
-        },
+#[test]
+fn legacy_agent_task_runner_specs_are_not_representable() {
+    for legacy in [
+        serde_json::json!({"type": "rua_agent", "agent_id": "research"}),
+        serde_json::json!({"type": "sub_agent"}),
+        serde_json::json!({"type": "acp", "runner": "codex"}),
     ] {
-        let mut rejected = spec(owner.clone());
-        rejected.runner = runner;
-        let error = runtime
-            .create(rejected, authorization("agent-a"))
-            .await
-            .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("independent Chat for Agent or ACP collaboration"));
+        assert!(serde_json::from_value::<TaskRunnerSpec>(legacy).is_err());
     }
-    assert!(runtime
-        .list(&owner, TaskListFilter::default())
-        .await
-        .unwrap()
-        .is_empty());
+    let tool: TaskRunnerSpec = serde_json::from_value(serde_json::json!({
+        "type": "tool",
+        "tool_name": "bash",
+        "arguments": {"command": "true"},
+    }))
+    .unwrap();
+    assert_eq!(tool.display_name(), "bash");
 }
 
 #[tokio::test]

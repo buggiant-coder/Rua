@@ -50,15 +50,13 @@ impl ChatTaskService {
                     .await
                     .map_err(|e| e.to_string())?;
                 let mut spec = *spec;
-                if let rua_task::TaskRunnerSpec::Tool {
+                let rua_task::TaskRunnerSpec::Tool {
                     tool_name,
                     arguments,
-                } = &mut spec.runner
-                {
-                    if tool_name == "bash" {
-                        arguments["device_id"] = json!(self.local_device_id);
-                        arguments["cwd"] = json!(device.public_cwd);
-                    }
+                } = &mut spec.runner;
+                if tool_name == "bash" {
+                    arguments["device_id"] = json!(self.local_device_id);
+                    arguments["cwd"] = json!(device.public_cwd);
                 }
                 return Ok(ChatTaskResponse::Prepared {
                     preparation: Box::new(ChatTaskPreparation {
