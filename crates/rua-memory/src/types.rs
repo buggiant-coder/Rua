@@ -1,7 +1,5 @@
-use chrono::{DateTime, NaiveDate, Utc};
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-
-use rua_core::id::AgentId;
 
 pub const MEMORY_TITLE_MAX_CHARS: usize = 60;
 
@@ -408,30 +406,4 @@ pub struct MemoryBatchApplyOutcome {
     pub reason: Option<String>,
     #[serde(default)]
     pub records: Vec<MemoryRecord>,
-}
-
-#[derive(Debug, Clone)]
-pub enum ReindexScope {
-    Full,
-
-    Agent(AgentId),
-
-    DateRange { start: NaiveDate, end: NaiveDate },
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ReindexReport {
-    pub documents_indexed: usize,
-    pub errors: Vec<String>,
-    pub duration_ms: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct MemoryHealth {
-    pub index_ok: bool,
-    pub source_files_ok: bool,
-    pub document_count: usize,
-    pub index_size_bytes: u64,
-    #[serde(default)]
-    pub issues: Vec<String>,
 }

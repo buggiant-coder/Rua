@@ -556,19 +556,14 @@ async fn diagnose_memory_agent(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
 ) -> Response {
-    let runtime = match runtime_for_agent(&state, &agent_id).await {
-        Ok(rt) => rt,
-        Err(e) => return e.into_response(),
+    let mm = match state.memory_manager_for(&agent_id).await {
+        Some(mm) => mm,
+        None => return memory_manager_unavailable(),
     };
-    do_diagnose(&runtime).await
-}
 
-async fn do_diagnose(runtime: &WorkspaceRuntime) -> Response {
-    let ws_dir = runtime.workspace_dir();
-    let maintenance = rua_memory::MemoryMaintenance::new(&ws_dir);
-    match maintenance.diagnose().await {
+    match mm.diagnose().await {
         Ok(plan) => (StatusCode::OK, Json(serde_json::to_value(plan).unwrap())).into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 
@@ -576,23 +571,18 @@ async fn repair_memory_agent(
     State(state): State<AppState>,
     Path(agent_id): Path<String>,
 ) -> Response {
-    let runtime = match runtime_for_agent(&state, &agent_id).await {
-        Ok(rt) => rt,
-        Err(e) => return e.into_response(),
+    let mm = match state.memory_manager_for(&agent_id).await {
+        Some(mm) => mm,
+        None => return memory_manager_unavailable(),
     };
-    do_repair(&runtime, &state).await
-}
 
-async fn do_repair(runtime: &WorkspaceRuntime, _state: &AppState) -> Response {
-    let ws_dir = runtime.workspace_dir();
-    let maintenance = rua_memory::MemoryMaintenance::new(&ws_dir);
-    match maintenance.repair().await {
+    match mm.repair().await {
         Ok(actions) => (
             StatusCode::OK,
             Json(serde_json::json!({ "actions": actions })),
         )
             .into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 

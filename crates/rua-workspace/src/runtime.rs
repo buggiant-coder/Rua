@@ -1549,7 +1549,9 @@ impl WorkspaceRuntime {
             sqlite_vecstore::VecStoreConfig::default(),
         ) {
             Ok(store) => {
-                mm = mm.with_vec_store(store, embedder);
+                mm = mm
+                    .with_vec_store(store, embedder)
+                    .with_vec_index_path(&vec_db_path);
             }
             Err(e) => {
                 tracing::warn!(

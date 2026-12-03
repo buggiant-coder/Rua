@@ -607,3 +607,132 @@ async fn delete_without_canonical_store_keeps_derived_vec_document() {
         "canonical-unavailable delete must not delete the derived vector document"
     );
 }
+
+#[tokio::test]
+async fn health_reports_stale_derived_index_and_repair_restores_it() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vec_path = tmp.path().join("memory_vec.db");
+    {
+        let seed = sqlite_vecstore::VecStore::open(
+            &vec_path,
+            sqlite_vecstore::VecStoreConfig::default(),
+        )
+        .expect("seed vec store");
+        seed.upsert(&sqlite_vecstore::Document {
+            id: "mem_stale".into(),
+            content: "stale derived content".into(),
+            metadata: serde_json::json!({"id": "mem_stale"}),
+            embedding: None,
+        })
+        .expect("seed stale vector document");
+    }
+
+    let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::NullEmbedder);
+    let manager = LlmMemoryManager::new()
+        .with_structured_memory_store(
+            rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store"),
+        )
+        .with_vec_store(
+            sqlite_vecstore::VecStore::open(
+                &vec_path,
+                sqlite_vecstore::VecStoreConfig::default(),
+            )
+            .expect("vec store"),
+            embedder,
+        )
+        .with_vec_index_path(&vec_path);
+
+    let health = manager.health_check().await.expect("health");
+    assert!(
+        !health.healthy,
+        "a derived index with documents but no canonical records must not report healthy: {health:?}"
+    );
+    assert_eq!(health.document_count, 0);
+    assert!(
+        health.index_size_bytes > 0,
+        "health must report the real derived index size instead of a fixed zero: {health:?}"
+    );
+    assert!(
+        health.issues.iter().any(|issue| issue.contains("out of date")),
+        "health must report the stale derived index: {health:?}"
+    );
+
+    let plan = manager.diagnose().await.expect("diagnose");
+    assert!(!plan.issues.is_empty());
+    assert!(plan.issues.iter().any(|issue| {
+        issue.description.contains("out of date")
+            && matches!(issue.severity, rua_memory::IssueSeverity::High)
+    }));
+
+    let actions = manager.repair().await.expect("repair");
+    assert!(
+        actions.iter().any(|action| action.contains("vector")),
+        "repair must report rebuilding the derived vector index: {actions:?}"
+    );
+
+    let health = manager.health_check().await.expect("health after repair");
+    assert!(health.healthy, "repair must restore a healthy Memory: {health:?}");
+    assert_eq!(health.document_count, 0);
+    assert!(health.issues.is_empty(), "repair must clear stale index issues: {health:?}");
+}
+
+#[tokio::test]
+async fn repair_preserves_canonical_memory_records_while_rebuilding_derived_index() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let structured_path = tmp.path().join("memory.db");
+    let vec_path = tmp.path().join("memory_vec.db");
+
+    let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::NullEmbedder);
+    let manager = LlmMemoryManager::new()
+        .with_structured_memory_store(
+            rua_memory::StructuredMemoryStore::open(&structured_path).expect("structured store"),
+        )
+        .with_vec_store(
+            sqlite_vecstore::VecStore::open(
+                &vec_path,
+                sqlite_vecstore::VecStoreConfig::default(),
+            )
+            .expect("vec store"),
+            embedder,
+        )
+        .with_vec_index_path(&vec_path);
+
+    let content = "Canonical repair marker omega survives reindex.";
+    let memory_id = write_test_memory(&manager, "a1", content).await;
+
+    // Damage the derived index from a second connection while the live
+    // manager keeps its handles open.
+    {
+        let other = sqlite_vecstore::VecStore::open(
+            &vec_path,
+            sqlite_vecstore::VecStoreConfig::default(),
+        )
+        .expect("second vec connection");
+        other.clear().expect("clear derived vector index");
+    }
+
+    let health = manager.health_check().await.expect("health before repair");
+    assert!(!health.healthy, "cleared derived index must be reported unhealthy");
+
+    let actions = manager.repair().await.expect("repair");
+    assert!(!actions.is_empty());
+
+    let health = manager.health_check().await.expect("health after repair");
+    assert!(health.healthy, "repair must restore the derived index: {health:?}");
+
+    let records = manager.memory_list("a1").await.expect("list canonical records");
+    assert_eq!(records.len(), 1, "repair must not modify canonical records");
+    assert_eq!(records[0].id.to_string(), memory_id);
+    assert_eq!(records[0].content, content);
+
+    let hits = manager
+        .memory_search(MemorySearchRequest {
+            search_mode: rua_config::MemorySearchMode::default(),
+            query: "Canonical repair marker omega".into(),
+            agent_id: "a1".into(),
+            top_k: 5,
+        })
+        .await
+        .expect("search after repair");
+    assert!(!hits.is_empty(), "repaired Memory must be searchable again");
+}
