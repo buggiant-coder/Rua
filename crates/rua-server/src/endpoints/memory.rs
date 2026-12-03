@@ -13,10 +13,6 @@ use rua_workspace::WorkspaceRuntime;
 use crate::errors::ApiError;
 use crate::state::AppState;
 
-pub fn root_router() -> Router<AppState> {
-    Router::new()
-}
-
 pub fn agent_scoped_router() -> Router<AppState> {
     Router::new()
         .route("/agents/{agentId}/memory/search", post(search_memory_agent))
