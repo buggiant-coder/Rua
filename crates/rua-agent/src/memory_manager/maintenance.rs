@@ -103,12 +103,7 @@ impl LlmMemoryManager {
         &self,
         req: MemoryMaintenanceCandidateRequest,
     ) -> Result<MemoryMaintenancePacket, AgentError> {
-        let Some(ref store_mutex) = self.structured_store else {
-            return Ok(MemoryMaintenancePacket {
-                base_revision: "rev:0".to_string(),
-                clusters: vec![],
-            });
-        };
+        let store_mutex = self.require_structured_store()?;
 
         let mut packet = match store_mutex.lock() {
             Ok(store) => store
@@ -169,13 +164,7 @@ impl LlmMemoryManager {
         &self,
         req: MemoryBatchApplyRequest,
     ) -> Result<MemoryBatchApplyOutcome, AgentError> {
-        let Some(ref store_mutex) = self.structured_store else {
-            return Ok(MemoryBatchApplyOutcome {
-                applied: false,
-                reason: Some("structured memory store is not configured".to_string()),
-                records: vec![],
-            });
-        };
+        let store_mutex = self.require_structured_store()?;
 
         let superseded_ids = req
             .ops

@@ -222,6 +222,7 @@ pub type EmbedderSlot = Arc<std::sync::RwLock<Option<Arc<dyn rua_memory::Embedde
 
 pub struct LlmMemoryManager {
     structured_store: Option<std::sync::Mutex<rua_memory::StructuredMemoryStore>>,
+    structured_store_unavailable_reason: Option<String>,
     vec_store: Option<std::sync::Mutex<sqlite_vecstore::VecStore>>,
     embedder: EmbedderSlot,
     publication_hook: Option<Arc<dyn MemoryPublicationHook>>,
@@ -239,6 +240,7 @@ impl LlmMemoryManager {
     pub fn new() -> Self {
         Self {
             structured_store: None,
+            structured_store_unavailable_reason: None,
             vec_store: None,
             embedder: Arc::new(std::sync::RwLock::new(None)),
             publication_hook: None,
@@ -280,7 +282,39 @@ impl LlmMemoryManager {
         store: rua_memory::StructuredMemoryStore,
     ) -> Self {
         self.structured_store = Some(std::sync::Mutex::new(store));
+        self.structured_store_unavailable_reason = None;
         self
+    }
+
+    /// Records why the canonical Structured store could not be opened.
+    ///
+    /// The vector index is only a derived search projection, so Memory stays
+    /// unavailable until a canonical store is attached; the reason is surfaced
+    /// through `health_check` instead of being reported as an empty Memory.
+    pub fn with_memory_unavailable_reason(mut self, reason: impl Into<String>) -> Self {
+        self.structured_store_unavailable_reason = Some(reason.into());
+        self
+    }
+
+    pub(super) fn structured_memory_unavailable_message(&self) -> String {
+        match self.structured_store_unavailable_reason.as_deref() {
+            Some(reason) if !reason.trim().is_empty() => {
+                format!("Memory unavailable: {reason}")
+            }
+            _ => "Memory unavailable: structured memory store is not configured".to_string(),
+        }
+    }
+
+    /// Formal Memory reads and lifecycle operations require the canonical store.
+    ///
+    /// A missing store is an availability failure, never an empty Memory. The
+    /// vector index cannot stand in for canonical records.
+    pub(super) fn require_structured_store(
+        &self,
+    ) -> Result<&std::sync::Mutex<rua_memory::StructuredMemoryStore>, AgentError> {
+        self.structured_store
+            .as_ref()
+            .ok_or_else(|| AgentError::memory(self.structured_memory_unavailable_message()))
     }
 
     pub fn embedder_slot(&self) -> EmbedderSlot {
@@ -410,19 +444,16 @@ impl MemoryManager for LlmMemoryManager {
     }
 
     async fn load_context(&self, req: LoadContextRequest) -> Result<MemoryContext, AgentError> {
-        let recent_items = if let Some(ref store_mutex) = self.structured_store {
-            match store_mutex.lock() {
-                Ok(store) => store
-                    .pinned_context_for_agent(&req.agent_id)
-                    .map_err(|e| AgentError::memory(format!("load pinned Memory slots: {e}")))?,
-                Err(e) => {
-                    return Err(AgentError::memory(format!(
-                        "lock structured memory store for pinned context: {e}"
-                    )));
-                }
+        let store_mutex = self.require_structured_store()?;
+        let recent_items = match store_mutex.lock() {
+            Ok(store) => store
+                .pinned_context_for_agent(&req.agent_id)
+                .map_err(|e| AgentError::memory(format!("load pinned Memory slots: {e}")))?,
+            Err(e) => {
+                return Err(AgentError::memory(format!(
+                    "lock structured memory store for pinned context: {e}"
+                )));
             }
-        } else {
-            vec![]
         };
         Ok(MemoryContext { recent_items })
     }

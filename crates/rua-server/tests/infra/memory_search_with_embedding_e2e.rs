@@ -121,10 +121,10 @@ async fn mock_embedding_endpoint_store_and_recall() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn fallback_null_embedder_no_vecstore_returns_empty() {
+async fn search_without_canonical_store_reports_memory_unavailable() {
     let mm = LlmMemoryManager::new();
 
-    let hits = mm
+    let error = mm
         .memory_search(MemorySearchRequest {
             search_mode: rua_config::MemorySearchMode::default(),
             query: "hello".into(),
@@ -132,10 +132,10 @@ async fn fallback_null_embedder_no_vecstore_returns_empty() {
             top_k: 10,
         })
         .await
-        .unwrap();
+        .expect_err("missing canonical store must be an explicit failure");
 
     assert!(
-        hits.is_empty(),
-        "no vecstore (NullEmbedder fallback path) -> empty results"
+        error.to_string().contains("Memory unavailable"),
+        "search must report canonical Memory unavailable: {error}"
     );
 }

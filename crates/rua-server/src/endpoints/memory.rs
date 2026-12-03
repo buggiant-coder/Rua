@@ -173,7 +173,7 @@ async fn do_search(state: AppState, agent_id: &str, body: SearchRequest) -> Resp
             )
                 .into_response()
         }
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 
@@ -224,7 +224,7 @@ async fn write_memory_agent(
         Ok(outcome) => {
             (StatusCode::OK, Json(serde_json::to_value(outcome).unwrap())).into_response()
         }
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 
@@ -258,7 +258,7 @@ async fn list_memory_agent(
             )
                 .into_response()
         }
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 
@@ -282,7 +282,7 @@ async fn get_memory_agent(
             Json(serde_json::json!({ "records": records })),
         )
             .into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 
@@ -304,7 +304,7 @@ async fn get_memory_visibility_agent(
         )
             .into_response(),
         Ok(None) => ApiError::NotFound("memory record not found".to_string()).into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 
@@ -332,7 +332,7 @@ async fn update_memory_visibility_agent(
         )
             .into_response(),
         Ok(None) => ApiError::NotFound("memory record not found".to_string()).into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 
@@ -406,7 +406,7 @@ async fn delete_memory_agent(
             Json(serde_json::json!({ "deleted": deleted })),
         )
             .into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 
@@ -443,7 +443,7 @@ async fn update_memory_agent(
                 return ApiError::NotFound("memory record not found".to_string()).into_response()
             }
         },
-        Err(e) => return ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => return memory_api_error(e).into_response(),
     }
 
     let req = rua_agent::memory_manager::MemoryUpdateRequest {
@@ -463,7 +463,7 @@ async fn update_memory_agent(
             (StatusCode::OK, Json(serde_json::to_value(record).unwrap())).into_response()
         }
         Ok(None) => ApiError::NotFound("memory record not found".to_string()).into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }
 
@@ -482,7 +482,22 @@ async fn do_health_check(state: AppState, agent_id: &str) -> Response {
 
     match mm.health_check().await {
         Ok(status) => (StatusCode::OK, Json(serde_json::to_value(status).unwrap())).into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
+    }
+}
+
+/// Maps an Agent-level Memory failure onto the HTTP availability contract.
+///
+/// A broken canonical Memory store is a service-availability problem, not an
+/// internal bug: report it as 503 with the explicit reason instead of a generic
+/// 500 that reads like an unexpected crash.
+fn memory_api_error(error: rua_agent::AgentError) -> ApiError {
+    if error.kind == rua_agent::AgentErrorKind::Memory
+        && error.message.starts_with("Memory unavailable")
+    {
+        ApiError::Unavailable(error.message)
+    } else {
+        ApiError::Internal(error.to_string())
     }
 }
 
@@ -599,6 +614,6 @@ async fn reindex_memory_agent(
             Json(serde_json::json!({ "documents_indexed": count })),
         )
             .into_response(),
-        Err(e) => ApiError::Internal(e.to_string()).into_response(),
+        Err(e) => memory_api_error(e).into_response(),
     }
 }

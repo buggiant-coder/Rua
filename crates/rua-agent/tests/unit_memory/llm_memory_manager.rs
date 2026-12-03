@@ -7,8 +7,8 @@ use rua_agent::context_manager::{
 };
 use rua_agent::error::AgentError;
 use rua_agent::memory_manager::{
-    LlmMemoryManager, MemoryKind, MemoryManager, MemoryScope, MemorySearchRequest,
-    MemoryWriteRequest,
+    LlmMemoryManager, MemoryKind, MemoryManager, MemoryRecordStatus, MemoryScope,
+    MemorySearchRequest, MemoryWriteRequest,
 };
 
 #[derive(Default)]
@@ -67,14 +67,6 @@ fn vecstore_manager() -> LlmMemoryManager {
     LlmMemoryManager::new()
         .with_structured_memory_store(structured_store)
         .with_vec_store(store, embedder)
-}
-
-fn text_only_vecstore_manager() -> LlmMemoryManager {
-    let store =
-        sqlite_vecstore::VecStore::open_in_memory(sqlite_vecstore::VecStoreConfig::default())
-            .expect("in-memory vecstore");
-    let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::NullEmbedder);
-    LlmMemoryManager::new().with_vec_store(store, embedder)
 }
 
 async fn write_test_memory(manager: &LlmMemoryManager, agent_id: &str, content: &str) -> String {
@@ -368,31 +360,46 @@ async fn delete_memory_removes_vecstore_document_and_search_result_by_id() {
 }
 
 #[tokio::test]
-async fn manager_without_structured_store_or_vecstore_searches_empty_and_reindexes_zero() {
+async fn manager_without_structured_store_reports_memory_unavailable() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let manager = LlmMemoryManager::new();
 
-    let hits = manager
+    let error = manager
         .memory_search(MemorySearchRequest {
             search_mode: rua_config::MemorySearchMode::default(),
-            query: "no vecstore".into(),
+            query: "no canonical store".into(),
             agent_id: "a1".into(),
             top_k: 10,
         })
         .await
-        .expect("search without vecstore");
-    assert!(hits.is_empty());
+        .expect_err("search without canonical store must not look like an empty Memory");
+    assert!(
+        error.to_string().contains("Memory unavailable"),
+        "search must report canonical Memory unavailable: {error}"
+    );
 
     let health = manager.health_check().await.expect("health");
-    assert!(health.healthy);
+    assert!(!health.healthy, "missing canonical store must not be healthy");
     assert_eq!(health.document_count, 0);
+    assert!(
+        health
+            .issues
+            .iter()
+            .any(|issue| issue.contains("Memory unavailable")),
+        "health must explain why Memory is unavailable: {health:?}"
+    );
 
-    assert_eq!(
-        manager
-            .reindex(tmp.path())
-            .await
-            .expect("reindex without vecstore"),
-        0
+    assert!(
+        manager.memory_list("a1").await.is_err(),
+        "listing without canonical store must fail explicitly"
+    );
+    assert!(
+        manager.reindex(tmp.path()).await.is_err(),
+        "reindex without canonical store must fail instead of clearing derived state"
+    );
+    assert!(
+        manager.delete_memory("mem_missing").await.is_err(),
+        "delete without canonical store must fail instead of touching derived state"
     );
 }
 
@@ -417,7 +424,9 @@ async fn reindex_ignores_removed_memory_markdown_and_removes_stale_docs() {
     .await
     .expect("write daily memory");
 
-    let manager = text_only_vecstore_manager();
+    let manager = LlmMemoryManager::new().with_structured_memory_store(
+        rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store"),
+    );
 
     assert_eq!(
         manager.reindex(workspace).await.expect("reindex workspace"),
@@ -453,5 +462,148 @@ async fn reindex_ignores_removed_memory_markdown_and_removes_stale_docs() {
     assert!(
         daily_hits.is_empty(),
         "Removed daily Memory Markdown must not be reindexed into long-term Memory"
+    );
+}
+
+#[tokio::test]
+async fn stale_vec_document_without_canonical_record_is_not_returned_by_search() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vec_path = tmp.path().join("memory_vec.db");
+    {
+        let seed = sqlite_vecstore::VecStore::open(
+            &vec_path,
+            sqlite_vecstore::VecStoreConfig::default(),
+        )
+        .expect("seed vec store");
+        seed.upsert(&sqlite_vecstore::Document {
+            id: "mem_ghost".into(),
+            content: "ghostvector orphan content".into(),
+            metadata: serde_json::json!({"id": "mem_ghost"}),
+            embedding: None,
+        })
+        .expect("seed stale vector document");
+    }
+
+    let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::NullEmbedder);
+    let manager = LlmMemoryManager::new()
+        .with_structured_memory_store(
+            rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store"),
+        )
+        .with_vec_store(
+            sqlite_vecstore::VecStore::open(
+                &vec_path,
+                sqlite_vecstore::VecStoreConfig::default(),
+            )
+            .expect("vec store"),
+            embedder,
+        );
+
+    let hits = manager
+        .memory_search(MemorySearchRequest {
+            search_mode: rua_config::MemorySearchMode::default(),
+            query: "ghostvector".into(),
+            agent_id: "a1".into(),
+            top_k: 10,
+        })
+        .await
+        .expect("search");
+
+    assert!(
+        hits.is_empty(),
+        "derived vector documents without a canonical record must not be returned: {hits:#?}"
+    );
+}
+
+#[tokio::test]
+async fn search_reflects_canonical_deletion_even_when_vec_document_is_stale() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let structured_path = tmp.path().join("memory.db");
+    let vec_path = tmp.path().join("memory_vec.db");
+
+    let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::NullEmbedder);
+    let manager = LlmMemoryManager::new()
+        .with_structured_memory_store(
+            rua_memory::StructuredMemoryStore::open(&structured_path).expect("structured store"),
+        )
+        .with_vec_store(
+            sqlite_vecstore::VecStore::open(
+                &vec_path,
+                sqlite_vecstore::VecStoreConfig::default(),
+            )
+            .expect("vec store"),
+            embedder,
+        );
+    let memory_id = write_test_memory(&manager, "a1", "Canonical deletion marker zulu").await;
+
+    // Delete through a second canonical connection, leaving the derived vector
+    // document in place so search must re-check canonical state.
+    let canonical =
+        rua_memory::StructuredMemoryStore::open(&structured_path).expect("canonical store");
+    canonical
+        .set_status(
+            &rua_memory::MemoryId::new(memory_id),
+            MemoryRecordStatus::Deleted,
+        )
+        .expect("mark canonical record deleted");
+    drop(canonical);
+
+    let hits = manager
+        .memory_search(MemorySearchRequest {
+            search_mode: rua_config::MemorySearchMode::default(),
+            query: "Canonical deletion marker zulu".into(),
+            agent_id: "a1".into(),
+            top_k: 10,
+        })
+        .await
+        .expect("search");
+
+    assert!(
+        hits.is_empty(),
+        "deleted canonical records must not surface through a stale vector document: {hits:#?}"
+    );
+}
+
+#[tokio::test]
+async fn delete_without_canonical_store_keeps_derived_vec_document() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let vec_path = tmp.path().join("memory_vec.db");
+    {
+        let seed = sqlite_vecstore::VecStore::open(
+            &vec_path,
+            sqlite_vecstore::VecStoreConfig::default(),
+        )
+        .expect("seed vec store");
+        seed.upsert(&sqlite_vecstore::Document {
+            id: "mem_vec_only".into(),
+            content: "vec only content".into(),
+            metadata: serde_json::json!({"id": "mem_vec_only"}),
+            embedding: None,
+        })
+        .expect("seed vector document");
+    }
+
+    let embedder: Arc<dyn rua_memory::Embedder> = Arc::new(rua_memory::NullEmbedder);
+    let manager = LlmMemoryManager::new().with_vec_store(
+        sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+            .expect("vec store"),
+        embedder,
+    );
+
+    let error = manager
+        .delete_memory("mem_vec_only")
+        .await
+        .expect_err("delete must fail when canonical Memory is unavailable");
+    assert!(
+        error.to_string().contains("Memory unavailable"),
+        "delete must report canonical Memory unavailable: {error}"
+    );
+
+    let reopened =
+        sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+            .expect("reopen vec store");
+    assert_eq!(
+        reopened.count().expect("vec document count"),
+        1,
+        "canonical-unavailable delete must not delete the derived vector document"
     );
 }

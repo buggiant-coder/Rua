@@ -62,49 +62,55 @@ pub(super) fn structured_record_semantic_text(record: &MemoryRecord) -> String {
 
 impl LlmMemoryManager {
     pub(super) fn memory_health_check(&self) -> MemoryStatus {
-        let structured_count = self
-            .structured_store
-            .as_ref()
-            .and_then(|m| m.lock().ok())
-            .and_then(|s| s.count().ok())
-            .unwrap_or(0);
-        let vec_count = if self.structured_store.is_some() {
-            0
-        } else {
-            self.vec_store
-                .as_ref()
-                .and_then(|m| m.lock().ok())
-                .and_then(|s| s.count().ok())
-                .unwrap_or(0)
+        let Some(ref store_mutex) = self.structured_store else {
+            return MemoryStatus {
+                healthy: false,
+                document_count: 0,
+                index_size_bytes: 0,
+                issues: vec![self.structured_memory_unavailable_message()],
+            };
         };
 
-        MemoryStatus {
-            healthy: true,
-            document_count: vec_count + structured_count,
-            index_size_bytes: 0,
-            issues: vec![],
+        match store_mutex.lock() {
+            Ok(store) => match store.count() {
+                Ok(document_count) => MemoryStatus {
+                    healthy: true,
+                    document_count,
+                    index_size_bytes: 0,
+                    issues: vec![],
+                },
+                Err(error) => MemoryStatus {
+                    healthy: false,
+                    document_count: 0,
+                    index_size_bytes: 0,
+                    issues: vec![format!("structured memory store count failed: {error}")],
+                },
+            },
+            Err(error) => MemoryStatus {
+                healthy: false,
+                document_count: 0,
+                index_size_bytes: 0,
+                issues: vec![format!("structured memory store lock failed: {error}")],
+            },
         }
     }
 
     pub(super) async fn reindex_memory(&self) -> Result<usize, AgentError> {
-        let records = if let Some(ref store_mutex) = self.structured_store {
-            match store_mutex.lock() {
-                Ok(store) => {
-                    store.rebuild_derived_indexes().map_err(|e| {
-                        AgentError::memory(format!("rebuild structured index: {e}"))
-                    })?;
-                    store
-                        .list_records(false)
-                        .map_err(|e| AgentError::memory(format!("list structured memory: {e}")))?
-                }
-                Err(e) => {
-                    return Err(AgentError::memory(format!(
-                        "lock structured memory store for reindex: {e}"
-                    )));
-                }
+        let store_mutex = self.require_structured_store()?;
+        let records = match store_mutex.lock() {
+            Ok(store) => {
+                store
+                    .rebuild_derived_indexes()
+                    .map_err(|e| AgentError::memory(format!("rebuild structured index: {e}")))?;
+                store
+                    .list_records(false)
+                    .map_err(|e| AgentError::memory(format!("list structured memory: {e}")))?
             }
-        } else {
-            Vec::new()
+            Err(e) => {
+                return Err(AgentError::memory(format!(
+                    "lock structured memory store for reindex: {e}"
+                )));
+            }
         };
 
         if let Some(ref vec_store_mutex) = self.vec_store {
