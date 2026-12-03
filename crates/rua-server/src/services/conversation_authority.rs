@@ -93,6 +93,61 @@ pub enum ConversationDriverKind {
     Acp,
 }
 
+/// What Turn a Stop request is allowed to stop.
+///
+/// `Observed` preserves the caller's turn/epoch fence. `NoneObserved` keeps the
+/// local "stop when no Turn is active" behaviour: cancel an ACP passthrough
+/// driver and optionally pause the queue, but never stop a Turn that appeared
+/// after the caller observed an idle conversation.
+#[derive(Debug, Clone, Copy)]
+pub enum ConversationStopTarget<'a> {
+    Observed {
+        turn_id: &'a str,
+        authority_epoch: ConversationAuthorityEpoch,
+    },
+    NoneObserved,
+}
+
+/// One Authority-owned Stop operation.
+///
+/// Callers only choose routing concerns (target fence, queue pause, terminal
+/// wait); approval cleanup, driver cancellation, Turn stopping and handoff
+/// observation always happen in the same order inside Authority.
+#[derive(Clone, Copy)]
+pub struct ConversationStopRequest<'a> {
+    pub streams: Option<&'a ActiveStreamRegistry>,
+    pub channel_id: &'a str,
+    pub address: &'a ChatAddress,
+    pub execution_agent_id: &'a str,
+    pub target: ConversationStopTarget<'a>,
+    pub pause_queue_when_idle: bool,
+    pub await_terminal: bool,
+    pub timeout: Duration,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ConversationStopResult {
+    pub turn_stopped: bool,
+    pub driver_cancelled: bool,
+    pub queue_paused: bool,
+    /// Only set when `await_terminal` was requested and a Turn was stopped.
+    pub handoff_confirmed: Option<bool>,
+}
+
+impl ConversationStopResult {
+    /// A Stop is applied when it stopped a Turn, cancelled a passthrough
+    /// driver, or paused the queue. A failed driver cancellation alone is not a
+    /// successful Stop.
+    pub fn applied(&self) -> bool {
+        self.turn_stopped || self.driver_cancelled || self.queue_paused
+    }
+
+    /// Applied and, when terminal handoff was requested, confirmed.
+    pub fn finished(&self) -> bool {
+        self.applied() && self.handoff_confirmed != Some(false)
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ConversationActiveTurn {
     pub turn_id: String,
@@ -273,6 +328,12 @@ pub struct ConversationAuthority {
         Option<Arc<crate::services::active_stream_broadcast::ActiveStreamBroadcastHub>>,
     >,
     gossip_broadcast: std::sync::RwLock<Option<GossipBroadcastHandles>>,
+    /// Stop is one authority operation: approvals, driver cancellation, Turn
+    /// stopping and terminal handoff are sequenced here instead of at each
+    /// Console/Intake call site.
+    approval_authority: std::sync::OnceLock<Arc<rua_security::ApprovalAuthority>>,
+    acp_chat_registry:
+        std::sync::OnceLock<Arc<crate::services::acp_chat_registry::AcpChatRegistry>>,
 }
 
 struct HandoffAdmission {
@@ -406,6 +467,24 @@ impl ConversationAuthority {
         workspace: rua_core::WorkspaceRoot,
     ) {
         let _ = self.project_resources.set((catalog, workspace));
+    }
+
+    /// Bind the process-wide approval owner. A missing binding only disables
+    /// approval cleanup during Stop, never the Authority Turn stop itself.
+    pub fn bind_approval_authority(
+        &self,
+        approval_authority: Arc<rua_security::ApprovalAuthority>,
+    ) {
+        let _ = self.approval_authority.set(approval_authority);
+    }
+
+    /// Bind the process-wide ACP runtime registry. A missing binding only
+    /// disables ACP driver cancellation during Stop.
+    pub fn bind_acp_chat_registry(
+        &self,
+        acp_chat_registry: Arc<crate::services::acp_chat_registry::AcpChatRegistry>,
+    ) {
+        let _ = self.acp_chat_registry.set(acp_chat_registry);
     }
 
     async fn capture_turn_resources(
@@ -548,6 +627,8 @@ impl ConversationAuthority {
             chat_completion_notifier: std::sync::RwLock::new(None),
             active_stream_broadcast_hub: std::sync::RwLock::new(None),
             gossip_broadcast: std::sync::RwLock::new(None),
+            approval_authority: std::sync::OnceLock::new(),
+            acp_chat_registry: std::sync::OnceLock::new(),
         }
     }
 
@@ -1110,6 +1191,143 @@ impl ConversationAuthority {
         self.set_queued_count(address, 0).await;
         self.publish_control_snapshot(address, "queue_cleared", &serde_json::json!({}))
             .await;
+    }
+
+    /// The single Stop orchestration entry: match the target Turn, clear its
+    /// approvals, cancel an ACP driver, submit the Authority Stop, then observe
+    /// terminal handoff when the caller needs it.
+    pub async fn stop_matching(
+        &self,
+        request: ConversationStopRequest<'_>,
+    ) -> ConversationStopResult {
+        // The transition gate fences target matching and Stop submission. It
+        // is released before waiting for terminal handoff: the handoff writer
+        // itself needs the same gate.
+        let (stopped_turn_id, driver_cancelled, queue_paused, mut control_events) = {
+            let gate = self.transition_gate_at(request.address);
+            let _transition = gate.lock().await;
+
+            match request.target {
+                ConversationStopTarget::NoneObserved => {
+                    if self.active_turn(request.address).await.is_some() {
+                        (None, false, false, None)
+                    } else {
+                        let driver_cancelled = self
+                            .cancel_acp_driver(
+                                request.execution_agent_id,
+                                request.address.chat_id().as_str(),
+                            )
+                            .await;
+                        if driver_cancelled {
+                            self.clear_stop_approvals(request.address).await;
+                        }
+                        let queue_paused = if request.pause_queue_when_idle {
+                            self.pause_queued_inputs_locked(request.address).await
+                        } else {
+                            false
+                        };
+                        (None, driver_cancelled, queue_paused, None)
+                    }
+                }
+                ConversationStopTarget::Observed {
+                    turn_id,
+                    authority_epoch,
+                } => {
+                    let Some(active_turn) = self.active_turn(request.address).await else {
+                        return ConversationStopResult::default();
+                    };
+                    if active_turn.turn_id != turn_id
+                        || active_turn.authority_epoch != authority_epoch
+                    {
+                        return ConversationStopResult::default();
+                    }
+
+                    let control_events = if request.await_terminal {
+                        Some(self.subscribe_control_events(request.address).await)
+                    } else {
+                        None
+                    };
+
+                    self.clear_stop_approvals(request.address).await;
+                    let driver_cancelled = active_turn.driver == ConversationDriverKind::Acp
+                        && self
+                            .cancel_acp_driver(
+                                request.execution_agent_id,
+                                request.address.chat_id().as_str(),
+                            )
+                            .await;
+
+                    let stopped_turn_id = self
+                        .request_stop_matching_locked(
+                            request.streams,
+                            request.channel_id,
+                            request.address,
+                            Some(turn_id),
+                            Some(authority_epoch),
+                        )
+                        .await
+                        .map(|turn| turn.turn_id);
+                    (stopped_turn_id, driver_cancelled, false, control_events)
+                }
+            }
+        };
+
+        let handoff_confirmed = match (
+            stopped_turn_id.as_deref(),
+            request.await_terminal,
+            control_events.as_mut(),
+        ) {
+            (Some(turn_id), true, Some(events)) => Some(
+                self.wait_for_turn_handoff(events, request.address, turn_id, request.timeout)
+                    .await,
+            ),
+            _ => None,
+        };
+        ConversationStopResult {
+            turn_stopped: stopped_turn_id.is_some(),
+            driver_cancelled,
+            queue_paused,
+            handoff_confirmed,
+        }
+    }
+
+    async fn clear_stop_approvals(&self, address: &ChatAddress) {
+        if let Some(authority) = self.approval_authority.get() {
+            let _ = authority.clear_by_address(address).await;
+        }
+    }
+
+    /// Cancel an ACP driver session. Returns false when no ACP runtime/session
+    /// exists or when the ACP service rejects cancellation; a rejected
+    /// cancellation is not a successful Stop on its own.
+    pub(crate) async fn cancel_acp_driver(&self, agent_id: &str, chat_id: &str) -> bool {
+        let Some(registry) = self.acp_chat_registry.get() else {
+            return false;
+        };
+        let Some(handle) = registry.get(agent_id) else {
+            return false;
+        };
+        let Some(session) = handle.manager.get(chat_id).await else {
+            return false;
+        };
+        let runtime_session_id = rua_core::id::SessionId::new(chat_id.to_string());
+        match handle
+            .service
+            .cancel_turn(&runtime_session_id, &session.runner)
+            .await
+        {
+            Ok(()) => true,
+            Err(error) => {
+                tracing::warn!(
+                    agent_id,
+                    chat_id,
+                    runner = %session.runner,
+                    error = %error,
+                    "failed to cancel ACP turn"
+                );
+                false
+            }
+        }
     }
 
     pub async fn request_stop(

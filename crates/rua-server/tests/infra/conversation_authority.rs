@@ -11,8 +11,8 @@ use rua_server::services::console_chat::CONSOLE_CHANNEL_ID;
 use rua_server::services::conversation_authority::{
     ConversationActiveTurnPhase, ConversationActiveTurnStart, ConversationAuthority,
     ConversationAuthorityPlacementLockReason, ConversationDriverKind, ConversationInputPayload,
-    ConversationSendNowOutcome, ConversationSubmissionAcceptance, ConversationTurnHandoff,
-    SUBMISSION_ID_KEY,
+    ConversationSendNowOutcome, ConversationStopRequest, ConversationStopTarget,
+    ConversationSubmissionAcceptance, ConversationTurnHandoff, SUBMISSION_ID_KEY,
 };
 use rua_server::services::conversation_authority_placement::ConversationAuthorityEpoch;
 use rua_server::services::foreground_operation::{
@@ -2525,4 +2525,123 @@ async fn stop_allows_background_results_without_resuming_user_queue() {
         assert_eq!(control.queue.entries.len(), 1);
         assert_eq!(control.queue.entries[0].input_id, user.input_id);
     }
+}
+
+#[tokio::test]
+async fn stop_matching_requires_the_observed_turn_and_epoch() {
+    let authority = ConversationAuthority::new();
+    let address = agent_address("stop-observed-fence");
+    let turn = authority
+        .start_active_turn(ConversationActiveTurnStart {
+            address: address.clone(),
+            driver: ConversationDriverKind::Rua,
+            authority_device_id: "device".into(),
+            authority_epoch: epoch(1),
+            driver_detail: None,
+        })
+        .await
+        .unwrap();
+
+    let result = authority
+        .stop_matching(ConversationStopRequest {
+            streams: None,
+            channel_id: CONSOLE_CHANNEL_ID,
+            address: &address,
+            execution_agent_id: "default",
+            target: ConversationStopTarget::Observed {
+                turn_id: "some-other-turn",
+                authority_epoch: epoch(1),
+            },
+            pause_queue_when_idle: false,
+            await_terminal: false,
+            timeout: std::time::Duration::from_millis(10),
+        })
+        .await;
+
+    assert!(!result.applied());
+    assert_eq!(
+        authority.active_turn(&address).await.map(|turn| turn.phase),
+        Some(ConversationActiveTurnPhase::Preparing)
+    );
+
+    let result = authority
+        .stop_matching(ConversationStopRequest {
+            streams: None,
+            channel_id: CONSOLE_CHANNEL_ID,
+            address: &address,
+            execution_agent_id: "default",
+            target: ConversationStopTarget::Observed {
+                turn_id: &turn.turn_id,
+                authority_epoch: epoch(2),
+            },
+            pause_queue_when_idle: false,
+            await_terminal: false,
+            timeout: std::time::Duration::from_millis(10),
+        })
+        .await;
+    assert!(!result.applied(), "a stale epoch must not stop the Turn");
+}
+
+#[tokio::test]
+async fn stop_matching_without_turn_or_driver_is_not_applied() {
+    let authority = ConversationAuthority::new();
+    let address = agent_address("stop-no-turn");
+    let result = authority
+        .stop_matching(ConversationStopRequest {
+            streams: None,
+            channel_id: CONSOLE_CHANNEL_ID,
+            address: &address,
+            execution_agent_id: "default",
+            target: ConversationStopTarget::NoneObserved,
+            pause_queue_when_idle: false,
+            await_terminal: true,
+            timeout: std::time::Duration::from_millis(10),
+        })
+        .await;
+
+    assert!(
+        !result.applied(),
+        "a missing ACP driver must not be reported as a successful Stop"
+    );
+    assert_eq!(result.handoff_confirmed, None);
+}
+
+#[tokio::test]
+async fn stop_matching_stops_observed_turn_even_when_driver_cancel_is_unavailable() {
+    let authority = ConversationAuthority::new();
+    let address = agent_address("stop-acp-cancel-failure");
+    let turn = authority
+        .start_active_turn(ConversationActiveTurnStart {
+            address: address.clone(),
+            driver: ConversationDriverKind::Acp,
+            authority_device_id: "device".into(),
+            authority_epoch: epoch(1),
+            driver_detail: None,
+        })
+        .await
+        .unwrap();
+
+    let result = authority
+        .stop_matching(ConversationStopRequest {
+            streams: None,
+            channel_id: CONSOLE_CHANNEL_ID,
+            address: &address,
+            execution_agent_id: "default",
+            target: ConversationStopTarget::Observed {
+                turn_id: &turn.turn_id,
+                authority_epoch: epoch(1),
+            },
+            pause_queue_when_idle: false,
+            await_terminal: false,
+            timeout: std::time::Duration::from_millis(10),
+        })
+        .await;
+
+    assert!(result.turn_stopped, "the Authority Turn Stop still applies");
+    assert!(!result.driver_cancelled, "no ACP runtime is bound in this test");
+    assert!(result.applied());
+    assert_eq!(
+        authority.active_turn(&address).await.map(|turn| turn.phase),
+        Some(ConversationActiveTurnPhase::Stopping)
+    );
 }

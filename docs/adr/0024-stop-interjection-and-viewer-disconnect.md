@@ -31,6 +31,19 @@ Already-produced output remains visible and durable. If a partial assistant
 message was displayed, terminalization persists it once as interrupted output
 before the stop marker and Turn lifecycle are committed.
 
+### D1a - Stop is one Authority operation
+
+Turn matching, approval cleanup, driver cancellation, Stop submission and
+optional terminal-handoff observation are one Authority operation. Console,
+Device Command and remote-control surfaces only choose routing parameters
+(target Turn/Epoch, whether an idle queue is paused, whether to await handoff)
+and encode the result.
+
+A driver cancellation failure is reported as `driver_cancelled = false`. It
+does not by itself make Stop successful, and it must not hide an Authority Turn
+that was actually stopped. When no Turn existed, a failed driver cancellation
+is not applied.
+
 ### D2 - Stop records a typed terminal fact
 
 The stopped Turn becomes `interrupted`. A model-visible system marker records

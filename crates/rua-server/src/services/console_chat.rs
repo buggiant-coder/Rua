@@ -5159,28 +5159,11 @@ impl ConsoleChatFacade for ConsoleChatFacadeImpl {
                     ),
                 }
             }
-            ConversationControlRoute::LocalAuthority { .. } => {
-                if self
-                    .cancel_acp_passthrough_turn(agent_id, &resolved_chat_id)
-                    .await
-                {
-                    let _ = self
-                        .input_intake
-                        .request_local_stop(agent_id, &resolved_chat_id)
-                        .await;
-                    return ConsoleStopOutcome::local_acp_passthrough(true);
-                }
-
-                if !self
-                    .input_intake
+            ConversationControlRoute::LocalAuthority { .. } => ConsoleStopOutcome::local(
+                self.input_intake
                     .request_local_stop(agent_id, &resolved_chat_id)
-                    .await
-                {
-                    return ConsoleStopOutcome::local(false);
-                }
-
-                ConsoleStopOutcome::local(true)
-            }
+                    .await,
+            ),
             ConversationControlRoute::Rejected { detail, .. } => {
                 ConsoleStopOutcome::remote_control(
                     false,
@@ -5189,32 +5172,6 @@ impl ConsoleChatFacade for ConsoleChatFacadeImpl {
                 )
             }
         }
-    }
-}
-
-impl ConsoleChatFacadeImpl {
-    async fn cancel_acp_passthrough_turn(&self, agent_id: &str, chat_id: &str) -> bool {
-        let Some(registry) = &self.acp_chat_registry else {
-            return false;
-        };
-        let Some(handle) = registry.get(agent_id) else {
-            return false;
-        };
-        let Some(session) = handle.manager.get(chat_id).await else {
-            return false;
-        };
-
-        let sid = SessionId::new(chat_id.to_string());
-        if let Err(error) = handle.service.cancel_turn(&sid, &session.runner).await {
-            warn!(
-                agent_id = %agent_id,
-                chat_id = %chat_id,
-                runner = %session.runner,
-                error = %error,
-                "failed to cancel active ACP passthrough turn"
-            );
-        }
-        true
     }
 }
 
