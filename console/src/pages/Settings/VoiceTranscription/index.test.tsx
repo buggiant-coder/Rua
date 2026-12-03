@@ -1,8 +1,12 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import VoiceSettingsPage from "./index";
+import VoiceSettingsPage, {
+  loader,
+  loadVoiceSettings,
+  toVoiceFormValues,
+} from "./index";
 
-const { apiMock, toastMock } = vi.hoisted(() => ({
+const { apiMock, toastMock, mobileState } = vi.hoisted(() => ({
   apiMock: {
     getAudioMode: vi.fn(),
     updateAudioMode: vi.fn(),
@@ -19,11 +23,12 @@ const { apiMock, toastMock } = vi.hoisted(() => ({
     error: vi.fn(),
     success: vi.fn(),
   },
+  mobileState: { mobile: false },
 }));
 
 vi.mock("../../../api", () => ({ default: apiMock }));
 
-vi.mock("@/utils/isMobile", () => ({ isMobile: () => false }));
+vi.mock("@/utils/isMobile", () => ({ isMobile: () => mobileState.mobile }));
 
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
@@ -31,6 +36,8 @@ vi.mock("react-i18next", () => ({
       ({
         "common.disabled": "Disabled",
         "common.enabled": "Enabled",
+        "common.more": "More",
+        "common.refreshPage": "Refresh page",
         "common.reset": "Reset",
         "common.save": "Save",
         "tts.browserVoiceDesc": "Use browser voices",
@@ -161,27 +168,86 @@ function resetApiMocks() {
   });
 }
 
+async function renderLoadedPage() {
+  const data = await loader();
+  expect(data).not.toBeNull();
+  render(<VoiceSettingsPage initialData={data} />);
+  return data;
+}
+
 describe("VoiceSettingsPage", () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorage.clear();
+    mobileState.mobile = false;
     resetApiMocks();
   });
 
-  it("loads Rust shared ASR/TTS settings and renders the desktop controls", async () => {
-    render(<VoiceSettingsPage />);
+  it("assembles the six requests once for the route loader and renders the desktop controls", async () => {
+    await renderLoadedPage();
 
-    await screen.findByText("Speech to Text");
+    expect(screen.getByText("Speech to Text")).toBeInTheDocument();
     expect(screen.getByText("Text to Speech")).toBeInTheDocument();
     expect(screen.getByText("Auto audio")).toBeInTheDocument();
     expect(screen.getByText("Disabled STT")).toBeInTheDocument();
     expect(screen.getByText("Browser TTS")).toBeInTheDocument();
     expect(apiMock.getAudioMode).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTranscriptionProviderType).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTranscriptionProviders).toHaveBeenCalledTimes(1);
+    expect(apiMock.getLocalWhisperStatus).toHaveBeenCalledTimes(1);
     expect(apiMock.getTTSConfig).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTTSProviders).toHaveBeenCalledTimes(1);
+  });
+
+  it("loads the six voice endpoints through the shared assembly function", async () => {
+    const data = await loadVoiceSettings();
+
+    expect(data.mode).toEqual({ audio_mode: "auto" });
+    expect(data.providerType).toEqual({
+      transcription_provider_type: "disabled",
+    });
+    expect(data.providers.configured_provider_id).toBe("dashscope");
+    expect(data.localWhisperStatus.ffmpeg_installed).toBe(false);
+    expect(data.ttsConfig.tts_model).toBe("tts-1");
+    expect(data.ttsProviders.providers).toHaveLength(1);
+    expect(apiMock.getAudioMode).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTranscriptionProviderType).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTranscriptionProviders).toHaveBeenCalledTimes(1);
+    expect(apiMock.getLocalWhisperStatus).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTTSConfig).toHaveBeenCalledTimes(1);
+    expect(apiMock.getTTSProviders).toHaveBeenCalledTimes(1);
+  });
+
+  it("maps assembled voice settings onto form values in one place", async () => {
+    const values = toVoiceFormValues(await loadVoiceSettings());
+
+    expect(values).toEqual({
+      audioMode: "auto",
+      providerType: "disabled",
+      selectedProviderId: "dashscope",
+      ttsProviderType: "browser",
+      ttsProviderId: "",
+      ttsModel: "tts-1",
+      ttsVoice: "alloy",
+      ttsSpeed: 1,
+      selectedBrowserVoice: "",
+    });
+  });
+
+  it("keeps the mobile route independent of the web settings assembly", async () => {
+    mobileState.mobile = true;
+
+    await expect(loader()).resolves.toBeNull();
+    expect(apiMock.getAudioMode).not.toHaveBeenCalled();
+
+    render(<VoiceSettingsPage initialData={null} />);
+    expect(
+      await screen.findByText("ttsMobile.engineLabel"),
+    ).toBeInTheDocument();
   });
 
   it("switches to native audio without showing cloud provider controls", async () => {
-    render(<VoiceSettingsPage />);
+    await renderLoadedPage();
 
     fireEvent.click(await screen.findByText("Native audio"));
 
@@ -189,8 +255,27 @@ describe("VoiceSettingsPage", () => {
     expect(screen.queryByText("Whisper API")).not.toBeInTheDocument();
   });
 
+  it("refreshes through the shared assembly without dropping uncommitted edits", async () => {
+    await renderLoadedPage();
+
+    fireEvent.click(await screen.findByText("Whisper API"));
+    expect(screen.getByText("STT provider")).toBeInTheDocument();
+
+    apiMock.getAudioMode.mockRejectedValueOnce(new Error("voice down"));
+    fireEvent.click(screen.getByRole("button", { name: "More" }));
+    fireEvent.click(screen.getByRole("menuitem", { name: "Refresh page" }));
+
+    await waitFor(() =>
+      expect(toastMock.error).toHaveBeenCalledWith(
+        "Failed to load voice settings",
+      ),
+    );
+    expect(screen.getByText("STT provider")).toBeInTheDocument();
+    expect(apiMock.getAudioMode).toHaveBeenCalledTimes(2);
+  });
+
   it("saves Whisper API provider choice through Rust voice config routes", async () => {
-    render(<VoiceSettingsPage />);
+    await renderLoadedPage();
 
     fireEvent.click(await screen.findByText("Whisper API"));
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
@@ -225,7 +310,7 @@ describe("VoiceSettingsPage", () => {
       },
     });
 
-    render(<VoiceSettingsPage />);
+    await renderLoadedPage();
 
     fireEvent.focus(
       await screen.findByPlaceholderText("Select a browser voice"),
@@ -238,22 +323,16 @@ describe("VoiceSettingsPage", () => {
     });
   });
 
-  it("surfaces load and save failures through the page toast boundary", async () => {
+  it("surfaces route load failures through the shared loader promise", async () => {
     apiMock.getAudioMode.mockRejectedValueOnce(new Error("voice down"));
-    const firstRender = render(<VoiceSettingsPage />);
 
-    await waitFor(() =>
-      expect(toastMock.error).toHaveBeenCalledWith(
-        "Failed to load voice settings",
-      ),
-    );
-    firstRender.unmount();
+    await expect(loader()).rejects.toThrow("voice down");
+  });
 
-    resetApiMocks();
+  it("surfaces save failures through the page toast boundary", async () => {
+    await renderLoadedPage();
+
     apiMock.updateTTSConfig.mockRejectedValueOnce(new Error("save down"));
-    render(<VoiceSettingsPage />);
-
-    await screen.findByText("Speech to Text");
     fireEvent.click(screen.getByRole("button", { name: "Save" }));
 
     await waitFor(() =>

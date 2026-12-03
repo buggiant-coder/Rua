@@ -1,5 +1,5 @@
 /* eslint-disable react-refresh/only-export-components */
-import { useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useLoaderData } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { useForm, Controller } from "react-hook-form";
@@ -80,11 +80,10 @@ interface VoiceSettingsInitialData {
 }
 
 interface VoiceSettingsPageProps {
-  initialData?: VoiceSettingsInitialData | null;
+  initialData: VoiceSettingsInitialData | null;
 }
 
-export async function loader(): Promise<VoiceSettingsInitialData | null> {
-  if (isMobile()) return null;
+export async function loadVoiceSettings(): Promise<VoiceSettingsInitialData> {
   const [
     mode,
     providerType,
@@ -110,6 +109,12 @@ export async function loader(): Promise<VoiceSettingsInitialData | null> {
   };
 }
 
+export async function loader(): Promise<VoiceSettingsInitialData | null> {
+  // The mobile page is native and local-only, so it never hits these routes.
+  if (isMobile()) return null;
+  return loadVoiceSettings();
+}
+
 export function RouteComponent() {
   return (
     <VoiceSettingsPage
@@ -123,7 +128,12 @@ function VoiceSettingsPage({ initialData }: VoiceSettingsPageProps) {
   if (isMobileMode) {
     return <MobileVoicePage />;
   }
-  return <DesktopVoiceSettingsPage initialData={initialData ?? undefined} />;
+  // The desktop loader always assembles settings; only the mobile branch is null.
+  return (
+    <DesktopVoiceSettingsPage
+      initialData={initialData as VoiceSettingsInitialData}
+    />
+  );
 }
 
 const voiceSettingsSchema = z.object({
@@ -140,31 +150,35 @@ const voiceSettingsSchema = z.object({
 
 type VoiceSettingsForm = z.infer<typeof voiceSettingsSchema>;
 
-const FORM_DEFAULTS: VoiceSettingsForm = {
-  audioMode: "auto",
-  providerType: "disabled",
-  selectedProviderId: "",
-  ttsProviderType: "browser",
-  ttsProviderId: "",
-  ttsModel: "tts-1",
-  ttsVoice: "alloy",
-  ttsSpeed: 1.0,
-  selectedBrowserVoice: localStorage.getItem("tts_browser_voice") || "",
-};
+export function toVoiceFormValues(
+  data: VoiceSettingsInitialData,
+): VoiceSettingsForm {
+  return {
+    audioMode: data.mode.audio_mode ?? "auto",
+    providerType: data.providerType.transcription_provider_type ?? "disabled",
+    selectedProviderId: data.providers.configured_provider_id ?? "",
+    ttsProviderType: data.ttsConfig.tts_provider_type ?? "browser",
+    ttsProviderId: data.ttsConfig.tts_provider_id ?? "",
+    ttsModel: data.ttsConfig.tts_model ?? "tts-1",
+    ttsVoice: data.ttsConfig.tts_voice ?? "alloy",
+    ttsSpeed: data.ttsConfig.tts_speed ?? 1.0,
+    selectedBrowserVoice: localStorage.getItem("tts_browser_voice") || "",
+  };
+}
 
 function DesktopVoiceSettingsPage({
   initialData,
 }: {
-  initialData?: VoiceSettingsInitialData;
+  initialData: VoiceSettingsInitialData;
 }) {
   const { t } = useTranslation();
-  const [loading, setLoading] = useState(initialData === undefined);
+  const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
 
   const { control, watch, reset, setValue, getValues } =
     useForm<VoiceSettingsForm>({
       resolver: zodResolver(voiceSettingsSchema),
-      defaultValues: FORM_DEFAULTS,
+      defaultValues: toVoiceFormValues(initialData),
     });
 
   const [providers, setProviders] = useState<TranscriptionProvider[]>([]);
@@ -180,22 +194,15 @@ function DesktopVoiceSettingsPage({
   const ttsProviderType = watch("ttsProviderType");
   const ttsProviderId = watch("ttsProviderId");
 
-  const applySettings = (data: VoiceSettingsInitialData) => {
-    setProviders(data.providers.providers ?? []);
-    setLocalWhisperStatus(data.localWhisperStatus);
-    setTtsProviders(data.ttsProviders.providers ?? []);
-    reset({
-      audioMode: data.mode.audio_mode ?? "auto",
-      providerType: data.providerType.transcription_provider_type ?? "disabled",
-      selectedProviderId: data.providers.configured_provider_id ?? "",
-      ttsProviderType: data.ttsConfig.tts_provider_type ?? "browser",
-      ttsProviderId: data.ttsConfig.tts_provider_id ?? "",
-      ttsModel: data.ttsConfig.tts_model ?? "tts-1",
-      ttsVoice: data.ttsConfig.tts_voice ?? "alloy",
-      ttsSpeed: data.ttsConfig.tts_speed ?? 1.0,
-      selectedBrowserVoice: localStorage.getItem("tts_browser_voice") || "",
-    });
-  };
+  const applyData = useCallback(
+    (data: VoiceSettingsInitialData) => {
+      setProviders(data.providers.providers ?? []);
+      setLocalWhisperStatus(data.localWhisperStatus);
+      setTtsProviders(data.ttsProviders.providers ?? []);
+      reset(toVoiceFormValues(data));
+    },
+    [reset],
+  );
 
   useEffect(() => {
     if (typeof window === "undefined" || !window.speechSynthesis) return;
@@ -212,31 +219,9 @@ function DesktopVoiceSettingsPage({
   const fetchSettings = async () => {
     setLoading(true);
     try {
-      const [modeRes, provTypeRes, provRes, lwStatus, ttsConfigRes, ttsProv] =
-        await Promise.all([
-          api.getAudioMode(),
-          api.getTranscriptionProviderType(),
-          api.getTranscriptionProviders(),
-          api.getLocalWhisperStatus(),
-          api.getTTSConfig(),
-          api.getTTSProviders(),
-        ]);
-      setProviders(provRes.providers ?? []);
-      setLocalWhisperStatus(lwStatus);
-      setTtsProviders(ttsProv.providers ?? []);
-
-      reset({
-        audioMode: modeRes.audio_mode ?? "auto",
-        providerType: provTypeRes.transcription_provider_type ?? "disabled",
-        selectedProviderId: provRes.configured_provider_id ?? "",
-        ttsProviderType: ttsConfigRes.tts_provider_type ?? "browser",
-        ttsProviderId: ttsConfigRes.tts_provider_id ?? "",
-        ttsModel: ttsConfigRes.tts_model ?? "tts-1",
-        ttsVoice: ttsConfigRes.tts_voice ?? "alloy",
-        ttsSpeed: ttsConfigRes.tts_speed ?? 1.0,
-        selectedBrowserVoice: localStorage.getItem("tts_browser_voice") || "",
-      });
+      applyData(await loadVoiceSettings());
     } catch (err) {
+      // Keep the current values and any uncommitted edits on refresh failure.
       console.error("Failed to load voice settings:", err);
       toast.error(t("voiceTranscription.loadFailed"));
     } finally {
@@ -245,15 +230,8 @@ function DesktopVoiceSettingsPage({
   };
 
   useEffect(() => {
-    if (initialData) {
-      applySettings(initialData);
-      setLoading(false);
-      return;
-    }
-    void fetchSettings();
-
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [initialData]);
+    applyData(initialData);
+  }, [applyData, initialData]);
 
   const handleSave = async () => {
     const values = getValues();
