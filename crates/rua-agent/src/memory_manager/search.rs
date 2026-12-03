@@ -18,24 +18,25 @@ impl LlmMemoryManager {
 
         let mut routes = Vec::new();
 
-        if let Some(ref store_mutex) = self.structured_store {
-            match store_mutex.lock() {
-                Ok(store) => {
-                    let hits = store
-                        .search(&req.agent_id, &req.query, req.top_k)
-                        .map_err(|e| AgentError::memory(format!("search structured memory: {e}")))?
-                        .into_iter()
-                        .map(|(record, score)| structured_record_to_memory_hit(record, score))
-                        .collect::<Vec<_>>();
-                    if !hits.is_empty() {
-                        routes.push(hits);
-                    }
+        // Formal Memory requires the canonical store. The vector index is only a
+        // derived projection and must never be read as a standalone truth source.
+        let store_mutex = self.require_structured_store()?;
+        match store_mutex.lock() {
+            Ok(store) => {
+                let hits = store
+                    .search(&req.agent_id, &req.query, req.top_k)
+                    .map_err(|e| AgentError::memory(format!("search structured memory: {e}")))?
+                    .into_iter()
+                    .map(|(record, score)| structured_record_to_memory_hit(record, score))
+                    .collect::<Vec<_>>();
+                if !hits.is_empty() {
+                    routes.push(hits);
                 }
-                Err(e) => {
-                    return Err(AgentError::memory(format!(
-                        "lock structured memory store for search: {e}"
-                    )));
-                }
+            }
+            Err(e) => {
+                return Err(AgentError::memory(format!(
+                    "lock structured memory store for search: {e}"
+                )));
             }
         }
 
@@ -77,92 +78,135 @@ impl LlmMemoryManager {
                 "Embedding resource unavailable; saved configuration has not been applied",
             )
         })?;
-        {
-            if embedder.dimension() > 0 {
-                let compatible = vec_store_mutex
-                    .lock()
-                    .map_err(|error| AgentError::memory(error.to_string()))?
-                    .embeddings_match(embedder.model_id(), embedder.dimension())
-                    .map_err(|error| AgentError::memory(error.to_string()))?;
-                if !compatible {
-                    return Err(AgentError::memory("Vector search unavailable: index does not match the configured embedding model"));
-                }
-                match embedder.embed(std::slice::from_ref(&req.query)).await {
-                    Ok(mut vecs) => {
-                        if let Some(query_emb) = vecs.pop() {
-                            if !query_emb.is_empty() {
-                                match vec_store_mutex.lock() {
-                                    Ok(store) => {
-                                        if !store
-                                            .embeddings_match(
-                                                embedder.model_id(),
-                                                embedder.dimension(),
-                                            )
-                                            .map_err(|error| {
-                                                AgentError::memory(error.to_string())
-                                            })?
-                                        {
-                                            return Err(AgentError::memory("Vector search unavailable: index changed to an incompatible embedding model"));
-                                        }
-                                        match store.vector_search(&query_emb, req.top_k) {
-                                            Ok(results) if !results.is_empty() => {
-                                                routes.push(
-                                                    results
-                                                        .into_iter()
-                                                        .map(|r| {
-                                                            vecstore_hit_to_memory_hit(r, "vector")
-                                                        })
-                                                        .collect(),
-                                                );
-                                            }
-                                            Ok(_) => {}
-                                            Err(e) => {
-                                                return Err(AgentError::memory(format!(
-                                                    "Vector search unavailable: {e}"
-                                                )))
-                                            }
-                                        }
-                                    }
-                                    Err(e) => {
-                                        tracing::warn!(
-                                            "Failed to lock vec store for vector search: {e}"
-                                        );
-                                    }
-                                }
+        if embedder.dimension() > 0 {
+            let compatible = vec_store_mutex
+                .lock()
+                .map_err(|error| AgentError::memory(error.to_string()))?
+                .embeddings_match(embedder.model_id(), embedder.dimension())
+                .map_err(|error| AgentError::memory(error.to_string()))?;
+            if !compatible {
+                return Err(AgentError::memory(
+                    "Vector search unavailable: index does not match the configured embedding model",
+                ));
+            }
+            match embedder.embed(std::slice::from_ref(&req.query)).await {
+                Ok(mut vecs) => {
+                    if let Some(query_emb) = vecs.pop().filter(|embedding| !embedding.is_empty()) {
+                        let results = {
+                            let store = vec_store_mutex
+                                .lock()
+                                .map_err(|error| AgentError::memory(error.to_string()))?;
+                            if !store
+                                .embeddings_match(embedder.model_id(), embedder.dimension())
+                                .map_err(|error| AgentError::memory(error.to_string()))?
+                            {
+                                return Err(AgentError::memory(
+                                    "Vector search unavailable: index changed to an incompatible embedding model",
+                                ));
                             }
+                            store.vector_search(&query_emb, req.top_k).map_err(|e| {
+                                AgentError::memory(format!("Vector search unavailable: {e}"))
+                            })?
+                        };
+                        let hits = self.vecstore_hits_to_canonical_memory_hits(
+                            &req.agent_id,
+                            results,
+                            "vector",
+                        )?;
+                        if !hits.is_empty() {
+                            routes.push(hits);
                         }
                     }
-                    Err(e) => {
-                        return Err(AgentError::memory(format!(
-                            "Embedding resource unavailable: {e}"
-                        )));
-                    }
+                }
+                Err(e) => {
+                    return Err(AgentError::memory(format!(
+                        "Embedding resource unavailable: {e}"
+                    )))
                 }
             }
         }
 
-        match vec_store_mutex.lock() {
+        let text_results = match vec_store_mutex.lock() {
             Ok(store) => match store.text_search(&req.query, req.top_k) {
-                Ok(results) if !results.is_empty() => {
-                    routes.push(
-                        results
-                            .into_iter()
-                            .map(|r| vecstore_hit_to_memory_hit(r, "text"))
-                            .collect(),
-                    );
-                    Ok(merge_hybrid_hits(routes, req.top_k))
-                }
-                Ok(_) => Ok(merge_hybrid_hits(routes, req.top_k)),
+                Ok(results) => results,
                 Err(e) => {
                     tracing::warn!("Text search failed: {e}");
-                    Ok(merge_hybrid_hits(routes, req.top_k))
+                    Vec::new()
                 }
             },
             Err(e) => {
                 tracing::warn!("Failed to lock vec store for text search: {e}");
-                Ok(merge_hybrid_hits(routes, req.top_k))
+                Vec::new()
+            }
+        };
+        if !text_results.is_empty() {
+            let hits =
+                self.vecstore_hits_to_canonical_memory_hits(&req.agent_id, text_results, "text")?;
+            if !hits.is_empty() {
+                routes.push(hits);
             }
         }
+        Ok(merge_hybrid_hits(routes, req.top_k))
+    }
+
+    /// Resolves derived-index candidates back to live canonical Memory records.
+    ///
+    /// Vector documents are a rebuildable projection: a hit is only reported
+    /// when the canonical record still exists, is active, and remains visible
+    /// to the requesting Agent. Content always comes from the canonical record,
+    /// never from the vector document.
+    fn vecstore_hits_to_canonical_memory_hits(
+        &self,
+        requester_agent_id: &str,
+        results: Vec<sqlite_vecstore::SearchResult>,
+        source: &'static str,
+    ) -> Result<Vec<MemorySearchHit>, AgentError> {
+        if results.is_empty() {
+            return Ok(Vec::new());
+        }
+
+        let store_mutex = self.require_structured_store()?;
+        let ids = results
+            .iter()
+            .map(|result| rua_memory::MemoryId::new(result.document.id.clone()))
+            .collect::<Vec<_>>();
+        let records = match store_mutex.lock() {
+            Ok(store) => store
+                .get_visible_to_agent(
+                    requester_agent_id,
+                    MemoryGetRequest {
+                        ids,
+                        include_inactive: false,
+                    },
+                )
+                .map_err(|e| {
+                    AgentError::memory(format!(
+                        "resolve derived Memory candidates against structured memory: {e}"
+                    ))
+                })?,
+            Err(e) => {
+                return Err(AgentError::memory(format!(
+                    "lock structured memory store for derived candidate resolution: {e}"
+                )))
+            }
+        };
+
+        let mut records_by_id = records
+            .into_iter()
+            .map(|record| (record.id.to_string(), record))
+            .collect::<HashMap<_, _>>();
+        Ok(results
+            .into_iter()
+            .filter_map(|result| {
+                let record = records_by_id.remove(&result.document.id)?;
+                let mut hit = structured_record_to_memory_hit(record, result.score);
+                hit.source = source.to_string();
+                if let serde_json::Value::Object(ref mut metadata) = hit.metadata {
+                    metadata.insert("matched_by".into(), serde_json::json!([source]));
+                }
+                Some(hit)
+            })
+            .collect())
     }
 
     pub(super) fn memory_grep_search(
@@ -171,19 +215,18 @@ impl LlmMemoryManager {
     ) -> Result<Vec<MemorySearchHit>, AgentError> {
         let mut records = Vec::new();
 
-        if let Some(ref store_mutex) = self.structured_store {
-            match store_mutex.lock() {
-                Ok(store) => {
-                    let mut local = store
-                        .list_records_for_agent(&req.agent_id, false)
-                        .map_err(|e| AgentError::memory(format!("grep structured memory: {e}")))?;
-                    records.append(&mut local);
-                }
-                Err(e) => {
-                    return Err(AgentError::memory(format!(
-                        "lock structured memory store for grep search: {e}"
-                    )));
-                }
+        let store_mutex = self.require_structured_store()?;
+        match store_mutex.lock() {
+            Ok(store) => {
+                let mut local = store
+                    .list_records_for_agent(&req.agent_id, false)
+                    .map_err(|e| AgentError::memory(format!("grep structured memory: {e}")))?;
+                records.append(&mut local);
+            }
+            Err(e) => {
+                return Err(AgentError::memory(format!(
+                    "lock structured memory store for grep search: {e}"
+                )));
             }
         }
 
@@ -230,28 +273,6 @@ impl LlmMemoryManager {
         }
 
         Ok(grep_memory_records(records, &req.query, req.top_k))
-    }
-}
-
-fn vecstore_hit_to_memory_hit(
-    result: sqlite_vecstore::SearchResult,
-    source: &'static str,
-) -> MemorySearchHit {
-    let mut metadata = match result.document.metadata {
-        serde_json::Value::Object(map) => map,
-        other => {
-            let mut map = serde_json::Map::new();
-            map.insert("value".into(), other);
-            map
-        }
-    };
-    metadata.insert("id".into(), serde_json::Value::String(result.document.id));
-
-    MemorySearchHit {
-        content: result.document.content,
-        score: result.score,
-        source: source.into(),
-        metadata: serde_json::Value::Object(metadata),
     }
 }
 

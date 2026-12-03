@@ -16,7 +16,7 @@ impl LlmMemoryManager {
         let Some(ref store_mutex) = self.structured_store else {
             return Ok(MemoryWriteOutcome {
                 rejected: true,
-                reason: Some("structured memory store is not configured".to_string()),
+                reason: Some(self.structured_memory_unavailable_message()),
                 record: None,
             });
         };
@@ -44,9 +44,7 @@ impl LlmMemoryManager {
         &self,
         req: MemoryGetRequest,
     ) -> Result<Vec<MemoryRecord>, AgentError> {
-        let Some(ref store_mutex) = self.structured_store else {
-            return Ok(Vec::new());
-        };
+        let store_mutex = self.require_structured_store()?;
 
         match store_mutex.lock() {
             Ok(store) => store
@@ -63,19 +61,16 @@ impl LlmMemoryManager {
         requester_agent_id: &str,
         req: MemoryGetRequest,
     ) -> Result<Vec<MemoryRecord>, AgentError> {
-        let mut records = if let Some(ref store_mutex) = self.structured_store {
-            match store_mutex.lock() {
-                Ok(store) => store
-                    .get_visible_to_agent(requester_agent_id, req.clone())
-                    .map_err(|e| AgentError::memory(format!("get structured memory: {e}")))?,
-                Err(e) => {
-                    return Err(AgentError::memory(format!(
-                        "lock structured memory store for get: {e}"
-                    )));
-                }
+        let store_mutex = self.require_structured_store()?;
+        let mut records = match store_mutex.lock() {
+            Ok(store) => store
+                .get_visible_to_agent(requester_agent_id, req.clone())
+                .map_err(|e| AgentError::memory(format!("get structured memory: {e}")))?,
+            Err(e) => {
+                return Err(AgentError::memory(format!(
+                    "lock structured memory store for get: {e}"
+                )));
             }
-        } else {
-            Vec::new()
         };
 
         let found = records
@@ -124,9 +119,7 @@ impl LlmMemoryManager {
     }
 
     pub(super) fn list_memory(&self, agent_id: &str) -> Result<Vec<MemoryRecord>, AgentError> {
-        let Some(ref store_mutex) = self.structured_store else {
-            return Ok(Vec::new());
-        };
+        let store_mutex = self.require_structured_store()?;
 
         match store_mutex.lock() {
             Ok(store) => store
@@ -142,9 +135,7 @@ impl LlmMemoryManager {
         &self,
         req: MemoryUpdateRequest,
     ) -> Result<Option<MemoryRecord>, AgentError> {
-        let Some(ref store_mutex) = self.structured_store else {
-            return Ok(None);
-        };
+        let store_mutex = self.require_structured_store()?;
 
         let updated = match store_mutex.lock() {
             Ok(mut store) => store
@@ -167,62 +158,70 @@ impl LlmMemoryManager {
 
     pub(super) async fn delete_memory_by_id(&self, memory_id: &str) -> Result<bool, AgentError> {
         let memory_id_obj = rua_memory::MemoryId::new(memory_id.to_string());
-        let mut deleted = false;
-        let mut deleted_agent_id = None;
+        let store_mutex = self.require_structured_store()?;
 
-        if let Some(ref store_mutex) = self.structured_store {
-            match store_mutex.lock() {
-                Ok(store) => {
-                    let existing = store.get(MemoryGetRequest {
+        let deleted_agent_id = match store_mutex.lock() {
+            Ok(store) => {
+                let records = store
+                    .get(MemoryGetRequest {
                         ids: vec![memory_id_obj.clone()],
                         include_inactive: true,
-                    });
-                    if let Ok(records) = existing {
-                        let Some(record) = records.first() else {
-                            return Ok(false);
-                        };
-                        if record.status == MemoryRecordStatus::Deleted {
-                            return Ok(false);
-                        }
-                        deleted_agent_id = Some(record.agent_id.clone());
-                    }
-                    deleted |= store
-                        .set_status(&memory_id_obj, MemoryRecordStatus::Deleted)
-                        .map_err(|e| {
-                            AgentError::memory(format!("delete structured memory {memory_id}: {e}"))
-                        })?;
+                    })
+                    .map_err(|e| {
+                        AgentError::memory(format!(
+                            "load structured memory {memory_id} for delete: {e}"
+                        ))
+                    })?;
+                let Some(record) = records.first() else {
+                    return Ok(false);
+                };
+                if record.status == MemoryRecordStatus::Deleted {
+                    return Ok(false);
                 }
-                Err(e) => {
-                    return Err(AgentError::memory(format!(
-                        "lock structured memory store for delete: {e}"
-                    )));
+                let deleted = store
+                    .set_status(&memory_id_obj, MemoryRecordStatus::Deleted)
+                    .map_err(|e| {
+                        AgentError::memory(format!("delete structured memory {memory_id}: {e}"))
+                    })?;
+                if !deleted {
+                    return Ok(false);
                 }
+                record.agent_id.clone()
             }
-        }
+            Err(e) => {
+                return Err(AgentError::memory(format!(
+                    "lock structured memory store for delete: {e}"
+                )));
+            }
+        };
 
+        // The vector index is a derived projection. Its failure to drop a stale
+        // document must not roll back or mask the canonical deletion.
         if let Some(ref vec_store_mutex) = self.vec_store {
             match vec_store_mutex.lock() {
                 Ok(store) => {
-                    deleted |= store.delete(memory_id).map_err(|e| {
-                        AgentError::memory(format!("delete memory vec index {memory_id}: {e}"))
-                    })?;
+                    if let Err(e) = store.delete(memory_id) {
+                        tracing::warn!(
+                            memory_id,
+                            error = %e,
+                            "failed to delete derived Memory vector document"
+                        );
+                    }
                 }
                 Err(e) => {
-                    return Err(AgentError::memory(format!(
-                        "lock vec store for memory delete: {e}"
-                    )));
+                    tracing::warn!(
+                        memory_id,
+                        error = %e,
+                        "failed to lock vec store for derived Memory document delete"
+                    );
                 }
             }
         }
 
-        if deleted {
-            if let Some(agent_id) = deleted_agent_id {
-                self.publish_deleted_records(&agent_id, &[memory_id_obj])
-                    .await;
-            }
-        }
+        self.publish_deleted_records(&deleted_agent_id, &[memory_id_obj])
+            .await;
 
-        Ok(deleted)
+        Ok(true)
     }
 
     async fn upsert_vec_index_for_record(&self, record: &MemoryRecord, label: &str) {

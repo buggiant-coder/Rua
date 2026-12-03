@@ -8,9 +8,7 @@ impl LlmMemoryManager {
         owner_agent_id: &str,
         memory_id: &rua_memory::MemoryId,
     ) -> Result<Option<MemoryVisibility>, AgentError> {
-        let Some(ref store_mutex) = self.structured_store else {
-            return Ok(None);
-        };
+        let store_mutex = self.require_structured_store()?;
         match store_mutex.lock() {
             Ok(store) => store
                 .visibility_for_memory(owner_agent_id, memory_id)
@@ -25,9 +23,7 @@ impl LlmMemoryManager {
         &self,
         owner_agent_id: &str,
     ) -> Result<Vec<MemoryVisibility>, AgentError> {
-        let Some(ref store_mutex) = self.structured_store else {
-            return Ok(Vec::new());
-        };
+        let store_mutex = self.require_structured_store()?;
         match store_mutex.lock() {
             Ok(store) => store
                 .list_visibility_for_agent(owner_agent_id)
@@ -44,9 +40,7 @@ impl LlmMemoryManager {
         memory_id: rua_memory::MemoryId,
         req: MemoryVisibilityUpdateRequest,
     ) -> Result<Option<MemoryVisibility>, AgentError> {
-        let Some(ref store_mutex) = self.structured_store else {
-            return Ok(None);
-        };
+        let store_mutex = self.require_structured_store()?;
         let visibility = match store_mutex.lock() {
             Ok(store) => store
                 .replace_visibility(owner_agent_id, &memory_id, req, "user")

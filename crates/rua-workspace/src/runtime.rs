@@ -1533,11 +1533,14 @@ impl WorkspaceRuntime {
                 mm = mm.with_structured_memory_store(store);
             }
             Err(e) => {
-                tracing::warn!(
+                tracing::error!(
                     agent_id = %self.agent_id,
                     error = %e,
-                    "Failed to open structured memory store, memory_write disabled"
+                    "Failed to open structured memory store; Memory will be reported unavailable"
                 );
+                mm = mm.with_memory_unavailable_reason(format!(
+                    "failed to open structured memory store: {e}"
+                ));
             }
         }
 
