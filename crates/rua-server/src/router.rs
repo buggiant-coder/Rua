@@ -278,7 +278,6 @@ fn api_routes(state: &AppState) -> Router<AppState> {
         .merge(endpoints::approval_stream::router())
         .merge(endpoints::config_channels::dingtalk_webhook_router())
         .merge(crate::endpoints::messages::channel_webhook_router())
-        .merge(endpoints::memory::root_router())
         .merge(endpoints::memory::agent_scoped_router())
         .merge(endpoints::tunnel_status::router())
         .merge(endpoints::sync_devices::router())
@@ -288,8 +287,6 @@ fn api_routes(state: &AppState) -> Router<AppState> {
         .merge(endpoints::gap_fixes::agent_config_router())
         .merge(endpoints::gap_fixes::agent_stats_router())
         .merge(endpoints::gap_fixes::console_debug_router())
-        .route("/agent/stream_query", post(deprecated_agent_app))
-        .route("/agent/query", post(deprecated_agent_app))
         .fallback(api_fallback)
         .method_not_allowed_fallback(method_not_allowed_handler)
 }
@@ -328,8 +325,4 @@ async fn put_agent_config(
     Path(_agent_id): Path<String>,
 ) -> Response {
     Json(serde_json::json!(&*state.config)).into_response()
-}
-
-async fn deprecated_agent_app() -> Response {
-    api_not_found()
 }

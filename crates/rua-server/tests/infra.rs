@@ -66,8 +66,6 @@ mod prompt_seed;
 mod remaining_workspace_dir;
 #[path = "infra/remote_conversation_input.rs"]
 mod remote_conversation_input;
-#[path = "infra/route_compat_ledger.rs"]
-mod route_compat_ledger;
 #[path = "infra/runtime_notes.rs"]
 mod runtime_notes;
 #[path = "infra/runtime_observation_receipts.rs"]
