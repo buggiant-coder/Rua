@@ -154,7 +154,10 @@ pub fn build_chat_body(
         body["chat_id"] = serde_json::Value::String(cid.to_string());
     }
     if let Some(m) = model {
-        body["model"] = serde_json::Value::String(m.to_string());
+        // The Chat submit contract takes a structured model slot. The CLI only
+        // knows the model id, so the provider stays unset and the server keeps
+        // the Chat's captured provider.
+        body["model"] = serde_json::json!({ "provider_id": "", "model": m });
     }
     if let Some(mode) = mode {
         body[rua_core::TURN_COLLABORATION_MODE_OVERRIDE_KEY] = serde_json::json!(mode);

@@ -325,7 +325,7 @@ fn bind_agent_chat_request_to_path(
 
 async fn prepare_agent_console_request(
     state: &AppState,
-    mut body: dto::ChatRequest,
+    body: dto::ChatRequest,
     apply_webui_submit_preparation: bool,
 ) -> Result<ConsoleChatRequest, ApiError> {
     let effective_msg = body.effective_message();
@@ -350,8 +350,12 @@ async fn prepare_agent_console_request(
 
     let chat_message = effective_msg;
     let chat_id = body.effective_chat_id();
-    let requested_model = body.structured_model().cloned();
-    let requested_model_id = body.prepare_model_for_console();
+    // A model slot is only a usable execution position when the Provider is
+    // known. A provider-less id (for example `rua chat send --model X`) is still
+    // an explicit runtime override, but it must not be persisted as a slot the
+    // Authority would have to guess at.
+    let requested_model = body.requested_model_slot().cloned();
+    let requested_model_id = body.requested_model_id();
 
     if let Some(ref chat_id) = chat_id {
         let resolved_chat_id = resolve_chat_id(chat_id).map_err(ApiError::BadRequest)?;

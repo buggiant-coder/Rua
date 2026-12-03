@@ -35,7 +35,7 @@ impl UsageRecordingChatService {
         &self,
         execution: crate::services::console_chat::ConversationExecutionContext,
         runtime: Arc<rua_workspace::WorkspaceRuntime>,
-        req: dto::ChatRequest,
+        turn_input: crate::services::console_chat::ConversationTurnInput,
         cancel_rx: tokio::sync::watch::Receiver<rua_core::RunControl>,
     ) -> Pin<
         Box<
@@ -45,6 +45,6 @@ impl UsageRecordingChatService {
         >,
     > {
         self.inner
-            .chat_stream_in_context(execution, runtime, req, cancel_rx)
+            .chat_stream_in_context(execution, runtime, turn_input, cancel_rx)
     }
 }

@@ -282,7 +282,7 @@ async fn chat_model_slot_from_conversation_authority(
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct DeviceDeliveryMetadata {
+pub struct DeviceDeliveryMetadata {
     device_delivery_id: String,
     device_delivery_sequence: u64,
     source_device_id: String,
@@ -312,6 +312,160 @@ impl DeviceDeliveryMetadata {
             "target_device_id": self.target_device_id,
             "executed_on_device_id": self.target_device_id,
         })
+    }
+}
+
+/// The Driver's input for one claimed Conversation Turn.
+///
+/// Adapters normalize their own protocol (HTTP DTO, CLI request, Channel
+/// request) into this type at the boundary. From here on the Turn carries
+/// ordered typed content and the facts already claimed by the Conversation
+/// Authority; the Driver never rebuilds an HTTP request DTO and never
+/// re-parses `message`/`input`/`messages`/`attachments`. An Agent assignment is
+/// resolved explicitly by the Driver when the Turn carries none, instead of
+/// being guessed from the wire payload.
+#[derive(Debug, Clone)]
+pub struct ConversationTurnInput {
+    pub chat_id: String,
+    /// Flattened user-visible text derived from `content` at the boundary.
+    pub message: String,
+    /// Single ordered user content; the only representation the Driver reads.
+    pub content: Vec<ContentPart>,
+    /// Model requested for this Turn, already resolved to a single id.
+    pub model_override: Option<String>,
+    pub turn_id: Option<String>,
+    pub submission_id: Option<String>,
+    pub input_id: Option<String>,
+    pub agent_assignment: Option<serde_json::Value>,
+    pub configuration: Option<crate::services::product_hooks::ChatHookConfiguration>,
+    /// Invalid captured configuration is carried as an explicit error instead of
+    /// being silently ignored or re-read from disk.
+    pub configuration_error: Option<String>,
+    pub device_delivery: Option<DeviceDeliveryMetadata>,
+    pub acceptance_mode: Option<String>,
+    pub task_watch_notification_turn: bool,
+    pub hook_continuation: bool,
+    /// Remaining extension metadata. Core execution state lives in the typed
+    /// fields above; this map preserves unknown/extension fields verbatim.
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ConversationTurnInput {
+    /// Build the Driver input from an Authority-claimed queue payload.
+    fn from_pending(pending: ConversationInputPayload, chat_id: &str) -> Self {
+        let attachments = pending
+            .attachments
+            .iter()
+            .map(attachment_info_from_payload)
+            .collect::<Vec<_>>();
+        let content = rua_channel::core::console::ordered_user_content_parts(
+            &pending.message,
+            pending.input.as_ref(),
+            pending.messages.as_ref(),
+            &attachments,
+        );
+        Self::assemble(
+            chat_id.to_string(),
+            pending.message,
+            content,
+            pending.model_override,
+            pending.extra,
+        )
+    }
+
+    /// Adapter conversion for the in-process Chat request shape used by the
+    /// Console facade. Normalizes the wire message shapes exactly once.
+    fn from_chat_request(mut req: dto::ChatRequest) -> Self {
+        let chat_id = req
+            .effective_chat_id()
+            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let message = req.effective_message();
+        let content = req.ordered_user_content_parts();
+        if let Some(model) = req.model.as_ref() {
+            req.extra
+                .entry("chat_model_slot".to_string())
+                .or_insert_with(|| {
+                    serde_json::to_value(model).expect("Chat model is serializable")
+                });
+        }
+        Self::assemble(
+            chat_id,
+            message,
+            content,
+            req.model.map(|model| model.model),
+            req.extra,
+        )
+    }
+
+    fn assemble(
+        chat_id: String,
+        message: String,
+        content: Vec<ContentPart>,
+        model_override: Option<String>,
+        extra: serde_json::Map<String, serde_json::Value>,
+    ) -> Self {
+        let (configuration, configuration_error) = match extra
+            .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+            .cloned()
+        {
+            None => (None, None),
+            Some(value) => match serde_json::from_value::<
+                crate::services::product_hooks::ChatHookConfiguration,
+            >(value)
+            {
+                Ok(configuration) => (Some(configuration), None),
+                Err(error) => (None, Some(error.to_string())),
+            },
+        };
+        let string_meta = |key: &str| {
+            extra
+                .get(key)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        Self {
+            chat_id,
+            message,
+            content,
+            model_override,
+            turn_id: string_meta("turn_id"),
+            submission_id: string_meta(crate::services::conversation_authority::SUBMISSION_ID_KEY),
+            input_id: string_meta(crate::services::conversation_authority::INPUT_ID_KEY),
+            agent_assignment: extra.get(rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY).cloned(),
+            configuration,
+            configuration_error,
+            device_delivery: DeviceDeliveryMetadata::from_extra(&extra),
+            acceptance_mode: string_meta(
+                crate::services::conversation_authority::ACCEPTANCE_MODE_KEY,
+            ),
+            task_watch_notification_turn: extra
+                .get(TASK_WATCH_NOTIFICATION_TURN_META_KEY)
+                .and_then(serde_json::Value::as_bool)
+                == Some(true),
+            hook_continuation: extra
+                .get(rua_agent::runtime::HOOK_CONTINUATION_CONTEXT_METADATA_KEY)
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|contexts| !contexts.is_empty()),
+            extra,
+        }
+    }
+}
+
+fn attachment_info_from_payload(
+    attachment: &serde_json::Value,
+) -> rua_channel::core::console::AttachmentInfo {
+    let text = |key: &str| {
+        attachment
+            .get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    rua_channel::core::console::AttachmentInfo {
+        url: text("url").unwrap_or_default(),
+        name: text("name").unwrap_or_default(),
+        mime_type: text("mime_type"),
+        stored_name: text("stored_name"),
+        size: attachment.get("size").and_then(serde_json::Value::as_u64),
     }
 }
 
@@ -3130,18 +3284,16 @@ impl ConsoleChatService {
         >,
     > {
         let workspace_dir = runtime.workspace_dir();
-        let chat_id = req
-            .effective_chat_id()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let turn_input = ConversationTurnInput::from_chat_request(req);
         self.chat_stream_in_context(
             ConversationExecutionContext {
-                address: ChatAddress::new(chat_id),
+                address: ChatAddress::new(turn_input.chat_id.clone()),
                 execution_agent_id: agent_id.to_string(),
                 scope_root: runtime.chat_workspace_dir(),
                 working_dir: workspace_dir,
             },
             runtime,
-            req,
+            turn_input,
             cancel_rx,
         )
     }
@@ -3150,7 +3302,7 @@ impl ConsoleChatService {
         &self,
         execution: ConversationExecutionContext,
         runtime: Arc<rua_workspace::WorkspaceRuntime>,
-        mut req: dto::ChatRequest,
+        mut turn_input: ConversationTurnInput,
         cancel_rx: tokio::sync::watch::Receiver<rua_core::RunControl>,
     ) -> Pin<
         Box<
@@ -3159,67 +3311,37 @@ impl ConsoleChatService {
                 + 'static,
         >,
     > {
-        let request_chat_id = req
-            .effective_chat_id()
-            .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+        let request_chat_id = turn_input.chat_id.clone();
         let agent_id = execution.execution_agent_id;
         let address = execution.address;
         let scope_root = execution.scope_root;
         let working_dir = execution.working_dir;
         let streams = Arc::clone(&self.streams);
-        let user_message = req.effective_message();
-        let requested_regenerate_turn_id = req
+        let user_message = turn_input.message.clone();
+        let requested_regenerate_turn_id = turn_input
             .extra
             .get("regenerate_turn_id")
             .and_then(|v| v.as_str())
             .map(str::to_string);
-        let authority_turn_id = req
-            .extra
-            .get("turn_id")
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
-        let model_override = req
-            .model
-            .as_ref()
-            .map(dto::ChatModelInput::model_id)
-            .map(str::to_string);
+        let authority_turn_id = turn_input.turn_id.clone();
+        let model_override = turn_input.model_override.clone();
         let agent_service = self.agent_service.clone();
         let registry = Arc::clone(&self.registry);
         let provider_manager = self.provider_manager.clone();
         let conversation_authority = self.conversation_authority.clone();
         let acp_chat_registry = self.acp_chat_registry.clone();
-        let ordered_user_content = req.ordered_user_content_parts();
-        let device_delivery = DeviceDeliveryMetadata::from_extra(&req.extra);
-        let submission_id = req
-            .extra
-            .get(crate::services::conversation_authority::SUBMISSION_ID_KEY)
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
-        let authority_input_id = req
-            .extra
-            .get(crate::services::conversation_authority::INPUT_ID_KEY)
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
-        let submitted_user_turn_persisted = req
+        let ordered_user_content = turn_input.content.clone();
+        let device_delivery = turn_input.device_delivery.clone();
+        let submission_id = turn_input.submission_id.clone();
+        let authority_input_id = turn_input.input_id.clone();
+        let submitted_user_turn_persisted = turn_input
             .extra
             .get(crate::services::conversation_authority::SUBMITTED_USER_TURN_PERSISTED_KEY)
             .and_then(serde_json::Value::as_bool)
             == Some(true);
-        let hook_continuation = req
-            .extra
-            .get(rua_agent::runtime::HOOK_CONTINUATION_CONTEXT_METADATA_KEY)
-            .and_then(serde_json::Value::as_array)
-            .is_some_and(|contexts| !contexts.is_empty());
-        let task_watch_notification_turn = req
-            .extra
-            .get(TASK_WATCH_NOTIFICATION_TURN_META_KEY)
-            .and_then(serde_json::Value::as_bool)
-            == Some(true);
-        let acceptance_mode = req
-            .extra
-            .get(crate::services::conversation_authority::ACCEPTANCE_MODE_KEY)
-            .and_then(|value| value.as_str())
-            .map(str::to_string);
+        let hook_continuation = turn_input.hook_continuation;
+        let task_watch_notification_turn = turn_input.task_watch_notification_turn;
+        let acceptance_mode = turn_input.acceptance_mode.clone();
 
         let agent_workspace_dir = runtime.workspace_dir();
 
@@ -3244,56 +3366,52 @@ impl ConsoleChatService {
                 request_chat_id = %request_chat_id,
                 "[DIAG-session] chat_stream task spawned",
             );
-            let captured_configuration = match req
-                .extra
-                .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-                .cloned()
-                .map(
-                    serde_json::from_value::<crate::services::product_hooks::ChatHookConfiguration>,
-                )
-                .transpose()
-            {
-                Ok(configuration) => configuration,
-                Err(error) => {
-                    let _ = tx
-                        .send(Err(format!("invalid captured Chat configuration: {error}")))
-                        .await;
-                    return;
-                }
-            };
+            if let Some(error) = turn_input.configuration_error.as_deref() {
+                let _ = tx
+                    .send(Err(format!("invalid captured Chat configuration: {error}")))
+                    .await;
+                return;
+            }
+            let captured_configuration = turn_input.configuration.clone();
             if let Some(configuration) = captured_configuration.as_ref() {
                 if let Err(error) = configuration.validate() {
                     let _ = tx.send(Err(error)).await;
                     return;
                 }
                 if let Some(assignment) = configuration.agent_assignment.as_ref() {
-                    req.extra.insert(
+                    let assignment =
+                        serde_json::to_value(assignment).expect("Agent assignment serializes");
+                    turn_input.agent_assignment = Some(assignment.clone());
+                    turn_input.extra.insert(
                         rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY.to_string(),
-                        serde_json::to_value(assignment).expect("Agent assignment serializes"),
+                        assignment,
                     );
                 }
             }
             let hook_execution_plan = captured_configuration
                 .as_ref()
                 .map(crate::services::product_hooks::ChatHookConfiguration::hook_execution_plan);
-            if !req
+            if !turn_input
                 .extra
                 .contains_key(rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY)
             {
-                let assignment = match resolve_turn_agent_assignment(&agent_service, &agent_id).await {
+                let assignment =
+                    match resolve_turn_agent_assignment(&agent_service, &agent_id).await {
                         Ok(assignment) => assignment,
                         Err(error) => {
                             let _ = tx.send(Err(error)).await;
                             return;
                         }
                     };
-                req.extra.insert(
+                let assignment = serde_json::to_value(assignment)
+                    .expect("Turn Agent Assignment is serializable");
+                turn_input.agent_assignment = Some(assignment.clone());
+                turn_input.extra.insert(
                     rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY.to_string(),
-                    serde_json::to_value(assignment)
-                        .expect("Turn Agent Assignment is serializable"),
+                    assignment,
                 );
             }
-            let turn_agent = turn_agent_context_from_extra(&req.extra, &agent_id);
+            let turn_agent = turn_agent_context_from_extra(&turn_input.extra, &agent_id);
             let resolved = match turn_agent {
                 Some(context) => context,
                 None => resolve_agent_context(&agent_service, &agent_id).await,
@@ -3316,7 +3434,7 @@ impl ConsoleChatService {
                     return;
                 }
             };
-            let collaboration_mode_override = match req
+            let collaboration_mode_override = match turn_input
                 .extra
                 .remove(rua_core::TURN_COLLABORATION_MODE_OVERRIDE_KEY)
                 .map(serde_json::from_value::<AgentCollaborationMode>)
@@ -3382,7 +3500,7 @@ impl ConsoleChatService {
                 "[DIAG-session] chat_stream chat_id resolved (will be sent on first SSE frame)",
             );
             let mut model_override = model_override;
-            let mut chat_model_slot = chat_model_slot_from_extra(&req.extra);
+            let mut chat_model_slot = chat_model_slot_from_extra(&turn_input.extra);
             if model_override.is_none() {
                 if let Some(model_id) = chat_model_slot.as_ref().and_then(model_id_from_slot) {
                     model_override = Some(model_id);
@@ -3527,10 +3645,14 @@ impl ConsoleChatService {
                 .get(rua_session::external_chat::EXTERNAL_CHANNEL_META_KEY)
                 .and_then(|route| route["channel"].as_str())
                 .filter(|channel| {
-                    req.extra.get("channel").and_then(serde_json::Value::as_str) == Some(*channel)
+                    turn_input
+                        .extra
+                        .get("channel")
+                        .and_then(serde_json::Value::as_str)
+                        == Some(*channel)
                 });
             let project_id = header.project_id.map(rua_core::ProjectId::new);
-            if let Some(error) = req
+            if let Some(error) = turn_input
                 .extra
                 .get("project_resource_capture_error")
                 .and_then(|v| v.as_str())
@@ -3538,7 +3660,9 @@ impl ConsoleChatService {
                 let _ = tx.send(Err(error.to_string())).await;
                 return;
             }
-            let project_resources = req.extra.get(rua_session::TURN_PROJECT_RESOURCES_KEY);
+            let project_resources = turn_input
+                .extra
+                .get(rua_session::TURN_PROJECT_RESOURCES_KEY);
             // Directory AGENTS.md content is captured by the per-Turn runtime coordinator.
             let mut project_instructions = None;
             if let Some(resources) = project_resources {
@@ -3631,8 +3755,9 @@ impl ConsoleChatService {
                     }
                 }
                 if let (Some(turn_id), Some(selected_variant_id)) = (
-                    req.extra.get("turn_id").and_then(|v| v.as_str()),
-                    req.extra
+                    turn_input.turn_id.as_deref(),
+                    turn_input
+                        .extra
                         .get("selected_variant_id")
                         .and_then(|v| v.as_str()),
                 ) {
@@ -3811,14 +3936,12 @@ impl ConsoleChatService {
                                 device_delivery: device_delivery.as_ref(),
                                 acp_origin_runner: acp_passthrough_runner.as_deref(),
                                 memory_signal: memory_signal.as_ref(),
-                                turn_agent_assignment: req
-                                    .extra
-                                    .get(rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY),
-                                project_resources: req
+                                turn_agent_assignment: turn_input.agent_assignment.as_ref(),
+                                project_resources: turn_input
                                     .extra
                                     .get(rua_session::TURN_PROJECT_RESOURCES_KEY),
-                                turn_model: req.extra.get(rua_chat::TURN_MODEL_KEY),
-                                turn_thinking: req.extra.get(rua_chat::TURN_THINKING_KEY),
+                                turn_model: turn_input.extra.get(rua_chat::TURN_MODEL_KEY),
+                                turn_thinking: turn_input.extra.get(rua_chat::TURN_THINKING_KEY),
                                 collaboration_mode: effective_collaboration_mode,
                                 authority_device_id: &authority_placement.device_id,
                                 authority_epoch: authority_placement.authority_epoch,
@@ -3929,7 +4052,7 @@ impl ConsoleChatService {
                 "channel".into(),
                 serde_json::json!(external_channel.unwrap_or("console")),
             );
-            if let Some(sender) = external_channel.and_then(|_| req.extra.get("user_id")) {
+            if let Some(sender) = external_channel.and_then(|_| turn_input.extra.get("user_id")) {
                 metadata.insert("user_id".into(), sender.clone());
             }
             metadata.insert("locale".into(), serde_json::json!(locale));
@@ -3948,7 +4071,7 @@ impl ConsoleChatService {
                 serde_json::json!(host_profile.clone()),
             );
             for key in [rua_agent::runtime::HOOK_CONTINUATION_CONTEXT_METADATA_KEY] {
-                if let Some(value) = req.extra.get(key) {
+                if let Some(value) = turn_input.extra.get(key) {
                     metadata.insert(key.into(), value.clone());
                 }
             }
@@ -4030,7 +4153,8 @@ impl ConsoleChatService {
             }
             metadata.insert(
                 "chat_execution".into(),
-                chat_execution_runtime_metadata(Some(&scope_root), &chat_id, &req.extra).await,
+                chat_execution_runtime_metadata(Some(&scope_root), &chat_id, &turn_input.extra)
+                    .await,
             );
             metadata.insert(
                 rua_agent::hooks::SECURITY_CHAT_ADDRESS_METADATA_KEY.into(),
@@ -4054,7 +4178,7 @@ impl ConsoleChatService {
                     serde_json::json!(runner),
                 );
             }
-            if let Some(assignment) = req.extra.get(rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY) {
+            if let Some(assignment) = turn_input.agent_assignment.as_ref() {
                 metadata.insert(
                     rua_chat::TURN_AGENT_ASSIGNMENT_META_KEY.into(),
                     assignment.clone(),
@@ -5144,67 +5268,25 @@ pub fn candidate_continuation_request(
 }
 
 fn candidate_continuation_pending(
-    request: &dto::ChatRequest,
+    turn: &ConversationTurnInput,
     contexts: Vec<crate::services::candidate_completion::HookContinuationContext>,
 ) -> ConversationInputPayload {
-    let continuation = candidate_continuation_request(request, contexts);
+    let mut extra = turn.extra.clone();
+    extra.remove(crate::services::conversation_authority::SUBMISSION_ID_KEY);
+    extra.remove(crate::services::conversation_authority::INPUT_ID_KEY);
+    extra.remove(crate::services::conversation_authority::ACCEPTANCE_MODE_KEY);
+    extra.insert(
+        rua_agent::runtime::HOOK_CONTINUATION_CONTEXT_METADATA_KEY.to_string(),
+        serde_json::to_value(contexts).expect("Hook continuation contexts serialize"),
+    );
     ConversationInputPayload {
-        message: continuation.message,
-        model_override: continuation
-            .model
-            .as_ref()
-            .map(dto::ChatModelInput::model_id)
-            .map(str::to_string),
-        input: continuation.input,
-        messages: continuation.messages,
-        extra: continuation.extra,
+        message: String::new(),
+        model_override: turn.model_override.clone(),
+        input: None,
+        messages: None,
+        extra,
         attachments: Vec::new(),
         enqueued_at: Instant::now(),
-    }
-}
-
-fn pending_to_dto_request(
-    pending: ConversationInputPayload,
-    resolved_chat_id: &str,
-) -> dto::ChatRequest {
-    let chat_id_for_dto = resolved_chat_id.to_string();
-    let attachments: Vec<dto::AttachmentDto> = pending
-        .attachments
-        .iter()
-        .map(|v| dto::AttachmentDto {
-            url: v
-                .get("url")
-                .and_then(|x| x.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            name: v
-                .get("name")
-                .and_then(|x| x.as_str())
-                .unwrap_or_default()
-                .to_string(),
-            mime_type: v
-                .get("mime_type")
-                .and_then(|x| x.as_str())
-                .map(|s| s.to_string()),
-            stored_name: v
-                .get("stored_name")
-                .and_then(|x| x.as_str())
-                .map(|s| s.to_string()),
-            size: v.get("size").and_then(|x| x.as_u64()),
-            extra: serde_json::Map::new(),
-        })
-        .collect();
-    dto::ChatRequest {
-        message: pending.message,
-        chat_id: Some(chat_id_for_dto),
-        input: pending.input,
-        messages: pending.messages,
-        user_id: None,
-        channel: Some(CONSOLE_CHANNEL_ID.into()),
-        stream: Some(true),
-        model: pending.model_override.map(dto::ChatModelInput::LegacyId),
-        attachments,
-        extra: pending.extra,
     }
 }
 
@@ -5770,8 +5852,8 @@ pub(crate) async fn drive_conversation_producer(
             }
         };
 
-        let mut dto_req = pending_to_dto_request(pending, &chat_id);
-        if !dto_req.extra.contains_key("chat_model_slot") {
+        let mut turn_input = ConversationTurnInput::from_pending(pending, &chat_id);
+        if !turn_input.extra.contains_key("chat_model_slot") {
             let store = WorkspaceSessionStore::new(&workspace_dir);
             let slot = match persisted_chat_model_slot(&store, &chat_id).await {
                 Some(slot) => Some(slot),
@@ -5785,25 +5867,14 @@ pub(crate) async fn drive_conversation_producer(
                 }
             };
             if let Some(slot) = slot {
-                dto_req.extra.insert("chat_model_slot".to_string(), slot);
+                turn_input.extra.insert("chat_model_slot".to_string(), slot);
             }
         }
-        let authority_turn_id = dto_req
-            .extra
-            .get("turn_id")
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string);
-        let hook_execution_plan = dto_req
-            .extra
-            .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-            .cloned()
-            .and_then(|value| {
-                serde_json::from_value::<crate::services::product_hooks::ChatHookConfiguration>(
-                    value,
-                )
-                .ok()
-            })
-            .map(|configuration| configuration.hook_execution_plan());
+        let authority_turn_id = turn_input.turn_id.clone();
+        let hook_execution_plan = turn_input
+            .configuration
+            .as_ref()
+            .map(crate::services::product_hooks::ChatHookConfiguration::hook_execution_plan);
         if let (Some(error), Some(turn_id)) =
             (acp_start_error.as_deref(), authority_turn_id.as_deref())
         {
@@ -5861,7 +5932,7 @@ pub(crate) async fn drive_conversation_producer(
                     working_dir: working_dir.clone(),
                 },
                 runtime,
-                dto_req.clone(),
+                turn_input.clone(),
                 cancel_rx.clone(),
             )
         };
@@ -6131,7 +6202,7 @@ pub(crate) async fn drive_conversation_producer(
                             contexts,
                         } => {
                             claimed_next_input =
-                                Some(candidate_continuation_pending(&dto_req, contexts));
+                                Some(candidate_continuation_pending(&turn_input, contexts));
                             continue;
                         }
                         crate::services::candidate_completion::CompletionDisposition::Failed {
