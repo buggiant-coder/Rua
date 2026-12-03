@@ -14,7 +14,8 @@ use crate::atomic_file;
 use crate::authority::{TaskAuthorityError, TaskAuthorityResolver};
 use crate::model::{
     TaskArtifact, TaskDeviceContext, TaskErrorInfo, TaskEvent, TaskEventKind, TaskId,
-    TaskListFilter, TaskOwner, TaskRecord, TaskResourceRef, TaskResult, TaskRunnerKind, TaskSpec,
+    TaskListFilter, TaskLiveOutputProjection, TaskOwner, TaskRecord, TaskResourceRef, TaskResult,
+    TaskRunnerKind, TaskSpec,
     TaskState,
 };
 use crate::runner::{
@@ -255,7 +256,7 @@ struct TaskWatcherRegistration {
     owner: TaskOwner,
     attempt_no: u32,
     origin_turn_id: Option<String>,
-    projection: crate::model::TaskLiveOutputProjection,
+    projection: TaskLiveOutputProjection,
     root_cancel: CancellationToken,
     attempt_cancel: CancellationToken,
 }
@@ -266,7 +267,7 @@ struct TaskWatcherAttempt {
     attempt_no: u32,
     session: Arc<TaskRunnerSession>,
     origin_turn_id: Option<String>,
-    projection: crate::model::TaskLiveOutputProjection,
+    projection: TaskLiveOutputProjection,
 }
 
 struct TaskWatchSnapshot {
@@ -561,7 +562,7 @@ impl TaskExecutionHandle {
 pub struct TaskRuntime {
     config: TaskRuntimeConfig,
     store: TaskStore,
-    runners: RwLock<HashMap<TaskRunnerKind, Arc<dyn TaskRunner>>>,
+    runner: RwLock<Option<Arc<dyn TaskRunner>>>,
     notification_sink: Arc<dyn TaskNotificationSink>,
     authority: Arc<dyn TaskAuthorityResolver>,
     executions: StdMutex<HashMap<(TaskId, u32), TaskExecutionHandle>>,
@@ -569,7 +570,7 @@ pub struct TaskRuntime {
     watchers: StdMutex<HashMap<TaskId, TaskWatcherRegistration>>,
     execution_change: Notify,
     chat_permits: AsyncMutex<HashMap<TaskOwner, Arc<Semaphore>>>,
-    runner_permits: AsyncMutex<HashMap<TaskRunnerKind, Arc<Semaphore>>>,
+    runner_permit: Arc<Semaphore>,
     admission_open: AsyncMutex<bool>,
     paused_agents: StdMutex<std::collections::HashSet<String>>,
     activity_tx: broadcast::Sender<TaskEvent>,
@@ -577,16 +578,6 @@ pub struct TaskRuntime {
 }
 
 impl TaskRuntime {
-    fn ensure_tool_task_spec(spec: &TaskSpec) -> Result<(), TaskError> {
-        if spec.runner.kind() != TaskRunnerKind::Tool {
-            return Err(TaskError::Invalid(
-                "Task only executes background Tools; use an independent Chat for Agent or ACP collaboration"
-                    .to_string(),
-            ));
-        }
-        Ok(())
-    }
-
     pub fn open(config: TaskRuntimeConfig) -> Result<Self, TaskError> {
         let authority = Arc::new(StaticTaskAuthorityResolver {
             device: config.device.clone(),
@@ -613,10 +604,12 @@ impl TaskRuntime {
         let store = TaskStore::open(config.database_path())?;
         let interrupted = store.reconcile_non_terminal(&config.device)?;
         let (activity_tx, _) = broadcast::channel(config.limits.activity_channel_capacity);
+        let runner_permit = Arc::new(Semaphore::new(
+            config.limits.max_concurrent_tasks_per_runner,
+        ));
         let runtime = Self {
             config,
             store,
-            runners: RwLock::new(HashMap::new()),
             notification_sink,
             authority,
             executions: StdMutex::new(HashMap::new()),
@@ -624,7 +617,8 @@ impl TaskRuntime {
             watchers: StdMutex::new(HashMap::new()),
             execution_change: Notify::new(),
             chat_permits: AsyncMutex::new(HashMap::new()),
-            runner_permits: AsyncMutex::new(HashMap::new()),
+            runner: RwLock::new(None),
+            runner_permit,
             admission_open: AsyncMutex::new(true),
             paused_agents: StdMutex::new(std::collections::HashSet::new()),
             activity_tx,
@@ -678,17 +672,19 @@ impl TaskRuntime {
     }
 
     pub fn register_runner(&self, runner: Arc<dyn TaskRunner>) {
-        self.runners
+        debug_assert_eq!(runner.kind(), TaskRunnerKind::Tool);
+        *self
+            .runner
             .write()
-            .expect("task runner registry lock poisoned")
-            .insert(runner.kind(), runner);
+            .expect("task runner registry lock poisoned") = Some(runner);
     }
 
-    pub fn has_runner(&self, kind: TaskRunnerKind) -> bool {
-        self.runners
+    fn runner(&self) -> Result<Arc<dyn TaskRunner>, TaskError> {
+        self.runner
             .read()
             .expect("task runner registry lock poisoned")
-            .contains_key(&kind)
+            .clone()
+            .ok_or(TaskError::RunnerUnavailable(TaskRunnerKind::Tool))
     }
 
     pub async fn create(
@@ -734,36 +730,12 @@ impl TaskRuntime {
             ));
         }
         spec.validate().map_err(TaskError::Invalid)?;
-        Self::ensure_tool_task_spec(&spec)?;
+        let runner = self.runner()?;
         let device = self
             .authority
             .accept_attempt(&spec, &authorization, None)
             .await?;
-        let runner_kind = spec.runner.kind();
-        let runner = self
-            .runners
-            .read()
-            .expect("task runner registry lock poisoned")
-            .get(&runner_kind)
-            .cloned()
-            .ok_or(TaskError::RunnerUnavailable(runner_kind))?;
-        let now = Utc::now();
-        let record = TaskRecord {
-            task_id: task_id.clone(),
-            spec: spec.clone(),
-            state: TaskState::Accepted,
-            attempt_no: 1,
-            input_capability: crate::session::TaskInputCapability::None,
-            watch_active: false,
-            created_at: now,
-            updated_at: now,
-            started_at: None,
-            finished_at: None,
-            result: None,
-            attempts: Vec::new(),
-            waiting_on: Vec::new(),
-            blocked_by: Vec::new(),
-        };
+        let record = task_attempt_record(task_id.clone(), &spec, TaskState::Accepted);
         let record = self
             .store
             .insert_with_limits(
@@ -814,7 +786,6 @@ impl TaskRuntime {
                 "Task Runtime is shutting down".to_string(),
             ));
         }
-        Self::ensure_tool_task_spec(&spec)?;
         spec.validate().map_err(TaskError::Invalid)?;
         if let Err(error) = validate_task_id(&task_id) {
             execution.cancel.cancel();
@@ -826,10 +797,9 @@ impl TaskRuntime {
                 "an already-running Task cannot declare dependencies".to_string(),
             ));
         }
-        let runner_kind = spec.runner.kind();
-        if !self.has_runner(runner_kind) {
+        if let Err(error) = self.runner() {
             execution.cancel.cancel();
-            return Err(TaskError::RunnerUnavailable(runner_kind));
+            return Err(error);
         }
         let device = match self
             .authority
@@ -849,8 +819,8 @@ impl TaskRuntime {
             .try_acquire_owned()
             .map_err(|_| TaskError::LimitExceeded("Chat Task execution capacity is full".into()))?;
         let runner_permit = self
-            .runner_permit(runner_kind)
-            .await
+            .runner_permit
+            .clone()
             .try_acquire_owned()
             .map_err(|_| {
                 TaskError::LimitExceeded("Runner Task execution capacity is full".into())
@@ -864,23 +834,7 @@ impl TaskRuntime {
             return Err(TaskError::InputUnavailable(error.to_string()));
         }
 
-        let now = Utc::now();
-        let record = TaskRecord {
-            task_id: task_id.clone(),
-            spec: spec.clone(),
-            state: TaskState::Running,
-            attempt_no: 1,
-            input_capability: crate::session::TaskInputCapability::None,
-            watch_active: false,
-            created_at: now,
-            updated_at: now,
-            started_at: Some(now),
-            finished_at: None,
-            result: None,
-            attempts: Vec::new(),
-            waiting_on: Vec::new(),
-            blocked_by: Vec::new(),
-        };
+        let record = task_attempt_record(task_id.clone(), &spec, TaskState::Running);
         let record = match self
             .store
             .insert_with_limits(
@@ -1105,7 +1059,6 @@ impl TaskRuntime {
             ));
         }
         let current = self.get(owner, task_id).await?;
-        Self::ensure_tool_task_spec(&current.spec)?;
         if current.state.is_terminal() {
             return Err(TaskError::InvalidTransition(format!(
                 "cannot watch terminal Task '{task_id}'"
@@ -1154,7 +1107,7 @@ impl TaskRuntime {
                     owner: owner.clone(),
                     attempt_no: current.attempt_no,
                     origin_turn_id: current.spec.origin.turn_id.clone(),
-                    projection: current.spec.runner.live_output_projection(),
+                    projection: TaskLiveOutputProjection::ModelVisible,
                     root_cancel,
                     attempt_cancel: attempt_cancel.clone(),
                 },
@@ -1166,7 +1119,7 @@ impl TaskRuntime {
                 attempt_no: current.attempt_no,
                 session,
                 origin_turn_id: current.spec.origin.turn_id,
-                projection: current.spec.runner.live_output_projection(),
+                projection: TaskLiveOutputProjection::ModelVisible,
             },
             attempt_cancel,
             initial_cursor,
@@ -1449,14 +1402,7 @@ impl TaskRuntime {
                 "Retry cannot change the original execution Device or directory".into(),
             ));
         }
-        let runner_kind = current.spec.runner.kind();
-        let runner = self
-            .runners
-            .read()
-            .expect("task runner registry lock poisoned")
-            .get(&runner_kind)
-            .cloned()
-            .ok_or(TaskError::RunnerUnavailable(runner_kind))?;
+        let runner = self.runner()?;
         let record = self
             .store
             .retry(
@@ -2066,7 +2012,7 @@ impl TaskRuntime {
         );
 
         let chat_permit = self.chat_permit(&spec.owner).await;
-        let runner_permit = self.runner_permit(spec.runner.kind()).await;
+        let runner_permit = Arc::clone(&self.runner_permit);
         let permits = tokio::select! {
             result = async {
                 let chat = chat_permit.acquire_owned().await.map_err(|_| ())?;
@@ -2845,18 +2791,6 @@ impl TaskRuntime {
             .clone()
     }
 
-    async fn runner_permit(&self, kind: TaskRunnerKind) -> Arc<Semaphore> {
-        let mut permits = self.runner_permits.lock().await;
-        permits
-            .entry(kind)
-            .or_insert_with(|| {
-                Arc::new(Semaphore::new(
-                    self.config.limits.max_concurrent_tasks_per_runner,
-                ))
-            })
-            .clone()
-    }
-
     async fn refresh_dependents_and_dispatch(
         self: &Arc<Self>,
         upstream_task_id: &str,
@@ -2881,14 +2815,7 @@ impl TaskRuntime {
                 record.state,
             );
             if record.state == TaskState::Accepted {
-                let runner_kind = record.spec.runner.kind();
-                let runner = self
-                    .runners
-                    .read()
-                    .expect("task runner registry lock poisoned")
-                    .get(&runner_kind)
-                    .cloned()
-                    .ok_or(TaskError::RunnerUnavailable(runner_kind))?;
+                let runner = self.runner()?;
                 self.dispatch(record, runner)?;
             }
         }
@@ -2926,6 +2853,28 @@ fn event_kind_for_state(state: TaskState) -> TaskEventKind {
         TaskState::Cancelled => TaskEventKind::Cancelled,
         TaskState::Interrupted => TaskEventKind::Interrupted,
         TaskState::WaitingApproval => TaskEventKind::Waiting,
+    }
+}
+
+/// Builds the first Attempt record shared by Task creation and the promotion of
+/// an already-running foreground Tool into the Task Runtime.
+fn task_attempt_record(task_id: TaskId, spec: &TaskSpec, state: TaskState) -> TaskRecord {
+    let now = Utc::now();
+    TaskRecord {
+        task_id,
+        spec: spec.clone(),
+        state,
+        attempt_no: 1,
+        input_capability: crate::session::TaskInputCapability::None,
+        watch_active: false,
+        created_at: now,
+        updated_at: now,
+        started_at: (state == TaskState::Running).then_some(now),
+        finished_at: None,
+        result: None,
+        attempts: Vec::new(),
+        waiting_on: Vec::new(),
+        blocked_by: Vec::new(),
     }
 }
 

@@ -204,43 +204,29 @@ pub fn task_spec_from_context(
             message: e.to_string(),
         })?;
 
-    if !matches!(args.runner, rua_task::TaskRunnerSpec::Tool { .. }) {
-        return Err(rua_core::RuaError::Tool {
-            tool: "task_create".into(),
-            message:
-                "Task only executes background Tools; use chat_send for Agent or ACP collaboration"
-                    .into(),
-        });
-    }
-    if let rua_task::TaskRunnerSpec::Tool { tool_name, .. } = &args.runner {
-        if let Some(value) = ctx
-            .metadata
-            .get(super::introspect::EFFECTIVE_TOOL_NAMES_METADATA_KEY)
-            .or_else(|| ctx.metadata.get("chat_tool_allowlist"))
-        {
-            let allowed: Vec<String> = serde_json::from_value(value.clone()).map_err(|error| {
-                rua_core::RuaError::Security {
-                    message: format!("Invalid Chat tool allowlist: {error}"),
-                }
-            })?;
-            if !allowed.contains(tool_name) {
-                return Err(rua_core::RuaError::Security {
-                    message: format!(
-                        "Tool '{tool_name}' is not available in this Chat configuration"
-                    ),
-                });
+    let rua_task::TaskRunnerSpec::Tool { tool_name, .. } = &args.runner;
+    if let Some(value) = ctx
+        .metadata
+        .get(super::introspect::EFFECTIVE_TOOL_NAMES_METADATA_KEY)
+        .or_else(|| ctx.metadata.get("chat_tool_allowlist"))
+    {
+        let allowed: Vec<String> = serde_json::from_value(value.clone()).map_err(|error| {
+            rua_core::RuaError::Security {
+                message: format!("Invalid Chat tool allowlist: {error}"),
             }
+        })?;
+        if !allowed.contains(tool_name) {
+            return Err(rua_core::RuaError::Security {
+                message: format!("Tool '{tool_name}' is not available in this Chat configuration"),
+            });
         }
     }
+    let instruction = args
+        .instruction
+        .unwrap_or_else(|| format!("Run tool {tool_name}"));
     let owner = task_owner_from_context(ctx);
-    let instruction = args.instruction.unwrap_or_else(|| match &args.runner {
-        rua_task::TaskRunnerSpec::Tool { tool_name, .. } => {
-            format!("Run tool {tool_name}")
-        }
-        _ => unreachable!("non-Tool Task runners are rejected above"),
-    });
     let spec = rua_task::TaskSpec {
-        owner: owner.clone(),
+        owner,
         instruction,
         runner: args.runner,
         context_refs: args.context_refs,
