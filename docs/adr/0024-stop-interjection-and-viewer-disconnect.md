@@ -44,6 +44,10 @@ does not by itself make Stop successful, and it must not hide an Authority Turn
 that was actually stopped. When no Turn existed, a failed driver cancellation
 is not applied.
 
+All surfaces, including IM Channels, enter Stop through the same Control
+command (`/stop`). Channel composition injects the process `CommandDispatcher`;
+Channels do not keep a separate stop/daemon/status/version executor.
+
 ### D2 - Stop records a typed terminal fact
 
 The stopped Turn becomes `interrupted`. A model-visible system marker records

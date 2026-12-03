@@ -1502,20 +1502,6 @@ impl AppState {
                     );
                     let started_at = std::time::Instant::now();
 
-                    let channel_ctrl_ctx =
-                        Arc::new(rua_channel::core::control_handlers::ControlContext {
-                            session_canceller: Arc::clone(&cancel_adapter)
-                                as Arc<dyn rua_channel::core::control_handlers::SessionCanceller>,
-                            workspace_reloader: Arc::clone(&reload_adapter)
-                                as Arc<dyn rua_channel::core::control_handlers::WorkspaceReloader>,
-                            approval_service: Arc::clone(&approval_adapter)
-                                as Arc<dyn rua_channel::core::control_handlers::ApprovalService>,
-                            started_at,
-                            data_dir: dd.clone(),
-                            exit_fn: None,
-                        });
-                    cm.set_control_context(channel_ctrl_ctx).await;
-
                     let control_registry = rua_command::build_control_registry();
 
                     let daemon_registry = rua_command::build_daemon_registry();

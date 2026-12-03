@@ -5,9 +5,7 @@ use async_trait::async_trait;
 use rua_channel::core::content::{ChannelTarget, OutgoingMessage};
 use rua_channel::core::queue::{QueueConsumer, UnifiedQueueManager};
 
-use rua_channel::core::{
-    ApprovalService, ChannelManager, ControlContext, SessionCanceller, WorkspaceReloader,
-};
+use rua_channel::core::ChannelManager;
 use tokio::sync::mpsc;
 
 struct SpyChannel {
@@ -62,8 +60,8 @@ struct MockCanceller {
 }
 
 #[async_trait]
-impl SessionCanceller for MockCanceller {
-    async fn cancel_session(&self, _session_id: &str) -> bool {
+impl rua_command::SessionCanceller for MockCanceller {
+    async fn cancel_session(&self, _channel_id: &str, _session_id: &str) -> bool {
         self.cancel_called.store(true, Ordering::SeqCst);
         self.has_active.load(Ordering::SeqCst)
     }
@@ -75,16 +73,34 @@ impl SessionCanceller for MockCanceller {
 struct MockRegistry;
 
 #[async_trait]
-impl WorkspaceReloader for MockRegistry {
+impl rua_command::WorkspaceReloader for MockRegistry {
     async fn reload_all(&self) -> rua_core::Result<()> {
         Ok(())
+    }
+}
+
+struct MockQueueClearer;
+
+#[async_trait]
+impl rua_command::QueueClearer for MockQueueClearer {
+    async fn clear_queue(&self, _channel_id: &str, _session_id: &str) -> usize {
+        0
+    }
+}
+
+struct MockSkillsLister;
+
+#[async_trait]
+impl rua_command::SkillsLister for MockSkillsLister {
+    async fn list_skills(&self, _channel_id: &str, _locale: &str) -> String {
+        String::new()
     }
 }
 
 struct MockApproval;
 
 #[async_trait]
-impl ApprovalService for MockApproval {
+impl rua_command::ApprovalService for MockApproval {
     async fn approve_pending(&self, _session_id: &str) -> bool {
         false
     }
@@ -114,21 +130,30 @@ impl QueueConsumer for RecordingConsumer {
     }
 }
 
-fn make_control_ctx(has_active: bool) -> (Arc<ControlContext>, Arc<MockCanceller>) {
+async fn install_dispatcher(mgr: &ChannelManager, has_active: bool) -> Arc<MockCanceller> {
     let canceller = Arc::new(MockCanceller {
         has_active: AtomicBool::new(has_active),
         cancel_called: AtomicBool::new(false),
         session_count: AtomicUsize::new(1),
     });
-    let ctx = Arc::new(ControlContext {
-        session_canceller: canceller.clone(),
-        workspace_reloader: Arc::new(MockRegistry),
-        approval_service: Arc::new(MockApproval),
-        started_at: std::time::Instant::now(),
-        data_dir: std::env::temp_dir().join("rua-channel-control-e2e"),
-        exit_fn: None,
-    });
-    (ctx, canceller)
+    let dispatcher = Arc::new(rua_command::CommandDispatcher::new(
+        rua_command::build_daemon_registry(),
+        rua_command::build_control_registry(),
+        rua_command::ConversationCommandRegistry::new(),
+    ));
+    mgr.set_command_dispatcher(
+        dispatcher,
+        Arc::clone(&canceller) as Arc<dyn rua_command::SessionCanceller>,
+        Arc::new(MockApproval) as Arc<dyn rua_command::ApprovalService>,
+        Arc::new(MockQueueClearer) as Arc<dyn rua_command::QueueClearer>,
+        Arc::new(MockSkillsLister) as Arc<dyn rua_command::SkillsLister>,
+        std::env::temp_dir().join("rua-channel-control-e2e"),
+        std::time::Instant::now(),
+        Arc::new(MockRegistry) as Arc<dyn rua_command::WorkspaceReloader>,
+        None,
+    )
+    .await;
+    canceller
 }
 
 fn make_manager_with_recorder() -> (
@@ -155,8 +180,7 @@ fn target(session_id: &str) -> ChannelTarget {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stop_cancels_active_task_and_sends_feedback() {
     let (mgr, _rx) = make_manager_with_recorder();
-    let (ctx, canceller) = make_control_ctx(true);
-    mgr.set_control_context(ctx).await;
+    let canceller = install_dispatcher(&mgr, true).await;
 
     let (ch, texts) = SpyChannel::new("dingtalk");
     mgr.register(ch).await.unwrap();
@@ -179,7 +203,7 @@ async fn stop_cancels_active_task_and_sends_feedback() {
     {
         let sent = texts.lock().unwrap();
         assert_eq!(sent.len(), 1);
-        assert_eq!(sent[0], "已停止当前任务");
+        assert_eq!(sent[0], "任务已停止");
     }
 
     mgr.stop_all().await.unwrap();
@@ -188,8 +212,7 @@ async fn stop_cancels_active_task_and_sends_feedback() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_status_on_telegram_has_pid_and_version() {
     let (mgr, _rx) = make_manager_with_recorder();
-    let (ctx, _) = make_control_ctx(false);
-    mgr.set_control_context(ctx).await;
+    install_dispatcher(&mgr, false).await;
 
     let (ch, texts) = SpyChannel::new("telegram");
     mgr.register(ch).await.unwrap();
@@ -210,10 +233,7 @@ async fn daemon_status_on_telegram_has_pid_and_version() {
         assert_eq!(sent.len(), 1);
         let text = &sent[0];
         assert!(text.contains("pid:"), "missing pid, got: {text}");
-        assert!(
-            text.contains("version:"),
-            "missing version field, got: {text}"
-        );
+        assert!(text.contains("版本:"), "missing version field, got: {text}");
         assert!(
             text.contains(env!("CARGO_PKG_VERSION")),
             "missing pkg version, got: {text}"
@@ -226,8 +246,7 @@ async fn daemon_status_on_telegram_has_pid_and_version() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn daemon_version_consistent_across_channels() {
     let (mgr, _rx) = make_manager_with_recorder();
-    let (ctx, _) = make_control_ctx(false);
-    mgr.set_control_context(ctx).await;
+    install_dispatcher(&mgr, false).await;
 
     let (ch_dt, texts_dt) = SpyChannel::new("dingtalk");
     let (ch_tg, texts_tg) = SpyChannel::new("telegram");
@@ -259,10 +278,9 @@ async fn daemon_version_consistent_across_channels() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn prefix_mismatch_stopx_enqueues_daemon_status_controls() {
+async fn prefix_mismatch_stopx_enqueues_and_daemon_status_dispatches() {
     let (mgr, mut rx) = make_manager_with_recorder();
-    let (ctx, _) = make_control_ctx(false);
-    mgr.set_control_context(ctx).await;
+    install_dispatcher(&mgr, false).await;
 
     let (ch, texts) = SpyChannel::new("dingtalk");
     mgr.register(ch).await.unwrap();
@@ -283,17 +301,17 @@ async fn prefix_mismatch_stopx_enqueues_daemon_status_controls() {
     mgr.handle_incoming(
         "dingtalk".into(),
         "s1".into(),
-        serde_json::json!({"text": "/Daemon Status"}),
+        serde_json::json!({"text": "/daemon status"}),
     )
     .await
     .unwrap();
 
     tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    assert!(rx.try_recv().is_err(), "/Daemon Status must not enqueue");
+    assert!(rx.try_recv().is_err(), "/daemon status must not enqueue");
 
     {
         let sent = texts.lock().unwrap();
-        assert_eq!(sent.len(), 1, "only /Daemon Status sends response");
+        assert_eq!(sent.len(), 1, "only /daemon status sends response");
         assert!(sent[0].contains("pid:"), "status response missing pid");
     }
 
@@ -303,8 +321,7 @@ async fn prefix_mismatch_stopx_enqueues_daemon_status_controls() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn empty_and_non_text_payloads_do_not_panic() {
     let (mgr, mut rx) = make_manager_with_recorder();
-    let (ctx, _) = make_control_ctx(false);
-    mgr.set_control_context(ctx).await;
+    install_dispatcher(&mgr, false).await;
 
     mgr.handle_incoming("ch".into(), "s1".into(), serde_json::json!({}))
         .await
@@ -337,8 +354,7 @@ async fn empty_and_non_text_payloads_do_not_panic() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn multi_channel_parallel_no_cross_contamination() {
     let (mgr, _rx) = make_manager_with_recorder();
-    let (ctx, canceller) = make_control_ctx(true);
-    mgr.set_control_context(ctx).await;
+    let canceller = install_dispatcher(&mgr, true).await;
 
     let (ch_dt, texts_dt) = SpyChannel::new("dingtalk");
     let (ch_tg, texts_tg) = SpyChannel::new("telegram");
@@ -369,7 +385,7 @@ async fn multi_channel_parallel_no_cross_contamination() {
         let tg = texts_tg.lock().unwrap();
 
         assert_eq!(dt.len(), 1, "dingtalk should get exactly 1 response");
-        assert_eq!(dt[0], "已停止当前任务");
+        assert_eq!(dt[0], "任务已停止");
 
         assert_eq!(tg.len(), 1, "telegram should get exactly 1 response");
         assert_eq!(tg[0], env!("CARGO_PKG_VERSION"));

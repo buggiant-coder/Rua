@@ -178,6 +178,8 @@ ACP runner failure产生标准 Error/End events，不得回退到 Rua Agent loop
 - ACP intercept：`crates/rua-agent/src/runtime/command_dispatch.rs`
 - ACP session manager：`crates/rua-command/src/acp_chat.rs`
 - Channel priority：`crates/rua-channel/src/core/command_registry.rs`
+- Channel command execution：`crates/rua-channel/src/core/manager.rs` 只通过注入的
+  `CommandDispatcher` 执行 control/daemon command；Channel 不维护第二套 stop/status/version handler。
 - Discovery endpoint：
   `crates/rua-server/src/endpoints/commands_discovery.rs`
 - route registration：`crates/rua-server/src/router.rs`
