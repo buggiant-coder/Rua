@@ -60,17 +60,6 @@ impl rua_command::SessionCanceller for StreamCancelAdapter {
     }
 }
 
-#[async_trait]
-impl rua_channel::core::control_handlers::SessionCanceller for StreamCancelAdapter {
-    async fn cancel_session(&self, _session_id: &str) -> bool {
-        false
-    }
-
-    async fn active_session_count(&self) -> usize {
-        0
-    }
-}
-
 pub struct NoopQueueClearer;
 
 #[async_trait]
@@ -202,17 +191,6 @@ impl rua_command::ApprovalService for ApprovalAdapter {
     }
 }
 
-#[async_trait]
-impl rua_channel::core::control_handlers::ApprovalService for ApprovalAdapter {
-    async fn approve_pending(&self, session_id: &str) -> bool {
-        <Self as rua_command::ApprovalService>::approve_pending(self, session_id).await
-    }
-
-    async fn reject_pending(&self, session_id: &str) -> bool {
-        <Self as rua_command::ApprovalService>::reject_pending(self, session_id).await
-    }
-}
-
 pub struct WorkspaceReloadAdapter {
     registry: Arc<dyn WorkspaceRegistry>,
 }
@@ -251,13 +229,6 @@ impl rua_command::WorkspaceReloader for WorkspaceReloadAdapter {
         }
         tracing::info!("workspace reload completed ({} agents)", runtimes.len());
         Ok(())
-    }
-}
-
-#[async_trait]
-impl rua_channel::core::control_handlers::WorkspaceReloader for WorkspaceReloadAdapter {
-    async fn reload_all(&self) -> rua_core::Result<()> {
-        <Self as rua_command::WorkspaceReloader>::reload_all(self).await
     }
 }
 

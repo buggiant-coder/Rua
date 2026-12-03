@@ -9,7 +9,6 @@ pub mod command_registry;
 pub mod config;
 pub mod console;
 pub mod content;
-pub mod control_handlers;
 pub mod debouncer;
 pub mod event_dedup;
 pub mod health;
@@ -29,9 +28,6 @@ pub use config::{BaseChannelConfig, ConsoleChannelConfig};
 pub use content::{
     AgentChannelRequest, ChannelTarget, IncomingContentPart, IncomingMessage, OutgoingContentPart,
     OutgoingFile, OutgoingMessage, ToolStatus,
-};
-pub use control_handlers::{
-    ApprovalService, ControlContext, ControlResult, SessionCanceller, WorkspaceReloader,
 };
 pub use health::{ChannelHealth, ChannelLifecycle, ChannelStatus};
 pub use manager::{

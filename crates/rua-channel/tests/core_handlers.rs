@@ -1,7 +1,7 @@
 #[path = "core_handlers/console_adapter.rs"]
 mod console_adapter;
-#[path = "core_handlers/control_handlers.rs"]
-mod control_handlers;
+#[path = "core_handlers/dispatcher_control.rs"]
+mod dispatcher_control;
 #[path = "core_handlers/empty_user_filter.rs"]
 mod empty_user_filter;
 #[path = "core_handlers/external_turn.rs"]

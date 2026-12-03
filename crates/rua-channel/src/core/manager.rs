@@ -13,7 +13,6 @@ use crate::core::command_registry::CommandRegistry;
 use crate::core::content::{
     AgentChannelRequest, ChannelTarget, IncomingContentPart, OutgoingContentPart, OutgoingMessage,
 };
-use crate::core::control_handlers::{self, ControlContext};
 use crate::core::health::{ChannelLifecycle, ChannelStatus};
 use crate::core::queue::UnifiedQueueManager;
 use rua_core::RuntimeEvent;
@@ -232,8 +231,6 @@ pub struct ChannelManager {
 
     lifecycle: Mutex<Option<RefreshTask>>,
 
-    control_ctx: RwLock<Option<Arc<ControlContext>>>,
-
     command_dispatch: RwLock<Option<CommandDispatchConfig>>,
 
     session_targets: RwLock<HashMap<String, ChannelTarget>>,
@@ -310,7 +307,6 @@ impl ChannelManager {
             command_registry: Arc::new(CommandRegistry::new()),
             refresh_interval_secs: DEFAULT_REFRESH_INTERVAL_SECS,
             lifecycle: Mutex::new(None),
-            control_ctx: RwLock::new(None),
             command_dispatch: RwLock::new(None),
             session_targets: RwLock::new(HashMap::new()),
         }
@@ -323,10 +319,6 @@ impl ChannelManager {
 
     pub fn command_registry(&self) -> &CommandRegistry {
         &self.command_registry
-    }
-
-    pub async fn set_control_context(&self, ctx: Arc<ControlContext>) {
-        *self.control_ctx.write().await = Some(ctx);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -654,53 +646,32 @@ impl ChannelManager {
         query: &str,
         payload: &serde_json::Value,
     ) -> rua_core::Result<()> {
-        if let Some(text) = self
+        let Some(outcome) = self
             .try_command_dispatcher(channel_id, session_id, query)
             .await
-        {
-            let target = self
-                .target_for_session(session_id)
-                .await
-                .unwrap_or_else(|| target_from_payload(session_id, payload));
-            if let Err(e) = self.send_text(channel_id, target, text).await {
-                tracing::warn!(
-                    %channel_id, %session_id, error = %e,
-                    "failed to send command dispatcher response"
-                );
-            }
-
-            return Ok(());
-        }
-
-        let ctx_guard = self.control_ctx.read().await;
-        let Some(ctx) = ctx_guard.as_ref() else {
+        else {
             tracing::warn!(
                 %channel_id,
                 %session_id,
                 command = %query,
-                "control command received but no ControlContext set"
+                "control command received but no CommandDispatcher is wired"
             );
             return Ok(());
         };
 
-        let result =
-            control_handlers::dispatch_control_command(ctx, channel_id, session_id, query, payload)
-                .await?;
+        let Some(text) = extract_outcome_text(&outcome) else {
+            return Ok(());
+        };
 
-        if let Some(text) = result.response_text {
-            let target = self
-                .target_for_session(session_id)
-                .await
-                .unwrap_or_else(|| target_from_payload(session_id, payload));
-
-            if let Err(e) = self.send_text(channel_id, target, text).await {
-                tracing::warn!(
-                    %channel_id,
-                    %session_id,
-                    error = %e,
-                    "failed to send control command response"
-                );
-            }
+        let target = self
+            .target_for_session(session_id)
+            .await
+            .unwrap_or_else(|| target_from_payload(session_id, payload));
+        if let Err(e) = self.send_text(channel_id, target, text).await {
+            tracing::warn!(
+                %channel_id, %session_id, error = %e,
+                "failed to send command dispatcher response"
+            );
         }
 
         Ok(())
@@ -711,44 +682,44 @@ impl ChannelManager {
         channel_id: &str,
         session_id: &str,
         query: &str,
-    ) -> Option<String> {
+    ) -> Option<rua_command::CommandOutcome> {
         let config_guard = self.command_dispatch.read().await;
         let config = config_guard.as_ref()?;
 
-        let (cmd_name, args) = rua_command::parse_command(query)?;
+        let (acp_mgr, acp_ctrl) = channel_noop_acp();
+        let control = rua_command::ControlContext {
+            session_id: session_id.to_string(),
+            user_id: String::new(),
+            channel: channel_id.to_string(),
+            session_canceller: Arc::clone(&config.session_canceller),
+            approval_service: Arc::clone(&config.approval_service),
+            queue_clearer: Arc::clone(&config.queue_clearer),
+            skills_lister: Arc::clone(&config.skills_lister),
+            acp_chat_manager: acp_mgr,
+            acp_chat_controller: acp_ctrl,
+            locale: "zh".into(),
+        };
+        let daemon = rua_command::DaemonContext {
+            data_dir: config.data_dir.clone(),
+            started_at: config.started_at,
+            workspace_reloader: Arc::clone(&config.workspace_reloader),
+            exit_fn: config.exit_fn.clone(),
+            approval_service: Arc::clone(&config.approval_service),
+            locale: "zh".into(),
+        };
+        let conversation = rua_command::ConversationContext::stub(
+            "default",
+            session_id,
+            String::new(),
+            channel_id,
+        );
+        let ctx = rua_command::DispatchContext {
+            daemon,
+            control,
+            conversation,
+        };
 
-        if let Some(cmd) = config.dispatcher.control.get(cmd_name) {
-            let (acp_mgr, acp_ctrl) = channel_noop_acp();
-            let ctrl_ctx = rua_command::ControlContext {
-                session_id: session_id.to_string(),
-                user_id: String::new(),
-                channel: channel_id.to_string(),
-                session_canceller: Arc::clone(&config.session_canceller),
-                approval_service: Arc::clone(&config.approval_service),
-                queue_clearer: Arc::clone(&config.queue_clearer),
-                skills_lister: Arc::clone(&config.skills_lister),
-                acp_chat_manager: acp_mgr,
-                acp_chat_controller: acp_ctrl,
-                locale: "zh".into(),
-            };
-            let outcome = cmd.execute(&ctrl_ctx, args).await;
-            return extract_outcome_text(&outcome);
-        }
-
-        if let Some(cmd) = config.dispatcher.daemon.get(cmd_name) {
-            let daemon_ctx = rua_command::DaemonContext {
-                data_dir: config.data_dir.clone(),
-                started_at: config.started_at,
-                workspace_reloader: Arc::clone(&config.workspace_reloader),
-                exit_fn: config.exit_fn.clone(),
-                approval_service: Arc::clone(&config.approval_service),
-                locale: "zh".into(),
-            };
-            let outcome = cmd.execute(&daemon_ctx, args).await;
-            return extract_outcome_text(&outcome);
-        }
-
-        None
+        Some(config.dispatcher.dispatch(query, &ctx).await)
     }
 
     #[allow(clippy::unnecessary_wraps)]
