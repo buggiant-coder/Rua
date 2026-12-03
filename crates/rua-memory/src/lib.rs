@@ -9,7 +9,7 @@ pub mod types;
 pub use embedder::{Embedder, EmbeddingTransport, LlmEmbedder, MockEmbedder, NullEmbedder};
 pub use error::{MemoryError, MemoryResult};
 pub use http_transport::HttpEmbeddingTransport;
-pub use maintenance::{IssueSeverity, MemoryMaintenance, RepairIssue, RepairPlan};
+pub use maintenance::{IssueSeverity, RepairIssue, RepairPlan};
 pub use mobile_policy::MemoryMobilePolicy;
 pub use structured_store::StructuredMemoryStore;
 pub use types::*;

@@ -12,8 +12,9 @@ use rua_agent::memory_manager::{
 use rua_agent::AgentError;
 use rua_memory::MemoryId;
 use rua_memory::{
-    MemoryTerm, MemoryTermKind, MemoryTermSource, MemoryVisibility, MemoryVisibilityGrant,
-    MemoryVisibilityMode, MemoryVisibilityUpdateRequest,
+    IssueSeverity, MemoryTerm, MemoryTermKind, MemoryTermSource, MemoryVisibility,
+    MemoryVisibilityGrant, MemoryVisibilityMode, MemoryVisibilityUpdateRequest, RepairIssue,
+    RepairPlan,
 };
 use serde_json::json;
 use tokio::sync::Mutex;
@@ -293,6 +294,21 @@ impl MemoryManager for StaticMemoryManager {
     async fn reindex(&self, _workspace_dir: &Path) -> Result<usize, AgentError> {
         Ok(7)
     }
+
+    async fn diagnose(&self) -> Result<RepairPlan, AgentError> {
+        Ok(RepairPlan {
+            issues: vec![RepairIssue {
+                description: format!("{} diagnose marker", self.agent_id),
+                severity: IssueSeverity::High,
+                fix: "Rebuild index from live Memory handle".to_string(),
+            }],
+            estimated_duration_ms: 250,
+        })
+    }
+
+    async fn repair(&self) -> Result<Vec<String>, AgentError> {
+        Ok(vec![format!("{} repair marker", self.agent_id)])
+    }
 }
 
 async fn install_manager(app: &super::support::TestApp, agent_id: &str, document_count: usize) {
@@ -353,6 +369,46 @@ async fn path_scoped_memory_health_uses_path_agent_over_conflicting_header() {
     let body = read_json(resp).await;
     assert_eq!(body["document_count"], 33);
     assert_eq!(body["issues"][0], "memory_health_path_wins health marker");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn path_scoped_memory_diagnose_and_repair_use_live_manager() {
+    let app = build_app();
+    let header_agent = "memory_diagnose_header_conflict";
+    let path_agent = "memory_diagnose_path_wins";
+    create_agent(&app.app, header_agent, "Memory diagnose header conflict").await;
+    create_agent(&app.app, path_agent, "Memory diagnose path wins").await;
+    install_manager(&app, header_agent, 11).await;
+    install_manager(&app, path_agent, 33).await;
+
+    let diagnose = request(
+        &app.app,
+        Method::GET,
+        &format!("/api/agents/{path_agent}/memory/diagnose"),
+        None,
+        Some(header_agent),
+    )
+    .await;
+    assert_eq!(diagnose.status(), StatusCode::OK);
+    let plan = read_json(diagnose).await;
+    assert_eq!(
+        plan["issues"][0]["description"],
+        "memory_diagnose_path_wins diagnose marker"
+    );
+    assert_eq!(plan["issues"][0]["severity"], "high");
+    assert_eq!(plan["estimated_duration_ms"], 250);
+
+    let repair = request(
+        &app.app,
+        Method::POST,
+        &format!("/api/agents/{path_agent}/memory/repair"),
+        None,
+        Some(header_agent),
+    )
+    .await;
+    assert_eq!(repair.status(), StatusCode::OK);
+    let body = read_json(repair).await;
+    assert_eq!(body["actions"][0], "memory_diagnose_path_wins repair marker");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

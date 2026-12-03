@@ -89,6 +89,10 @@ name = "contract_mcp_http"
 path = "tests/contract_mcp_http.rs"
 
 [[test]]
+name = "contract_memory_http"
+path = "tests/contract_memory_http.rs"
+
+[[test]]
 name = "contract_provider_http"
 path = "tests/contract_provider_http.rs"
 

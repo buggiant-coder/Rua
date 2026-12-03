@@ -14,12 +14,12 @@ mod search;
 mod visibility;
 
 pub use rua_memory::{
-    MemoryBatchApplyOutcome, MemoryBatchApplyRequest, MemoryBatchCreateRecord,
+    IssueSeverity, MemoryBatchApplyOutcome, MemoryBatchApplyRequest, MemoryBatchCreateRecord,
     MemoryBatchOperation, MemoryBatchRelation, MemoryGetRequest, MemoryKind,
     MemoryMaintenanceCandidateRequest, MemoryMaintenancePacket, MemoryRecord, MemoryRecordStatus,
     MemoryScope, MemorySourceEvidence, MemoryTerm, MemoryTermKind, MemoryTermSource,
     MemoryUpdateRequest, MemoryVisibility, MemoryVisibilityUpdateRequest, MemoryWriteOutcome,
-    MemoryWriteRequest,
+    MemoryWriteRequest, RepairIssue, RepairPlan,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -211,6 +211,42 @@ pub trait MemoryManager: Send + Sync {
 
     async fn health_check(&self) -> Result<MemoryStatus, AgentError>;
 
+    /// Projects the current live health into the maintenance diagnosis shape.
+    ///
+    /// Managers backed by real stores override this so canonical-store and
+    /// derived-index failures stay distinguishable.
+    async fn diagnose(&self) -> Result<RepairPlan, AgentError> {
+        let health = self.health_check().await?;
+        let mut issues = health
+            .issues
+            .into_iter()
+            .map(|description| RepairIssue {
+                description,
+                severity: IssueSeverity::High,
+                fix: "Rebuild the derived Memory index from the canonical store".to_string(),
+            })
+            .collect::<Vec<_>>();
+        if !health.healthy && issues.is_empty() {
+            issues.push(RepairIssue {
+                description: "Memory reports an unhealthy state without a specific issue"
+                    .to_string(),
+                severity: IssueSeverity::High,
+                fix: "Run Memory reindex from the live canonical store".to_string(),
+            });
+        }
+        Ok(RepairPlan::new(issues))
+    }
+
+    /// Repairs the live Memory lifecycle in place.
+    ///
+    /// Repair must never fabricate or clear canonical Memory; managers that do
+    /// not own a canonical store cannot repair and must report that explicitly.
+    async fn repair(&self) -> Result<Vec<String>, AgentError> {
+        Err(AgentError::memory(
+            "Memory repair is not supported by this manager",
+        ))
+    }
+
     async fn reindex(&self, workspace_dir: &std::path::Path) -> Result<usize, AgentError>;
 
     async fn replace_system_message(&self, _new_prompt: &str) -> Result<(), AgentError> {
@@ -228,6 +264,7 @@ pub struct LlmMemoryManager {
     publication_hook: Option<Arc<dyn MemoryPublicationHook>>,
     publication_hook_cell: Option<Arc<OnceLock<Arc<dyn MemoryPublicationHook>>>>,
     workspace_memory_root: Option<PathBuf>,
+    vec_index_path: Option<PathBuf>,
 }
 
 impl Default for LlmMemoryManager {
@@ -246,6 +283,7 @@ impl LlmMemoryManager {
             publication_hook: None,
             publication_hook_cell: None,
             workspace_memory_root: None,
+            vec_index_path: None,
         }
     }
 
@@ -275,6 +313,26 @@ impl LlmMemoryManager {
         self.vec_store = Some(std::sync::Mutex::new(vec_store));
         *self.embedder.write().expect("Memory embedder poisoned") = Some(embedder);
         self
+    }
+
+    /// Records where the derived vector index lives so `health_check` can
+    /// report its real size. The store handle remains the only writer.
+    pub fn with_vec_index_path(mut self, path: impl Into<PathBuf>) -> Self {
+        self.vec_index_path = Some(path.into());
+        self
+    }
+
+    pub(super) fn vec_index_size_bytes(&self) -> u64 {
+        let Some(path) = self.vec_index_path.as_ref() else {
+            return 0;
+        };
+        let wal_path = {
+            let mut path = path.clone().into_os_string();
+            path.push("-wal");
+            PathBuf::from(path)
+        };
+        std::fs::metadata(path).map(|m| m.len()).unwrap_or(0)
+            + std::fs::metadata(wal_path).map(|m| m.len()).unwrap_or(0)
     }
 
     pub fn with_structured_memory_store(
@@ -464,6 +522,14 @@ impl MemoryManager for LlmMemoryManager {
 
     async fn health_check(&self) -> Result<MemoryStatus, AgentError> {
         Ok(self.memory_health_check())
+    }
+
+    async fn diagnose(&self) -> Result<RepairPlan, AgentError> {
+        Ok(self.memory_diagnose())
+    }
+
+    async fn repair(&self) -> Result<Vec<String>, AgentError> {
+        self.repair_memory().await
     }
 
     async fn reindex(&self, _workspace_dir: &std::path::Path) -> Result<usize, AgentError> {
