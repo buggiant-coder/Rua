@@ -23,6 +23,7 @@ const {
   applyAgentMCPMock: vi.fn(),
   toastMock: {
     success: vi.fn(),
+    warning: vi.fn(),
     error: vi.fn(),
   },
   tMock: (key: string) => key,
@@ -250,5 +251,84 @@ describe("useMCP", () => {
     expect(toastMock.success).toHaveBeenCalledWith("mcp.enableSuccess");
     expect(toastMock.success).toHaveBeenCalledWith("mcp.deleteSuccess");
     expect(listAgentMCPClientsMock).toHaveBeenCalledTimes(3);
+  });
+
+  it("batch delete keeps per-item application results and refreshes once", async () => {
+    deleteAgentMCPClientMock
+      .mockResolvedValueOnce({
+        message: "deleted",
+        application: {
+          status: "failed",
+          saved: true,
+          failed_servers: ["docs"],
+        },
+      })
+      .mockResolvedValueOnce({
+        message: "deleted",
+        application: { status: "applied", saved: true, failed_servers: [] },
+      })
+      .mockRejectedValueOnce(new Error("network down"));
+    const { result } = renderHook(() => useMCP());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    let outcomes: Awaited<ReturnType<typeof result.current.deleteClients>> = [];
+    await act(async () => {
+      outcomes = await result.current.deleteClients([
+        "docs",
+        "fetch",
+        "broken",
+      ]);
+    });
+
+    expect(outcomes.map((outcome) => outcome.saved)).toEqual([
+      true,
+      true,
+      false,
+    ]);
+    expect(listAgentMCPClientsMock).toHaveBeenCalledTimes(2);
+    expect(result.current.application?.status).toBe("failed");
+    expect(toastMock.error).toHaveBeenCalledWith("mcp.applicationFailed");
+    expect(toastMock.warning).toHaveBeenCalledWith("common.batchDeletePartial");
+    expect(toastMock.success).not.toHaveBeenCalledWith(
+      "common.batchDeleteSuccess",
+    );
+  });
+
+  it("batch create refreshes once and reports each saved result", async () => {
+    createAgentMCPClientMock
+      .mockResolvedValueOnce(client({ key: "a" }))
+      .mockRejectedValueOnce(new Error("conflict"))
+      .mockResolvedValueOnce(
+        client({
+          key: "c",
+          application: {
+            status: "failed",
+            saved: true,
+            failed_servers: ["c"],
+          },
+        }),
+      );
+    const { result } = renderHook(() => useMCP());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    let outcomes: Awaited<ReturnType<typeof result.current.createClients>> = [];
+    await act(async () => {
+      outcomes = await result.current.createClients([
+        { key: "a", client: { name: "A", command: "a" } },
+        { key: "b", client: { name: "B", command: "b" } },
+        { key: "c", client: { name: "C", command: "c" } },
+      ]);
+    });
+
+    expect(outcomes.map((outcome) => outcome.saved)).toEqual([
+      true,
+      false,
+      true,
+    ]);
+    expect(listAgentMCPClientsMock).toHaveBeenCalledTimes(2);
+    expect(toastMock.error).toHaveBeenCalledWith("conflict");
+    expect(toastMock.success).toHaveBeenCalledTimes(1);
+    expect(toastMock.success).toHaveBeenCalledWith("mcp.createSuccess");
+    expect(result.current.application?.status).toBe("failed");
   });
 });

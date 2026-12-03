@@ -8,7 +8,6 @@ import {
 import { createPortal } from "react-dom";
 import { EmptyState } from "@/components/EmptyState";
 import type { MCPClientInfo } from "../../../api/types";
-import { agentsApi } from "../../../api/modules/agents";
 import { mcpApi, type McpStatusEntry } from "../../../api/modules/mcp";
 import { MCPClientCard } from "./components";
 import { useMCP } from "./useMCP";
@@ -202,6 +201,8 @@ function MCPPage({ embedded = false, headerExtraContainer }: MCPPageProps) {
     loadClients,
     toggleEnabled,
     deleteClient,
+    deleteClients,
+    createClients,
     createClient,
     updateClient,
     application,
@@ -396,28 +397,12 @@ function MCPPage({ embedded = false, headerExtraContainer }: MCPPageProps) {
       danger: true,
       cancelText: t("common.cancel"),
       onOk: async () => {
-        if (!selectedAgent) return;
         const keys = Array.from(selectedKeys);
-        let deleted = 0;
-        let failed = 0;
-        for (const key of keys) {
-          try {
-            await agentsApi.deleteAgentMCPClient(selectedAgent, key);
-            deleted++;
-          } catch {
-            failed++;
-          }
-        }
-        if (failed === 0) {
-          toast.success(t("common.batchDeleteSuccess", { count: deleted }));
-        } else {
-          toast.warning(t("common.batchDeletePartial", { deleted, failed }));
-        }
+        await deleteClients(keys);
         exitSelectMode();
-        await loadClients();
       },
     });
-  }, [selectedKeys, t, exitSelectMode, loadClients]);
+  }, [selectedKeys, t, exitSelectMode, deleteClients]);
 
   const handleCreateClientFromJson = async () => {
     try {
@@ -461,14 +446,17 @@ function MCPPage({ embedded = false, headerExtraContainer }: MCPPageProps) {
         });
       }
 
-      let allSuccess = true;
-      for (const { key, data } of clientsToCreate) {
-        const success = await createClient(key, data);
-        if (!success) allSuccess = false;
-        else touchUpdatedAt(key);
+      const outcomes = await createClients(
+        clientsToCreate.map(({ key, data }) => ({ key, client: data })),
+      );
+      for (const outcome of outcomes) {
+        if (outcome.saved) touchUpdatedAt(outcome.key);
       }
 
-      if (allSuccess) {
+      if (
+        outcomes.length === clientsToCreate.length &&
+        outcomes.every((outcome) => outcome.saved)
+      ) {
         closeCreateModal();
       }
     } catch (_error) {
