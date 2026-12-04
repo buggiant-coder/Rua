@@ -1,6 +1,7 @@
 import { useAgentStore } from "@/stores/agentStore";
 import type { ModelSlot } from "@/api/types";
 import { rememberProjectId } from "../Projects/projectSelection";
+import * as drafts from "./drafts";
 import { saveDraftChatContext } from "./chatContext";
 import {
   chatDraftScope,
@@ -40,11 +41,22 @@ export function openChatDraft(
   return chatId;
 }
 
+/** Standalone composer drafts are keyed by the view identity. */
+function standaloneDraftKey(chatId: string): string {
+  return `chat:${chatId}`;
+}
+
 export function resolveChatEntry(): string {
+  const scope = chatDraftScope();
+  const draftId = loadDraftConversationId(scope);
+  // The draft being edited is the live return position; older saved-chat
+  // records must not preempt it. An empty draft still falls back to them.
+  if (draftId && drafts.hasDraftContent(standaloneDraftKey(draftId)))
+    return draftId;
   return (
-    loadLastConversationId(chatDraftScope()) ??
-    loadRecentConversationIds(chatDraftScope())[0] ??
-    loadDraftConversationId(chatDraftScope()) ??
+    loadLastConversationId(scope) ??
+    loadRecentConversationIds(scope)[0] ??
+    draftId ??
     openChatDraft()
   );
 }

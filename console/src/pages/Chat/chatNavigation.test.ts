@@ -9,6 +9,11 @@ import {
 
 import { useAgentStore } from "@/stores/agentStore";
 import { readDraftChatContext } from "./chatContext";
+import { loadDraft, save as saveDraft } from "./drafts";
+import {
+  projectChatDraftKey,
+  resolveProjectChatPath,
+} from "@/pages/Projects/projectChatNavigation";
 import {
   chatDraftScope,
   clearDraftConversation,
@@ -121,6 +126,72 @@ describe("chatNavigation", () => {
       projectId: null,
     });
     expect(randomUUID).toHaveBeenCalledOnce();
+  });
+
+  it("prefers the standalone draft being edited over older saved-chat records", () => {
+    vi.spyOn(crypto, "randomUUID").mockReturnValue("draft-with-input");
+    saveLastChatId("older-chat");
+    const draftId = openChatDraft();
+
+    expect(resolveChatEntry()).toBe("older-chat");
+
+    saveDraft(`chat:${draftId}`, "unfinished input");
+    expect(resolveChatEntry()).toBe(draftId);
+
+    saveDraft(`chat:${draftId}`, "");
+    expect(resolveChatEntry()).toBe("older-chat");
+  });
+
+  it("treats a standalone draft with only attachments as the return position", () => {
+    vi.spyOn(crypto, "randomUUID").mockReturnValue("draft-with-attachment");
+    saveLastChatId("older-chat");
+    const draftId = openChatDraft();
+    saveDraft(`chat:${draftId}`, "   ", [
+      {
+        id: "attachment-1",
+        name: "note.txt",
+        type: "file",
+        url: "media/attachment-1",
+      },
+    ]);
+
+    expect(resolveChatEntry()).toBe(draftId);
+  });
+
+  it("keeps each group's draft separate across navigation and refresh", async () => {
+    vi.spyOn(crypto, "randomUUID")
+      .mockReturnValueOnce("independent-draft")
+      .mockReturnValueOnce("project-one-draft")
+      .mockReturnValueOnce("project-two-draft");
+
+    const independent = openChatDraft();
+    const one = openChatDraft("project-1");
+    const two = openChatDraft("project-2");
+    saveDraft(`chat:${independent}`, "independent input");
+    saveDraft(projectChatDraftKey("project-1", one), "one input");
+    saveDraft(projectChatDraftKey("project-2", two), "two input");
+
+    // New Chat inside a group returns to that group's unfinished draft.
+    expect(openChatDraft()).toBe(independent);
+    expect(openChatDraft("project-1")).toBe(one);
+    expect(openChatDraft("project-2")).toBe(two);
+    expect(resolveChatEntry()).toBe(independent);
+    await expect(resolveProjectChatPath("project-1")).resolves.toBe(
+      `/chats/${one}`,
+    );
+    await expect(resolveProjectChatPath("project-2")).resolves.toBe(
+      `/chats/${two}`,
+    );
+
+    // A refresh reads back the same text under each group's own key.
+    expect(loadDraft(`chat:${independent}`).text).toBe("independent input");
+    expect(loadDraft(projectChatDraftKey("project-1", one)).text).toBe(
+      "one input",
+    );
+    expect(loadDraft(projectChatDraftKey("project-2", two)).text).toBe(
+      "two input",
+    );
+    expect(loadDraft(projectChatDraftKey("project-1", two)).text).toBe("");
   });
 
   it("clears only the matching draft, preserving other Project and existing Chat state", () => {

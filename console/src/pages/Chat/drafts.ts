@@ -142,6 +142,12 @@ export function load(id: string): string {
   return loadDraft(id).text;
 }
 
+/** True when a draft holds unsent input worth returning to. */
+export function hasDraftContent(id: string): boolean {
+  const draft = loadDraft(id);
+  return draft.text.trim().length > 0 || draft.attachments.length > 0;
+}
+
 export function loadDraft(id: string): ChatDraft {
   const pending = pendingSaves.get(id);
   if (pending) return pending.draft;

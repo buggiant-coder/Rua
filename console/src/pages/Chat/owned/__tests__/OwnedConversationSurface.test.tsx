@@ -17,6 +17,7 @@ import OwnedConversationSurface, {
   PendingQueue,
 } from "../OwnedConversationSurface";
 import { __resetChatViewCacheForTests } from "../useConversationViewRuntime";
+import { historyProvesConversationMaterialized } from "../../conversationRouteController";
 import { useAgentStore } from "@/stores/agentStore";
 import { ModalProvider } from "@/ui";
 import { createCanonicalStreamFixture } from "./canonicalMessageFixtures";
@@ -1207,6 +1208,45 @@ describe("OwnedConversationSurface", () => {
       target_device_id: "device-local",
       execution_directory: { device_id: "device-local" },
     });
+  });
+
+  it("restores a lazy draft's composer input without reading the formal Chat", async () => {
+    saveDraft(
+      "project:project-1:lazy-project-draft",
+      "unfinished project input",
+    );
+    const historyChanges: Array<ChatHistory | null> = [];
+    mockGetChat.mockRejectedValue(new Error("Chat not found"));
+
+    render(
+      <MemoryRouter>
+        <OwnedConversationSurface
+          address={{ chatId: "lazy-project-draft" }}
+          executionAgentId="default"
+          projectId="project-1"
+          unmaterialized
+          deferInitialAttach
+          draftKey="project:project-1:lazy-project-draft"
+          chatModel={configuredModel}
+          onHistoryChange={(history) => historyChanges.push(history)}
+        />
+      </MemoryRouter>,
+    );
+
+    const input = await screen.findByPlaceholderText("Message");
+    expect(input).toHaveValue("unfinished project input");
+    await waitFor(() =>
+      expect(historyChanges.at(-1)).toMatchObject({
+        status: "idle",
+        messages: [],
+      }),
+    );
+    expect(
+      historyChanges.filter(
+        (history) => history && historyProvesConversationMaterialized(history),
+      ),
+    ).toHaveLength(0);
+    expect(mockGetChat).not.toHaveBeenCalled();
   });
 
   it("keeps submission enabled before remote conversation control arrives", async () => {

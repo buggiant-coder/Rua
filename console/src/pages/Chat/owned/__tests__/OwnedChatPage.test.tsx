@@ -24,7 +24,8 @@ import { __resetMobileDetectionForTests } from "@/utils/isMobile";
 import ChatPage from "../../index";
 import { loader } from "../../route";
 import { readDraftChatContext } from "../../chatContext";
-import { openChatDraft } from "../../chatNavigation";
+import { openChatDraft, saveLastChatId } from "../../chatNavigation";
+import { save as saveDraft } from "../../drafts";
 import { conversationApi } from "@/api/modules/conversation";
 import { executionDirectoryApi } from "@/api/modules/executionDirectory";
 import { rememberProjectChat } from "@/pages/Projects/projectChatNavigation";
@@ -901,6 +902,150 @@ describe("owned ChatPage route identity", () => {
       expect(projectsApiMock.get).not.toHaveBeenCalled();
     });
 
+    it("reuses one unmaterialized draft for repeated Project New Chat actions", async () => {
+      let nextUuid = 0;
+      vi.spyOn(crypto, "randomUUID").mockImplementation(
+        () => `project-draft-${++nextUuid}`,
+      );
+      const draftId = openChatDraft("project-1");
+      const draftKey = `project:project-1:${draftId}`;
+      sessionStorage.setItem(`rua_input_draft_${draftKey}`, "keep me");
+
+      renderProjectChat(`/chats/${draftId}`, {
+        project: projectFixture,
+        projects: [projectFixture],
+        initialHistory: null,
+        unmaterialized: true,
+      });
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: label("projects.chat.new") }),
+      );
+
+      expect(screen.getByTestId("location")).toHaveTextContent(
+        `/chats/${draftId}`,
+      );
+      expect(localStorage.getItem("rua_draft_chat_id_project:project-1")).toBe(
+        draftId,
+      );
+      expect(sessionStorage.getItem(`rua_input_draft_${draftKey}`)).toBe(
+        "keep me",
+      );
+    });
+
+    it("keeps an unmaterialized Project draft and its input when history is observed", async () => {
+      vi.spyOn(crypto, "randomUUID").mockReturnValue("project-draft");
+      const draftId = openChatDraft("project-1");
+      const draftKey = `project:project-1:${draftId}`;
+      sessionStorage.setItem(
+        `rua_input_draft_${draftKey}`,
+        "unfinished project input",
+      );
+      sessionStorage.setItem(
+        `rua_draft_chat_model_project:project-1:${draftId}`,
+        JSON.stringify({ provider_id: "provider-draft", model: "model-draft" }),
+      );
+      localStorage.setItem(
+        `rua_draft_chat_device_project:project-1:${draftId}`,
+        JSON.stringify({ device_id: "device-current" }),
+      );
+      sessionStorage.setItem(
+        `rua_project_chat_directory_project-1:${draftId}`,
+        "{}",
+      );
+
+      renderProjectChat(`/chats/${draftId}`, {
+        project: projectFixture,
+        projects: [projectFixture],
+        initialHistory: null,
+        unmaterialized: true,
+      });
+
+      await waitFor(() =>
+        expect(ownedSurfaceHistoryChangeMock).toHaveBeenCalled(),
+      );
+      const onHistoryChange = ownedSurfaceHistoryChangeMock.mock.calls.at(
+        -1,
+      )?.[0] as (history: unknown) => void;
+
+      // Re-selecting the draft model/Agent re-emits a non-materialized
+      // history snapshot. It must not be treated as proof of materialization.
+      act(() =>
+        onHistoryChange({
+          status: "idle",
+          messages: [],
+          model: { provider_id: "provider-draft", model: "model-draft" },
+        }),
+      );
+
+      expect(localStorage.getItem("rua_draft_chat_id_project:project-1")).toBe(
+        draftId,
+      );
+      expect(readDraftChatContext(draftId)).toMatchObject({
+        projectId: "project-1",
+      });
+      expect(
+        sessionStorage.getItem(
+          `rua_draft_chat_model_project:project-1:${draftId}`,
+        ),
+      ).not.toBeNull();
+      expect(
+        localStorage.getItem(
+          `rua_draft_chat_device_project:project-1:${draftId}`,
+        ),
+      ).not.toBeNull();
+      expect(sessionStorage.getItem(`rua_input_draft_${draftKey}`)).toBe(
+        "unfinished project input",
+      );
+      expect(
+        sessionStorage.getItem(
+          `rua_project_chat_directory_project-1:${draftId}`,
+        ),
+      ).not.toBeNull();
+    });
+
+    it("retires the Project draft once its history proves materialization", async () => {
+      vi.spyOn(crypto, "randomUUID").mockReturnValue("project-draft-sent");
+      const draftId = openChatDraft("project-1");
+      localStorage.setItem(
+        `rua_draft_chat_device_project:project-1:${draftId}`,
+        JSON.stringify({ device_id: "device-current" }),
+      );
+
+      renderProjectChat(`/chats/${draftId}`, {
+        project: projectFixture,
+        projects: [projectFixture],
+        initialHistory: null,
+        unmaterialized: true,
+      });
+
+      await waitFor(() =>
+        expect(ownedSurfaceHistoryChangeMock).toHaveBeenCalled(),
+      );
+      const onHistoryChange = ownedSurfaceHistoryChangeMock.mock.calls.at(
+        -1,
+      )?.[0] as (history: unknown) => void;
+
+      act(() =>
+        onHistoryChange({
+          agent_id: "default",
+          project_id: "project-1",
+          status: "idle",
+          messages: [{ id: "user-1", role: "user", content: "sent" }],
+        }),
+      );
+
+      expect(
+        localStorage.getItem("rua_draft_chat_id_project:project-1"),
+      ).toBeNull();
+      expect(readDraftChatContext(draftId)).toBeNull();
+      expect(
+        localStorage.getItem(
+          `rua_draft_chat_device_project:project-1:${draftId}`,
+        ),
+      ).toBeNull();
+    });
+
     it("surfaces an unknown deep link without inventing a draft", async () => {
       chatApiMock.getChat.mockRejectedValue(new Error("Chat not found"));
 
@@ -1024,6 +1169,54 @@ describe("owned ChatPage route identity", () => {
     } finally {
       unsubscribe();
     }
+  });
+
+  it("returns from a Project to the independent draft being edited", async () => {
+    vi.spyOn(crypto, "randomUUID").mockReturnValue("independent-draft");
+    saveLastChatId("older-standalone-chat");
+    const draftId = openChatDraft();
+    saveDraft(`chat:${draftId}`, "unfinished independent input");
+    const project = {
+      project_id: "project-nav",
+      display_name: "Navigation Project",
+      resource_device_id: "device-current",
+      display_path: "/projects/nav",
+      lifecycle: "active" as const,
+      created_at: "2026-10-01T00:00:00Z",
+      updated_at: "2026-10-01T00:00:00Z",
+    };
+
+    renderProjectChat("/chats/project-nav-chat", {
+      project,
+      projects: [project],
+      initialHistory: {
+        agent_id: "default",
+        project_id: project.project_id,
+        status: "idle",
+        messages: [],
+      },
+      unmaterialized: false,
+    });
+
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: label("projects.selectProject"),
+      }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", {
+        name: label("navigation.independentChats"),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.getByTestId("location")).toHaveTextContent(
+        `/chats/${draftId}`,
+      ),
+    );
+    expect(sessionStorage.getItem(`rua_input_draft_chat:${draftId}`)).toBe(
+      "unfinished independent input",
+    );
   });
 
   it("passes /chats/:id directly to the owned conversation surface", () => {
