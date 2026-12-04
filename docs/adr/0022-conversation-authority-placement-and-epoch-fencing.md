@@ -2,7 +2,12 @@
 
 **Status:** Accepted
 
-**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs placement rules derived from Project membership. Read the earlier rules below subject to that decision.
+**2026-12-04 clarification — implementation pending.** This ADR is the
+canonical Authority-adoption and epoch-fencing contract. ADR-0060 governs Chat
+identity, creation, membership and Device-selection UI; it does not override
+this ADR's target-owned adoption or require the previous Authority's release.
+Current direct-adoption handlers still reject this operation; restoring
+conformance is separate implementation work.
 
 ## Context
 
@@ -38,6 +43,18 @@ on the authority Device. It owns:
 Deep implementation modules may perform parts of this work, but they are not
 independent business authorities.
 
+Every frontend is a viewer and controller, including one on the Authority
+Device. Local and remote Chat operations must share authority resolution,
+validation, and handling; only the lowest delivery adapter differs. The local
+path must not bypass Authority admission. The Authority owns the Active Turn's
+model calls and Tool invocations. A future Tool may delegate resource access or
+work to another Device without transferring the Chat's Authority.
+
+Authority Epoch identifies execution placement, while Chat Configuration
+Revision identifies saved settings. Updating settings does not itself transfer
+Authority; observing a newer configuration does not authorize an obsolete
+Device to execute.
+
 ### D2 - Placement is durable Chat state
 
 Conversation Authority Placement identifies the Device currently permitted to
@@ -48,9 +65,9 @@ Chat Index may contain a denormalized placement copy for list display, and Turns
 may retain producing-Device provenance. Neither may be used to route a mutation
 when the Session File placement is missing or disagrees.
 
-Agent-Scoped Chat placement may be switched through the authority adoption
-protocol. Project-Scoped Chat placement is pinned to the Project resource
-Device by ADR 0019.
+Both standalone Chats and Project members may change placement through the
+same Authority-adoption protocol. Project membership does not pin execution to
+a resource Device; identity and membership follow ADR 0060.
 
 ### D3 - Authority Epoch fences every mutation
 
@@ -105,10 +122,38 @@ excluded from normal history, Context Projection, Memory, summaries, and UI.
 
 ### D4 - Authority switch is target-owned adoption
 
+When the current Authority is reachable and confirms a non-steady Turn,
+ordinary switching rejects immediately. The rejected request does not
+automatically Stop execution, clear queued work, queue a future switch, or
+trigger follow-up actions. The user may retry after the Turn becomes steady.
+
+If the previous Authority is unreachable, a stale replicated non-terminal Turn
+does not permanently block explicit adoption. The selected target preserves
+usable synchronized content and handles the unrecoverable old Turn as
+interrupted under the existing recovery contract. It does not replay the Turn,
+repeat Tool side effects, invent missing content or automatically resend input.
+This offline exception does not prove the old process stopped; D5 defines the
+accepted fencing and convergence guarantee.
+
 A user-directed switch sends one adoption command directly to the selected
-target Device. The target prepares required stable history and media, verifies
-the candidate state, persists its new placement and epoch, constructs local
-authority state, and only then acknowledges success.
+target Device. It adopts the newest available complete configuration and usable
+validated history, persists its new placement and epoch, constructs local
+authority state, and only then acknowledges success. Offline adoption cannot
+guarantee recovery of changes the old Authority never synchronized; it does not
+wait indefinitely to prove that it has the old Device's final state. Missing
+configuration or inconsistent history is not filled from defaults or invented.
+
+Media references and metadata are retained, but missing historical attachment
+bytes do not block adoption. Fetch and verify them when a read or execution
+actually needs them under ADR-0030. Failure affects that dependent operation;
+it does not authorize silently removing media from model context.
+
+An adoption timeout is unconfirmed, not rejection or cancellation. The current
+page pauses submission and setting changes while reading the selected target's
+actual state. If that target is unreachable, the user may explicitly choose a
+different reachable target; the controller does not automatically resend the
+old request. Late outcomes converge by Authority Epoch. Reopening uses ordinary
+Authority resolution rather than a persisted handoff workflow.
 
 The source Device does not appoint the target by editing a local projection.
 There is no all-peer election or automatic best-Device selection. The target's
@@ -122,10 +167,19 @@ Failure does not roll back adoption or create a durable retry queue. A previous
 authority that has observed the higher Epoch rejects stale work; any lower-Epoch
 facts produced before it learns the supersession lose during convergence.
 
+Offline adoption does not prove that the previous Device's process has stopped.
+Until it observes the higher Epoch, that Device may continue model or Tool work;
+external side effects already performed cannot be undone by epoch fencing. The
+accepted guarantee is one surviving logical Authority and convergence of
+conflicting facts, not instantaneous physical exclusion across a network
+partition. This design does not add a coordination service, lease or quorum to
+provide that stronger guarantee.
+
 Unclaimed queue entries do not migrate. They are runtime authority state and
-are superseded by the switch. A claimed Active Turn and Device-bound Tasks are
-stopped or interrupted according to their lifecycle contracts before a
-cooperative handoff; an unreachable old Device is fenced when it later resumes.
+are superseded by a successful adoption. Existing Device-bound Tasks retain
+their execution placement and lifecycle. A switch request does not stop an
+Active Turn to make it admissible. A previous Authority that later observes the
+newer Epoch rejects obsolete work under the same supersession rules.
 
 ### D6 - Controllers route; they do not decide
 
@@ -158,9 +212,11 @@ must not be synthesized from stale history or frontend assumptions.
   time.
 - Session File placement is the durable routing authority.
 - Every mutating remote command is epoch-fenced.
-- A stale Device cannot finalize or publish authoritative state.
+- A Device that has observed a higher Epoch cannot finalize or publish old-Epoch
+  authoritative state; unobserved old-Epoch facts cannot win conflicting
+  canonical positions after convergence.
 - Authority adoption is committed by the selected target Device.
-- Project-Scoped placement never leaves the resource Device.
+- Project membership does not appoint the execution Authority.
 - Runtime queue entries do not migrate during authority switch.
 - A controller follows at most one verified higher-Epoch redirect per
   foreground operation and preserves command identity.
@@ -174,8 +230,9 @@ Router locates it; Device Session transports commands; Sync carries durable
 facts after commit.
 
 **Persistence.** Placement and epoch live in the Session File. Active execution
-handles and queue entries are memory-only. Stable history and required Media
-must be prepared on the target before adoption commits.
+handles and queue entries are memory-only. Adoption requires a complete usable
+configuration and validated history; referenced media bytes are obtained and
+verified when a dependent operation needs them.
 
 **Concurrency.** A per-Chat transition gate serializes local adoption, input
 acceptance, stop/interjection, terminal commit, and queue handoff. HLC ordering,
@@ -192,8 +249,8 @@ stale local execution as interrupted rather than replaying it.
 
 - Cross-device control has one routing and fencing model.
 - Stable replication cannot grant foreground write authority by itself.
-- Authority switches may discard unclaimed queued input and interrupt
-  Device-bound work.
+- Authority adoption supersedes old unclaimed queue entries without migrating
+  the queue or existing Device-bound Tasks.
 - Readers must distinguish durable placement, runtime Control View, and
   transient connection state.
 - Every new Chat-scoped mutation must carry or resolve an Authority Epoch.
@@ -203,10 +260,10 @@ stale local execution as interrupted rather than replaying it.
 - Elect authority from whichever Device receives the request.
 - Infer authority from an active stream or local history copy.
 - Store placement only in Chat Index or frontend state.
-- Permit both old and new Devices to finish already-started writes.
+- Treat conflicting old- and new-Epoch writes as simultaneously canonical.
 - Transfer runtime queue entries during authority adoption.
 - Route stale commands without epoch validation.
-- Automatically move a Project Chat away from its resource Device.
+- Automatically choose or change execution Authority without user selection.
 
 ## Implementation and verification
 
@@ -221,9 +278,12 @@ Current implementation anchors include:
 
 Verification must cover HLC ordering, local and remote routing, stale-epoch
 rejection, target-owned adoption, one-redirect verification and observation,
-second-redirect rejection, missing Session placement, Project placement lock,
-superseded queue entries, lower-Epoch projection exclusion, and stale terminal
-attempts. Relevant suites include
+second-redirect rejection, missing Session placement, adoption for both Project
+members and standalone Chats, takeover from an offline previous Authority,
+ordinary non-steady refusal without automatic actions, offline interruption
+without replay, adoption from available complete state, missing-media adoption
+and later demand failure, uncertain-receipt control gating, superseded queue entries,
+lower-Epoch projection exclusion, and stale terminal attempts. Relevant suites include
 `crates/rua-server/tests/infra/conversation_authority.rs`,
 `crates/rua-server/tests/infra/conversation_authority_target.rs`,
 `crates/rua-server/tests/infra/device_session_control_view.rs`, and

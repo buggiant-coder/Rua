@@ -1,12 +1,14 @@
 # ADR 0059: Unified Chat, Project organization, and cross-device resources
 
 **Status:** Proposed as a whole. [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) accepts the unified Chat lifecycle,
-Console presentation, cooperative placement and resource-availability decisions
+Console presentation, Device selection UI and resource-availability decisions
 within its scope. The interview below records the 2026-11-20 design baseline.
 
 This proposal records the product decisions confirmed during the 2026-11-19–20
-interview. For identity, materialization, membership and authority placement, follow
-[ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) where earlier contracts differ. The original interview changed documentation only.
+interview. For identity, materialization and membership, follow
+[ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) where earlier contracts differ.
+Authority adoption and epoch fencing are defined by [ADR 0022](0022-conversation-authority-placement-and-epoch-fencing.md).
+The original interview changed documentation only.
 The 2026-12-01 storage review and subsequent clean-start decision revise D30/D33. See [ADR 0061](0061-rua-storage-layout-and-clean-start.md).
 
 ## Confirmed direction
@@ -38,7 +40,7 @@ unifying identity does not imply replacing Message Log or Turn semantics.
 ## Engineering questions recorded at the interview
 
 The list below is the original planning baseline. Independent addressing, grouped
-drafts, versioned resources and a cooperative handoff implementation now exist.
+drafts and versioned resources now exist. Authority adoption follows ADR 0022.
 The remaining unification gaps are identified in [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md).
 
 The product interview concludes with D49. The items below are engineering work
@@ -66,13 +68,13 @@ raise that concrete conflict rather than silently expanding the product scope.
    D40, and collaboration executor identity remains fixed under D41.
 4. Execution position: capability/readiness checks and handoff protocol/failure
    recovery. Creation defaults follow D9, directory selection/change follows
-   D10/D19, and Device switching with active background Tasks follows D11/D20.
+   D10/D19; Authority adoption follows ADR 0022 and background Task placement follows D20.
    D37 excludes switch-triggered file transfers; D38 fixes per-Chat/per-Device
    managed directory reuse, and D39 allows offline post-deletion cleanup.
    Task Retry retains original placement under D47; ACP binding must be exited
    before Device switching under D48. D49 makes collaboration Device/directory
-   inheritance creation-only while retaining security inheritance; integrate this
-   distinction into configuration publication and independent Chat handoff.
+   inheritance creation-only. ADR-0053 D28's 2026-12-04 amendment also makes
+   security-policy copying creation-only; later configuration is Chat-owned.
 5. Resource operations: concrete Tool schemas, cross-device
    enforcement of existing authorization (D6), remote Task admission/control and
    result routing, file-transfer semantics, and uncertain-result reconciliation.
@@ -273,19 +275,6 @@ directory reuse follows D38 and post-deletion offline cleanup follows D39.
 Selecting a working directory does not itself change the Project resource
 collection or grant additional permissions.
 
-### D11 - Execution-Device switching requires cooperative handoff
-
-Confirmed by the user on 2026-11-19. Switch execution only after the old execution
-Device confirms that foreground execution is stopped or quiescent and the new
-Device can adopt the Chat. If the old Device is unavailable, do not offer forced
-takeover. An authority epoch by itself cannot fence filesystem effects that an
-unreachable old Device might still produce.
-
-This settles the cooperative-only policy, not the complete transfer protocol.
-D20 specifies idle admission and background Task behavior. Capability/readiness
-checks, authority/result-routing races, and handoff failure recovery still need
-explicit treatment.
-
 ### D12 - Tool execution placement is independent of the Chat runtime Device
 
 Confirmed by the user on 2026-11-19. A Chat can run its Agent loop on one Device
@@ -295,9 +284,9 @@ this neither migrates the Chat nor creates another Agent conversation.
 Conversation Authority remains the single owner of the Chat's Active Turn and
 canonical conversation writes.
 
-D9-D11 describe the Chat's runtime Device and its default local working directory.
-Their cooperative-handoff requirement applies to changing that Chat runtime
-Device, not to invoking an individual remote Tool. A resource's owning Device,
+D9-D10 describe the Chat's runtime Device and its default local working directory.
+Changing the Chat's Authority follows ADR 0022; invoking an individual remote
+Tool does not change that Authority. A resource's owning Device,
 a Tool's execution Device, and the Chat runtime Device are distinct roles even
 when one physical Device serves several of them.
 
@@ -398,11 +387,12 @@ as an implicit recovery action.
 
 ### D18 - Background Tasks do not block Agent switching once foreground admission is clear
 
-Confirmed by the user on 2026-11-19. Agent selection, default working-directory
-changes (D19), and Chat runtime Device switching (D20) share one admission gate:
-no active foreground Turn, queued input, or unresolved approval. Approvals
-originating from background Tasks count toward this gate. A running background
-Task by itself does not block these changes.
+Confirmed by the user on 2026-11-19. Agent selection and default working-directory
+changes (D19) share one admission gate: no active foreground Turn, queued input,
+or unresolved approval. Approvals originating from background Tasks count
+toward this gate. A running background Task by itself does not block these changes.
+Authority adoption has its own admission contract in ADR 0022; D20 preserves
+the execution placement of existing Tasks.
 
 An accepted Task keeps its execution provenance: the authorization Agent that
 issued it, its execution Device, and its original resolved working directory.
@@ -432,29 +422,18 @@ Chat's new working directory. Changing the default does not move files, restart
 Tasks, or change an explicit resource/target choice. Explicit Retry retains the
 Task's original resolved execution Device and working directory under D47.
 
-### D20 - Cooperative Chat handoff leaves background Tasks on their execution Devices
+### D20 - Changing Chat Authority leaves background Tasks on their execution Devices
 
-Confirmed by the user on 2026-11-19. Once D18's shared admission gate is satisfied,
-a Chat can move its runtime Device while background Tasks remain active. D11's
-cooperative handoff still applies: the old Chat runtime Device must confirm
-foreground execution is stopped/quiescent and the new Device must satisfy the
-conditions for continuation.
+A Chat may change its runtime Device under ADR 0022 while background Tasks
+remain active. Existing Tasks remain on their own execution Devices without
+migration or restart. The new Chat Authority receives subsequent results and
+routes Task controls to the actual execution Devices. Subsequent
+result-processing Turns follow the current Chat Agent selection (D18).
 
-Existing Tasks remain on their own execution Devices without migration or
-restart. The new Chat Authority receives subsequent results and routes Task
-controls to the actual execution Devices. Its subsequent result-processing Turns
-follow the current Chat Agent selection (D18).
-
-A background Task's Device being unreachable does not by itself block Chat
-handoff. For a Chat on computer A and a Task on phone B, transfer to computer C
-may proceed if A can cooperate and C can continue, even while B is unreachable.
-B's Task state remains unknown, not stopped. If A itself is unavailable, D11
-still prevents handoff. Pending approvals and other admission/readiness failures
-are not waived merely because the relevant Task runs remotely.
-
-The handoff protocol must reconcile result delivery and Task-control routing;
-this policy does not claim that transport connectivity alone proves handoff
-readiness or that the existing implementation already supports this flow.
+A background Task's Device being unreachable does not by itself block Authority
+adoption. Its Task state remains unknown, not stopped. Result delivery and
+Task-control routing retain the Task's actual execution placement; connectivity
+alone does not establish completion or cancellation.
 
 ### D21 - Resource association edits do not require existing work to finish
 
@@ -840,9 +819,9 @@ attachment bytes. Leave files on the Devices that hold them and use their normal
 on-demand access or explicit transfer operations when actually needed. Do not
 hide a directory-copy job inside handoff or require it before switching succeeds.
 
-The selector change still needs D11/D20's cooperative authority transition and
-valid conversation-state continuation; it is not permission to create concurrent
-writers or lose history. Ordinary conversation-state synchronization remains
+The selector change follows ADR 0022 for Authority adoption and D20 for
+existing Task placement, with valid conversation-state continuation; it is not
+permission to create concurrent writers or lose history. Ordinary conversation-state synchronization remains
 independent of switching. A file already replicated through its existing mechanism
 may be used, but switching itself does not trigger a new copy or promise local
 availability. An unavailable file affects operations requiring it under D14,
@@ -920,9 +899,9 @@ the existing collaboration.
 Ordinary user-originated Chats retain the Agent-switching behavior in D7/D18.
 The unified identity, history storage and shared Chat services do not imply
 identical executor-change policy for every origin. Existing collaboration
-configuration refresh, inherited authorization, result routing and source
-provenance retain their established boundaries. D49 separately changes execution
-Device/directory inheritance to creation-only; it does not loosen executor identity.
+configuration refresh, creation-time authorization copying, result routing and
+source provenance retain their boundaries under the amended ADR-0053 D27/D28.
+D49 defines execution-position independence; neither change loosens executor identity.
 
 If the fixed executor is deleted after D40's admission check, retain collaboration
 history without silently substituting another executor. The ordinary-Chat
@@ -1057,8 +1036,8 @@ dependency and concurrency checks; it is not recovery from an unknown outcome.
 Confirmed by the user on 2026-11-20 (execution-boundary question 3A). A Chat with
 an active ACP binding must explicitly leave ACP mode through the existing exit
 flow before its runtime Device can change, even when its foreground Turn is
-idle. D18's idle admission and D11's cooperative handoff still apply. Do not
-automatically exit ACP as a side effect of selecting another Device.
+idle. Authority adoption follows ADR 0022. Do not automatically exit ACP as a
+side effect of selecting another Device.
 
 After an admitted Device switch, the user may enter ACP through the normal flow
 on the new Device. The switch does not migrate, automatically restore, or
@@ -1090,25 +1069,24 @@ default under D38 when selected, and reference-safe cleanup under D39 must prote
 data still retained by another Chat.
 
 A later explicit position change belongs to the collaboration itself and follows
-its own idle admission, cooperative handoff and ACP constraints (D18/D11/D48).
+its own directory-admission and ACP constraints (D18/D48), and ADR 0022 for
+Authority adoption.
 Do not clear its queue, resolve approvals, exit ACP or copy files as a side effect
 of a source change. D41 still fixes the collaboration's Agent/ACP runner identity
 and driver kind; neither independent placement nor ending an ACP session permits
 substitution of its executor or driver.
 
-Only execution Device and working-directory inheritance change. Security
-configuration continues to follow the source Chat under ADR 0053 D28 and ADR
-0028 D7, with immutable claimed-Turn snapshots and coherent admission of later
-execution. A position-only source change must not put the collaboration into a
-pending inherited-position update or prevent it from starting its own next Turn.
-Source deletion retains the existing last-materialized-configuration rule.
+Execution Device and working directory belong to the child after creation.
+Security policy now follows the same creation-only copying principle under the
+2026-12-04 amendment to ADR-0053 D28 and ADR-0028 D7. A source update does not put
+the collaboration into pending configuration propagation or prevent its next
+Turn; each Chat validates and applies its own saved policy. Existing claimed
+Turns keep their snapshots. Source deletion leaves the child configuration intact.
 
-This revises the execution-position portion of those ADRs' environment
-propagation rule in the target model. It does not remove other established
-configuration/security inheritance or broaden permissions. The authority epoch
-identifies Conversation Authority placement moves only; Chat configuration
-itself keeps a single current copy rather than a replicated head plus immutable
-snapshots, and Turn authorization does not carry a configuration epoch.
+Authority Epoch identifies execution placement only. Each Chat keeps one
+current complete configuration, without immutable configuration-history chains
+or desired/applied source-version bookkeeping. Turn authorization does not carry
+a configuration epoch.
 Managed-directory reference retention and independent authority routing are
 technical integration work; no new cross-Chat position-change queue is required.
 

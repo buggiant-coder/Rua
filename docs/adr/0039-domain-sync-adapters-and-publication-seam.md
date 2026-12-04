@@ -47,6 +47,16 @@ enabled-without-network, a suspended runtime, or an unbound network causes
 publication to skip or fail after the local commit. The local write is not
 rolled back.
 
+Provider invocation uses local configuration and the appropriate request
+adapter; it neither reads replica records nor waits for publication. A received
+Provider change is an ordinary local configuration update. HTTP helper objects
+and connection reuse are implementation details, not a Provider activation or
+adoption workflow. Saving configuration does not require contacting the model
+service or prebuilding every invocation wrapper. Invalid configuration writes
+must not be reported as completed inbound application, and runtime caches must
+not silently override the current configuration. This clarification introduces
+no runtime state machine or transaction coupling model calls to Sync.
+
 Unexpected publication failures are observable and repairable through Full
 Export. The seam does not add a second per-write durable queue beside the
 replica log.

@@ -2,7 +2,7 @@
 
 **Status:** Accepted
 
-**2026-11-30 amendment.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs scoped ownership, first-upload materialization and the Project handoff exception. Read the earlier rules below subject to that decision.
+**Current boundary.** [ADR 0060](0060-unified-chat-lifecycle-and-device-chip.md) governs Chat identity and first-input materialization. Draft upload stages bytes without creating a Chat. The 2026-12-04 amendment permits Authority adoption before historical media bytes are available; fetch and validate them when used. Implementation conformance remains pending.
 
 ## Context
 
@@ -98,20 +98,30 @@ The authority verifies that required media is present and valid before
 accepting input that depends on it. This makes the accepted Turn self-contained
 on its execution Device.
 
-### D8 - Authority adoption prepares required media
+### D8 - Authority adoption retains media references and fetches bytes on use
 
-Before a saved Chat changes authority, the target derives the Required
-Media Set from selected stable Conversation State and obtains missing bytes by
-targeted transfer. Conversation manifest validation and media availability are
-separate checks and both must pass before adoption commits.
+Both Project members and standalone Chats use target-owned Authority adoption
+under ADR-0022. Adoption validates the available Conversation State and retains
+its canonical media references and metadata; it does not wait to copy every
+referenced historical attachment to the target.
 
-Both Project members and standalone Chats use the cooperative switch under ADR 0060.
+A read or execution that needs missing bytes fetches them through the existing
+authorized media transfer path and verifies them before use. An unavailable
+attachment fails that dependent operation explicitly. It is not silently omitted
+from history or model context, and unrelated operations remain usable. A new
+Authority lacking bytes must use authorized holders/replicas rather than
+recursively requesting its own absent copy. Device-local source paths are not
+read fallbacks.
+
+Remove transfer/preparation gates dedicated only to Authority adoption. D7's
+validation of media required by an actual input remains in force, as do atomic
+media commits, authorization, content integrity and reference-aware cleanup.
 
 ### D9 - Sync is background replication
 
 Workspace Sync may replicate media for offline access, recovery, and future
 reads. It is not the foreground correctness path for upload, input acceptance,
-preview, read, or authority-switch preparation.
+preview, read, or Authority adoption.
 
 Deletion is reference-aware. Removing one Chat removes its media reference but
 does not reclaim shared content still referenced by another retained Chat.
@@ -124,7 +134,8 @@ Physical blob reclamation belongs to Media garbage collection.
 - Foreground upload commits on the current authority Device.
 - Upload and dependent input use the same Authority Epoch.
 - Input commands carry references, never attachment bytes.
-- Authority adoption verifies required media independently from history hashes.
+- Authority adoption preserves media references without requiring all bytes;
+  actual media use verifies availability and integrity independently from history hashes.
 - Sync is not required for foreground success.
 - Shared referenced content is not deleted prematurely.
 
@@ -152,7 +163,8 @@ waiting for a global Sync cycle.
 
 - Controllers can upload to and read from a remote authority immediately.
 - Agent and Project Chats share one media service.
-- Authority switch preparation includes bounded binary transfer.
+- Authority switching is independent of historical media availability; dependent
+  reads and execution use bounded verified transfer when needed.
 - Orphan and shared-content collection need explicit reference accounting.
 - Conversation records remain portable because media references are path-free.
 - Content identity is the Media UUID/reference; byte equality alone does not
@@ -203,7 +215,8 @@ object visible.
 
 Verification must cover both scopes, local and remote upload/read, stale epoch,
 first-upload materialization, authority change between prepare and commit,
-interrupted transfer cleanup, required-media preparation, shared references,
+interrupted transfer cleanup, adoption with absent historical media, verified
+fetch on dependent use, explicit unavailable-media errors, shared references,
 and no resource-root writes. Relevant suites
 include `crates/rua-server/tests/contract_console_http/chat_media.rs`,
 `crates/rua-server/tests/infra/conversation_authority_target.rs`,

@@ -1,6 +1,14 @@
-# ADR 0028: Complete Chat configuration snapshots and inherited authorization
+# ADR 0028: Complete Chat configuration and Turn-stable snapshots
 
 **Status:** Accepted
+
+**2026-12-04 design amendment — implementation pending.** Configuration saving
+is direct replacement through Conversation Authority. This supersedes the
+preview/confirm contract and its content fingerprint: those guarantees do not
+justify their interaction and maintenance cost for this product. The design
+distinguishes Chat Configuration Revision from Authority Epoch. Existing code
+still uses configuration `epoch` and the preview protocol; the amendment is an
+implementation requirement, not a claim that they have been removed.
 
 ## Context
 
@@ -61,7 +69,7 @@ For a Project-Scoped Chat, the Agent selected at first materialization supplies
 the template.
 
 An explicit normal Project Chat Agent switch atomically materializes the new
-Agent's complete contribution in a new epoch. It does not change Project resource
+Agent's complete contribution with a new configuration revision. It does not change Project resource
 binding. Collaboration Chats instead fix executor identity at creation; changing
 executor requires a new Chat (ADR-0053).
 
@@ -70,8 +78,8 @@ executor requires a new Chat (ADR-0053).
 A Lazy Chat has no durable running configuration. Opening a route or changing a
 browser draft option does not freeze defaults.
 
-The first accepted stateful operation atomically materializes the Chat and its
-complete running configuration. Branching creates a new Chat and copies the
+The first accepted input atomically materializes the Chat and its complete
+running configuration. Branching creates a new Chat and copies the
 source Chat Running Config to preserve behavioral continuity.
 
 ### D5 - Turn claim creates an immutable effective snapshot
@@ -110,10 +118,13 @@ files.
 "Snapshot" here means one complete self-contained copy of the configuration, not
 a retained version that can be addressed again.
 
-Configuration changes carry a fresh epoch so a concurrent writer can detect
-that it edited a stale value. That epoch version is not an addressing scheme:
-nothing resolves an older configuration by epoch, and Task attempts, Tool
-authorization, and device-read admission do not pin one.
+Configuration changes advance the saved configuration revision so Devices
+can converge on the current settings and discard older configuration results.
+The revision does not require a preview or user confirmation of a previously
+read version. It is not an addressing scheme: nothing resolves historical
+configuration by revision, and Task attempts, Tool authorization, and
+device-read admission do not pin one. Authority Epoch separately fences
+execution placement and authority-routed mutations.
 
 The configuration is portable Conversation State and synchronizes with the Chat.
 Skill configuration records the selected name, description, source and resource-relative
@@ -140,22 +151,37 @@ A Chat may explicitly replace its config with a fresh copy of current Agent
 defaults. That is a one-time copy, not restored inheritance. Route naming and
 response shape must not imply Chat ownership while mutating Agent-wide state.
 
-UpdateChatConfiguration validates all categories and atomically replaces the
-stored configuration with a fresh epoch, which fences a writer that edited a
-value it read before someone else's update. Source Chat security/environment
-changes propagate to its collaborations; child executor-specific
-model/prompt/Tools are not replaced by the source's. Children confirm the
-inherited configuration before new execution. Do not solve divergence by extra
-permission-difference approvals or merging two profiles. Active Turns keep the
-configuration they captured; update admission and new execution are
-coordinated. Deleting the source leaves retained children with their last
-materialized configuration, not a live Agent-default dependency.
+Saving edited settings validates the supplied configuration and atomically
+replaces the current value within that operation's scope. No preliminary
+difference review, content fingerprint, or second confirmation is required.
+An explicit copy from Agent defaults reads those defaults when the Authority
+handles the operation and commits the resulting configuration once. Successful
+saves return the committed value and its configuration revision.
+
+Collaboration authorization is copied from the creating source execution once,
+then belongs to the child Chat. Later source permission changes do not propagate
+to existing children or gate their execution. Delete inherited-version tracking,
+propagation states and readiness gates dedicated to that relationship. This is
+the 2026-12-04 product decision, with implementation removal pending. Child
+executor-specific model/prompt/Tools remain its own contribution; position
+independence follows ADR-0059 D49. Active Turns keep their captured configuration.
+Deleting the source leaves retained children with their own last materialized
+configuration, not a live Agent-default dependency.
 
 ### D8 - Current configuration must be complete
 
 A materialized Chat reads its one complete current configuration. Missing
 configuration and invalid data fail through normal validation. Reads never
 reset settings or fill missing fields from current Agent defaults.
+
+Deleting a Provider or model is allowed even when existing Chats reference it.
+Their saved configuration and history remain unchanged. A later operation that
+needs the missing selection reports it unavailable and lets the user select a
+replacement; deletion does not rewrite every referencing Chat or restore a
+default. Model-call failure does not automatically select another model or
+Provider. Bounded retry of the same selection remains a separate behavior. The
+2026-12-04 decision removes the unused alternate-model/Provider fallback
+mechanism; implementation removal is pending.
 
 ### D9 - Creation materializes the complete configuration
 
@@ -167,22 +193,20 @@ inputs; it does not persist, publish or adopt a configuration. Those effects
 remain with the existing operation and its authority/commit ordering. This shared
 assembly is not a cross-store transactional read guarantee.
 
-Create the complete configuration during Chat creation on its Authority
-Device. A Lazy Chat waits for its first accepted stateful operation. Project
-draft creation also captures the complete configuration, and branching inherits
-the source configuration. Running-config APIs project or replace the running
-section within that complete configuration; there is no standalone running file.
+Create the complete configuration on the accepting Authority Device with the
+first accepted input. Both standalone and Project Lazy Chats retain local draft
+choices until that boundary; opening a draft does not capture a durable complete
+configuration. Branching inherits the source configuration. Running-config APIs
+project or replace the running section within that complete configuration;
+there is no standalone running file.
 
-For an Agent Lazy Chat, both model and target Device remain local draft choices.
-Neither choice creates a Session or transfers Authority. Sending input, uploading
-media or entering/resuming ACP first calls the shared materialization endpoint.
-The selected Device creates the complete configuration and initial Authority
-placement directly; a remote controller then obtains that Session through the
-existing history transfer before proceeding. Repeating creation on that Device
-returns the existing configuration, never recaptures defaults. Failure retains
-the draft. Once creation is sent, its target/model selection stays locked until
-the outcome is confirmed, including across a reload: timeout is not proof the
-target did not create the Chat. The same target can be retried idempotently.
+Draft model, target Device and initial ACP choices remain local. Media staging
+also leaves the Chat unmaterialized. The chosen Device accepts the first input
+with coherent configuration and initial Authority placement under ADR-0022 and
+ADR-0060; there is no preliminary create-empty-Chat request. Definitive rejection
+retains the editable draft. An uncertain receipt keeps the existing submitted
+input and identity for reconciliation with the original target; it neither
+proves rejection nor authorizes an automatic resend with a new identity.
 
 Only a materialized Chat may use the Authority migration endpoint; a zero-message
 Chat is still materialized once it has its complete configuration. A model-only header
@@ -195,18 +219,19 @@ publication HLC orders Session snapshots, not authority transfers: a delayed
 publication may carry an older authority epoch. Under the Session write lock,
 inbound snapshots retain the local placement unless the incoming authority epoch
 is strictly higher. Equal epochs retain the already confirmed placement. This
-does not relax control-command epoch validation or rewrite configuration epochs.
+does not relax control-command Authority Epoch validation or rewrite configuration revisions.
 
-An explicit **Update Configuration** remains a preview/confirm operation, bound
-to the exact previewed current value and epoch. Configuration replacement and
-Turn claim are serialized. Reading options never writes configuration. ADR-0058
+An explicit **Update Configuration** directly commits the requested update.
+There is no preview/confirm protocol, preview expiration, or preview-specific
+retry identity. Configuration replacement and Turn claim remain serialized.
+Reading options never writes configuration. ADR-0058
 requires the current Tool policy format at every configuration write boundary;
 normal reads/execution do not detect-and-repair historical formats or
 apply field-wise default overlays. Stored conversation history is preserved.
 
 ### D10 - Configuration selection is independent of live tool discovery
 
-Reading, initializing, previewing or saving Chat configuration performs only
+Reading, initializing or saving Chat configuration performs only
 static validation. It never starts an MCP connection, waits for startup, calls
 `tools/list`, or probes a plugin. MCP management and connection diagnostics
 remain on the Agent MCP surface, not in Chat runtime options.
@@ -223,7 +248,7 @@ Rua-owned product capabilities follow ADR-0058: Default-Enabled selects newly
 provided product Tools unless disabled, including bundled Browser/Computer and
 native Phone Use on supported execution Devices. Restricted requires exact allowed
 Tool identities. Catalog growth under a saved policy does not reread Agent defaults,
-rewrite Chat epochs, or automatically enroll arbitrary external sources.
+advance Chat configuration revisions, or automatically enroll arbitrary external sources.
 
 At the Model Call Boundary, resolve that frozen policy and source selection against
 the live registry to produce both exposed schemas and executable tools. Unavailable,
@@ -263,10 +288,10 @@ but cannot become configuration authority.
 authority boundary. The Turn observes either the old complete config or the new
 complete config, never a field-wise mixture.
 
-**Failure.** Invalid candidates are rejected before replacement. Source/child
-publication has recoverable version evidence and blocks new stale execution
-until coherent. Missing or invalid configuration fails closed without default
-fallback.
+**Failure.** Invalid candidates are rejected before replacement. Each Chat
+validates and commits its own current configuration; source saves do not wait
+for child configuration propagation. Missing or invalid configuration fails
+through the normal error path without substituting defaults.
 
 ## Consequences
 
@@ -279,6 +304,8 @@ fallback.
 
 ## Rejected alternatives
 
+- Mandatory configuration difference review and fingerprint-bound confirmation.
+- Configuration audit/history infrastructure without a concrete product requirement.
 - Sparse per-field Chat overrides over live Agent defaults.
 - A Project-level configuration layer between Agent and Chat.
 - Re-resolve Agent or Project config for every model call.
@@ -289,9 +316,9 @@ fallback.
 
 ## Implementation and verification
 
-**ADR-0053 amendment gaps:** complete security snapshots and inherited child
-publication/admission must be implemented and tested. A configuration_epoch test
-name or running_config JSON is not proof of these semantics. Existing
+**ADR-0053 amendment gaps:** verify complete creation-time security copying,
+independent later Chat updates and immutable claimed-Turn snapshots. Remove the
+superseded source-to-child propagation protocol and its readiness gates. Existing
 implementation anchors below are not a conformance claim.
 
 Current implementation anchors include:
@@ -304,6 +331,11 @@ Current implementation anchors include:
 - `console/src/components/RunningConfigOptions/index.tsx`.
 
 ### Current implementation
+
+The existing configuration `epoch` and preview/apply behavior described above
+have not yet been replaced by the 2026-12-04 design amendment. Verification of
+the simplification must cover direct saving, current-value convergence across
+Devices, and removal of the preview-only states and protocol.
 
 ADR-0058's policy representation, current-format Agent/Chat edits, and product
 catalog growth now use the same configuration epoch and capability snapshot paths.

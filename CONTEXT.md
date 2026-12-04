@@ -9,6 +9,12 @@ status and implementation gaps: Accepted defines the contract, Proposed is a
 target design, and neither status alone proves implementation or platform support.
 Build commands and repository conventions belong in [AGENTS.md](AGENTS.md).
 
+**Pre-release design policy:** Keep only the current product formats and protocols;
+do not design backward compatibility. The maintainer will discard old Chat data
+and start fresh, so no data migration or conversion is required. The current
+simplification work records compatibility code encountered in its core flows;
+it does not include a separate repository-wide compatibility audit.
+
 ## Runtime and product shells
 
 Details: [runtime paths](docs/adr/0002-runtime-layout-and-agent-path-contract.md),
@@ -58,6 +64,8 @@ Details: [Agent resolution](docs/adr/0005-agent-profile-running-config-and-resol
 | **Agent Prompt File Sync** | Committed per-Agent prompt Markdown publication, separate from global Prompt Library and Structured Memory. Explicit deletion/rename facts remain recoverable through Full Export. |
 | **Prompt Library File Commit** | Global library owns per-file Markdown writes/publication, including explicit builtin restoration. Bulk operations validate first but commit per file; startup seed and non-Markdown attachments retain local-only semantics. |
 | **Chat Running Config / Chat Configuration Snapshot** | Complete materialized Chat-owned configuration: Harness, Hook revisions, model/reasoning, tools, authorization, and environment binding. Each Chat holds exactly one complete current configuration, replaced as a whole and stored inline in its Session File; a snapshot here is one self-contained copy, not a retained addressable version. They are not sparse live Agent overrides. |
+| **Chat Configuration Save** | A user saves edited settings directly through Conversation Authority, replacing the current configuration within that operation's scope. No preliminary difference review, preview fingerprint, or second confirmation is required. Active Turns retain their captured configuration. |
+| **Chat Configuration Revision / config_revision** | Version of the current saved Chat settings, used to converge Device views and discard older configuration results. It does not identify the execution Authority, address retained configuration history, or bind a preview. The accepted field name is distinct from authority_epoch; the code change remains implementation work. |
 | **Effective Turn Running Config** | The immutable snapshot captured when Authority claims a Turn. Model calls, tools, retries, and projection share it; configuration edits affect later claimed Turns, including queued inputs. |
 | **Harness Configuration** | Chat-owned declarative selection/composition of existing execution capabilities. Slots, Contributions, and settings cannot create canonical state, own resource lifecycle, or weaken Authority/Security. Explicit invalid selections fail. |
 | **Effective Harness** | Resolved immutable implementation handles for frozen Turn inputs. Keeping a handle callable does not transfer ownership of the implementation's lifecycle; mutable execution state is separate. |
@@ -184,12 +192,13 @@ existing collaborations. Initial directory use may be shared; independent
 position settings do not imply copied files or exclusive directory ownership.
 Security configuration continues to follow the source under the existing rules.
 
-**Chat Configuration Change Admission (proposed):** Agent selection, default
-working-directory changes, and Chat runtime Device switching require no active
-foreground Turn, queued input, or unresolved approval, including Task-originated
-approvals. Running background Tasks alone do not block these changes. An active
-ACP binding separately requires explicit exit before Agent or runtime Device
-switching; being idle does not make an external runner session portable.
+**Chat Configuration Change Admission (proposed):** Agent selection and
+default working-directory changes require no active foreground Turn, queued
+input, or unresolved approval, including Task-originated approvals. Running
+background Tasks alone do not block these changes. Authority adoption follows
+ADR-0022. An active ACP binding separately requires explicit exit before Agent
+or runtime Device switching; being idle does not make an external runner
+session portable.
 
 **Chat Execution Defaults:** Device and optional directory applied when a new
 draft is established. Restoring that draft preserves its choice. A Project
@@ -197,8 +206,10 @@ default applies to new member Chats. An unassigned Chat defaults to the Device
 serving the connected client.
 
 **Chat Runtime Device:** The Device running the Chat's Agent loop and
-hosting its Conversation Authority. Calling a Tool on another Device does not
-move this authority or create another Agent conversation.
+hosting its sole Conversation Authority. It owns model calls and Tool invocation
+for the Active Turn. A future Tool may access resources or perform work on
+another Device; the enclosing Tool call still belongs to this Authority and
+does not move it or create another Agent conversation.
 
 **Tool Execution Device (proposed):** The Device performing an individual Tool
 operation, which can differ from the Chat Runtime Device. Remote commands may
@@ -231,12 +242,18 @@ Chat directory, stable for that Chat on that Device and reused when selected
 again. Chat runtime Device changes require a target-local directory choice;
 individual remote Tool calls do not change this default position.
 
-**Cooperative Chat Handoff:** Execution-Device switching requires the
-old Device to confirm foreground execution is stopped or quiescent before the
-new Device adopts the Chat; unavailable old Devices cannot be forcibly replaced.
-Background Tasks stay on their execution Devices, whose unavailability alone
-is not a Chat-handoff blocker. Handoff does not initiate file or attachment
-copying; file access/transfer remains on demand.
+**Authority Adoption:** The user-selected target commits the Chat's new
+execution placement and Authority Epoch under ADR-0022. An unreachable previous
+Authority does not prevent takeover; notifying it is best effort after adoption.
+A reachable Authority's confirmed non-steady Turn rejects ordinary switching
+without automatic Stop or a deferred switch. If it is unreachable, explicit
+adoption may preserve usable synchronized content and interrupt the unrecoverable
+old Turn without replay; a stale running record does not permanently block it.
+Adoption uses available complete validated state without guaranteeing the old
+Device's unsynchronized changes. Media references survive adoption; missing bytes
+are fetched on actual use, and absence fails only dependent operations.
+Background Tasks retain their execution Devices; ordinary file access and
+transfer remain separate operations.
 
 **Chat Deletion Cleanup (proposed):** After permanent deletion is admitted, its
 logical effect does not wait for offline Devices to erase their local managed
@@ -307,11 +324,11 @@ Details: [Authority and fencing](docs/adr/0022-conversation-authority-placement-
 | Term | Meaning and boundary |
 |---|---|
 | **Conversation Authority** | Single backend owner of one Chat Address's placement, epoch, Active Turn, input queue, controls, and Turn Writer. Viewers/transports never become a second Authority. |
-| **Conversation Authority Placement / Authority Device** | Explicit Device chosen to execute the Chat. Every user Chat can change this Device through cooperative handoff. An unreachable current Authority must participate again to release the Chat. |
-| **Authority Epoch** | HLC generation fencing placement and mutations. Session control state owns the current epoch; historical stamps do not select today's authority. |
+| **Conversation Authority Placement / Authority Device** | Explicit Device chosen to execute the Chat. A reachable Authority's confirmed non-steady Turn rejects ordinary switching without automatic actions. Explicit offline adoption follows ADR-0022: stale running records do not permanently block it, and unrecoverable old execution is interrupted without replay. |
+| **Authority Epoch** | Execution-placement generation, independent of Chat Configuration Revision. A Device rejects old-generation work after observing a newer generation; conflicting facts converge by epoch. It does not instantly stop an unreachable old Device or undo external effects. Session control state owns the current HLC generation; historical stamps do not select today's authority. |
 | **Conversation Control State** | Durable placement/epoch and ACP binding affecting future execution, stored in the Session File. |
 | **Conversation Control View** | Read-only authority-routed projection of active Turn, queue, placement, availability, and allowed controls. A replica's empty local runtime is not authoritative idle state. |
-| **Conversation Authority Router** | Common local/remote operation route. May follow one verified higher-epoch redirect within an operation; an explicit switch targets the selected new Authority. |
+| **Conversation Authority Router** | Common route for every frontend, including a viewer on the Authority Device. Resolve the Authority and validate its generation through the same business path; only the lowest access adapter differs for local and remote delivery. May follow one verified higher-epoch redirect within an operation; an explicit switch targets the selected new Authority. |
 | **Authority Supersession / Authority Redirect** | Committed higher-epoch replacement notice and typed response identifying the newer Authority. They do not elect a Device or imply that it is reachable. |
 | **Verified Authority Observation** | Verified newer placement learned by a replica, persisted without minting another epoch or republishing itself as author of the switch. |
 | **Conversation Turn** | Durable semantic exchange: one user input and selected assistant/tool/Runtime Note path. `turn_id` is the foreground execution identity; there is no separate business Run. |
@@ -449,8 +466,11 @@ Details: [collaboration Chats](docs/adr/0053-collaboration-chats-and-background-
 
 Collaboration is one level with finite per-source in-flight admission, enforced
 outside prompts. Independent target Chats are not recursively stopped/deleted
-with their source; late results never recreate a deleted source. Source security
-and environment changes follow inherited-configuration admission (ADR-0028/0053).
+with their source; late results never recreate a deleted source. Security policy
+is copied from the creating source execution once, then belongs to the child
+Chat. Later source permission changes do not propagate to existing children.
+Execution position is also copied at creation and remains independently owned
+(ADR-0028/0053/0059).
 User Stop preserves the user-input queue pause while background results can still
 be processed. Task dependencies are bounded and same-Chat; retry re-evaluates
 blocked dependants. Task records/output remain device-local. Moving Conversation
@@ -587,7 +607,7 @@ Details: [capability snapshot](docs/adr/0011-effective-capability-snapshot-and-t
 | Term | Meaning and boundary |
 |---|---|
 | **Tool Public Name** | Canonical model/config/approval/audit name, with no parallel runtime alias identity. |
-| **Effective Capability Snapshot** | One immutable per-call available/valid/selected catalog driving both visible schemas and dispatch. Saving/previewing configuration does not connect MCP or discover tools. |
+| **Effective Capability Snapshot** | One immutable per-call available/valid/selected catalog driving both visible schemas and dispatch. Saving configuration does not connect MCP or discover tools. |
 | **Tool Disclosure / Tool Exposure** | Presentation strategy and Direct/Deferred/Hidden model visibility, separate from enablement and permission. |
 | **Core Tool Surface / Bundled Tool Surface** | Product-defined tool groups used for exposure classification; classification itself grants no permission. |
 | **Disclosure Bridge** | Deferred search/describe/call surface. Unwrap to the real tool name/arguments before Guard, hooks, logging, and execution. |

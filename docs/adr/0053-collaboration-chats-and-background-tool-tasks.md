@@ -2,6 +2,12 @@
 
 **Status:** Accepted
 
+**2026-12-04 amendment — implementation pending.** Collaboration security
+policy is copied at creation and independently owned afterward. D27/D28 replace
+the earlier continuous source-configuration propagation requirement; remove its
+version bookkeeping and propagation readiness gates. Direct configuration saving
+follows ADR-0028 without preview confirmation.
+
 ## Reading guide
 
 This record preserves the confirmed design decisions with stable D-numbers.
@@ -17,12 +23,12 @@ The target design has no separate Rua Subagent executor.
 | Parallel work, Turn release, visible background waiting | D35 |
 | Human navigation, retention, and intervention | D17-D19 |
 | Bounded progress inspection | D15, D20 |
-| Authorization, snapshots, inherited configuration | D26-D28 |
+| Authorization, snapshots, creation-time copying | D26-D28 |
 | Resource admission and Task simplification | D29, D32-D33 |
 | Compact model-facing Tool observations | D34; ADR-0010, ADR-0032 |
 
 The protocol mechanics cover request/result identities, yield handoff,
-result-driven execution, and configuration propagation gates. These are
+result-driven execution, and per-Chat configuration admission. These are
 proposed implementation designs, not a claim of existing support.
 
 ## Context
@@ -595,7 +601,7 @@ Tools, while authorization is copied from the creating source execution's
 effective configuration, not from a freshly loaded Agent default or the target
 executor's more permissive profile. Store these contributions coherently in one
 complete configuration alongside the Chat's execution environment, identified by
-the epoch of its latest accepted revision.
+its latest accepted Chat Configuration Revision.
 
 Later edits to, reassignment of, or deletion of the source Agent do not silently
 change or invalidate the existing Chat's materialized configuration. Agent IDs
@@ -604,52 +610,43 @@ direct human input, and background Tool execution use the applicable Chat/Turn
 snapshot instead of changing authorization merely because the sender or selected
 Agent changed. Execution-Agent defaults are likewise not re-read per Turn.
 
-Reuse explicit UpdateChatConfiguration semantics for intentional changes: show
-the diff, atomically produce a new epoch, and leave an active Turn on its claimed
-epoch. Source Chat updates propagate inherited configuration under D28; a
-snapshot is not a permanent fork of the source Chat's security policy.
-Do not freeze transient approval requests or copy source-Chat approval
-grants into a different Chat; security policy configuration and runtime approval
-decisions remain distinct. External resource or credential availability is also
-not guaranteed by a configuration snapshot.
+Intentional configuration changes directly replace that Chat's current value
+through its Authority, with a new Chat Configuration Revision. There is no diff
+confirmation step; an active Turn keeps its claimed snapshot. Do not freeze
+transient approval requests or copy source-Chat approval grants into another
+Chat. Security policy and runtime approval decisions remain distinct. External
+resource or credential availability is not guaranteed by a configuration copy.
 
-This extends the existing complete Chat snapshot principle to security policy
-and requires coordinated changes to ADR-0012's Agent-ID-based policy lookup.
-The proposal to bind only an Agent ID and continuously follow its current policy
-is rejected. Authorization and propagation follow the effective source Chat
-configuration, not live Agent defaults. D28 replaces the proposed separate
-approval for continuing a collaboration with a divergent security snapshot.
+Agent IDs record provenance rather than selecting mutable Agent defaults for
+later execution. The child uses its own complete configuration after creation;
+D28 defines the source/child independence boundary.
 
-### D28 - Agent defaults and inherited Chat configuration have different lifetimes
+### D28 - Collaboration configuration is copied at creation and independent afterward
 
-Agent configuration supplies defaults when a Chat materializes its configuration;
-the Chat is the carrier of effective execution configuration. Editing or deleting
-an Agent default is not the same operation as updating an existing Chat.
+When Chat A creates collaboration Chat B, B copies authorization from A's
+creating execution's effective configuration, irrespective of which Agent
+executes B. It does not substitute that executor's more permissive default
+policy. B's executor-specific model, prompt and available-Tool configuration
+retain their existing contribution rules.
 
-If Chat A creates collaboration Chat B, B's security configuration follows A's
-Chat configuration, irrespective of which Agent executes B, including when A
-and B use the same Agent. Explicit updates to A's inherited configuration must
-propagate to its collaboration Chats. In particular, B must not retain an old
-independent security snapshot after A's security update takes effect for new
-execution. Do not solve that divergence with another permission-difference
-approval or by merging two Agent Security Profiles.
+After creation, A and B each own their current configuration. A later permission
+restriction or expansion on A does not update B. The user accepts this behavior
+in exchange for removing continuous source-to-child propagation. Ordinary Sync
+still replicates B's own configuration across Devices; that is not inheritance
+from A.
 
-A claimed Turn keeps the configuration it captured; propagation otherwise
-replaces the recipient Chat's single current configuration with a fresh epoch
-rather than rereading Agent defaults per execution. Coherent publication and
-execution admission across affected Chats must be specified so stale child
-configuration cannot authorize new execution after the source update. Behavior
-of already-running work remains governed by explicit Stop and its captured
-configuration, not a claim that configuration propagation rolls back side
-effects.
+Delete desired/applied source-version bookkeeping, derived child-inheritance
+fingerprints, Applying/Failed propagation state, and execution gates waiting on
+that propagation. Saving A cannot fail because B's inherited update failed, and
+B's next Turn does not wait for A's configuration update. Normal validation of
+B's configuration and authorization, Authority fencing, and immutable claimed-
+Turn snapshots remain necessary.
 
-Propagation applies to source-inherited configuration, including security and
-the inherited execution environment, not indiscriminate replacement of B's
-executor-specific model, prompt, or available-Tool configuration with A's.
-Separate histories, non-cascading Stop/deletion, and ordinary target-Chat storage
-remain unchanged. If A is deleted, retained B keeps its last materialized
-configuration; deletion neither broadens permissions nor requires live Agent
-default lookup.
+A source update does not interrupt or replay already-running work. Separate
+histories, non-cascading Stop/deletion and ordinary target-Chat storage remain.
+Execution position is also copied only at creation under ADR-0059 D49. If A is
+deleted, retained B keeps its own current configuration and does not consult
+live Agent defaults. No permission-difference approval or profile merge is added.
 
 ### D29 - Retain the bounded Task dependency graph
 
@@ -679,9 +676,9 @@ Changing executor requires an explicit new collaboration Chat with the needed
 input, not implicit transfer of the old Chat's history.
 
 Model, prompt, and other supported execution configuration may still be updated
-through the existing configuration-epoch mechanism, without changing the fixed
-executor identity or bypassing inherited security and Tool availability rules.
-Source-inherited configuration continues to propagate under D28. An ACP session
+through its own configuration replacement mechanism, without changing the fixed
+executor identity or bypassing its saved security and Tool availability rules.
+Source configuration no longer propagates after creation under D28. An ACP session
 identifier is not executor identity; this decision does not require one process
 or live session to survive forever, nor authorize automatic recovery execution.
 
@@ -903,8 +900,9 @@ authority is unreachable, show that limitation instead of promising immediate wa
   the correct request's result and preserve single-Active-Turn ownership.
 - Restart reports interrupted accepted work without replay; committed results
   survive delivery recovery and deleted sources are never resurrected.
-- Configuration snapshots, source update propagation, and new execution
-  admission preserve authorization without consulting mutable Agent defaults.
+- Creation copies the source execution's authorization; later source changes
+  leave the child's configuration unchanged. New execution uses that Chat's own
+  valid configuration without propagation gates or mutable Agent-default lookup.
 - Retained collaborations remain inspectable after source deletion without
   changing their origin, executor, or delegation privileges.
 - Progress inspection is bounded, cached, read-only, and never exposes raw
@@ -947,8 +945,9 @@ explicit type/storage changes, not just additional Tool adapters.
   evidence, without a persistent execution queue or Agent Task wrapper.
 - Dedicated result-observation intake: current Task Watch's `accept_submission`
   path cannot simply be reused as though a result were ordinary Chat input.
-- Complete security snapshots, inherited revision propagation and new-execution
-  admission across updates, deletion, and Authority changes.
+- Complete creation-time security copies, independent configuration updates,
+  and ordinary per-Chat admission across deletion and Authority changes; remove
+  inherited-version propagation and its readiness gates.
 - Exact Tool schemas, summary model selection/budgets, output cursors, and
   device-aware resource bindings. These implement confirmed behavior rather than
   reopen it as a new default policy.

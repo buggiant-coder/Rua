@@ -206,7 +206,7 @@ remain disposable browser navigation hints. The Rua instance persists its Device
 Changes span `rua-project` model/store/path validation; Project endpoints and
 resource-device commands; Chat materialization, execution admission and resource
 policy; Git and runner integrations; portable Project synchronization; and Console
-Project editing, menus, sorting and sidebar preferences. Preserve unified Chat storage (ADR 0061), cooperative authority placement (ADR 0060), and external-file ownership throughout.
+Project editing, menus, sorting and sidebar preferences. Preserve unified Chat storage (ADR 0061), target-owned Authority adoption (ADR 0022), and external-file ownership throughout.
 
 Required acceptance covers:
 
