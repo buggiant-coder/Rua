@@ -187,11 +187,7 @@ pub enum ConversationControlDeviceAction {
         agent_id: String,
     },
     ViewRunningConfig,
-    ViewConfiguration,
-    UpdateConfiguration {
-        expected_epoch: String,
-        candidate_epoch: String,
-    },
+    UpdateConfiguration,
     ViewProjectionExclusions,
     ViewResourcePolicy,
     UpdateModel {

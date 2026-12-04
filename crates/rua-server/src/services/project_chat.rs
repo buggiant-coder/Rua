@@ -277,27 +277,20 @@ pub async fn update_project_chat(
         .extra
         .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
         .cloned();
-    let previous_epoch = configuration
-        .as_ref()
-        .and_then(|value| value.get("epoch"))
-        .and_then(serde_json::Value::as_str)
-        .map(str::to_string);
     header.extra.insert(
         rua_core::CHAT_COLLABORATION_MODE_META_KEY.to_string(),
         serde_json::json!(chat.collaboration_mode),
     );
     header.metadata.last_activity_at = chat.updated_at.to_rfc3339();
-    if let (Some(epoch), Some(value)) = (previous_epoch.as_deref(), configuration) {
+    if let Some(value) = configuration {
         let mut candidate =
             crate::services::product_hooks::ChatHookConfiguration::from_persisted(value)
                 .map_err(|error| error.to_string())?;
         candidate.collaboration_mode = serde_json::json!(chat.collaboration_mode);
-        candidate.epoch = rua_session::store::next_chat_configuration_epoch();
         candidate.validate()?;
         store
             .commit_config(
                 address.chat_id().as_str(),
-                epoch,
                 serde_json::to_value(&candidate).unwrap_or_default(),
             )
             .await
@@ -585,7 +578,6 @@ impl<'a> ChatAgentSwitch<'a> {
         source_device_id: &str,
     ) -> Result<ChatAgentState, String> {
         configuration.validate()?;
-        let header = &self.header;
         let current = &self.state.selection;
         if configuration.selected_agent_id != self.next_agent_id {
             return Err("Chat configuration does not match the requested Agent".into());
@@ -608,17 +600,10 @@ impl<'a> ChatAgentSwitch<'a> {
             committed_at,
             revision: next.revision,
         };
-        let configuration_key = crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY;
-        let expected_epoch = header
-            .extra
-            .get(configuration_key)
-            .and_then(|value| value.get("epoch"))
-            .and_then(serde_json::Value::as_str);
         store
             .commit_chat_agent_switch(
                 self.address.chat_id().as_str(),
                 &current.agent_id,
-                expected_epoch,
                 &next.agent_id,
                 serde_json::to_value(event).map_err(|error| error.to_string())?,
                 &serde_json::to_value(configuration).map_err(|error| error.to_string())?,

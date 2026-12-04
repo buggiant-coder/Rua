@@ -158,10 +158,6 @@ async fn late_activated_receipt_preserves_the_new_writer_configuration_and_allow
         .security
         .save_and_invalidate("default", &security)
         .unwrap();
-    let (status, preview) = target
-        .request(Method::GET, &chat, "/configuration", Value::Null)
-        .await;
-    assert_eq!(status, StatusCode::OK, "{preview}");
     // The new writer's Session File is the only record of its configuration.
     let activated = target
         .store()
@@ -169,31 +165,19 @@ async fn late_activated_receipt_preserves_the_new_writer_configuration_and_allow
         .await
         .unwrap()
         .unwrap();
+    // One PUT saves the complete configuration and returns the committed value.
+    let (status, latest) = target
+        .request(Method::PUT, &chat, "/configuration", Value::Null)
+        .await;
+    assert_eq!(status, StatusCode::OK, "{latest}");
     assert_eq!(
-        preview["current"]["epoch"],
-        activated.extra["hook_configuration"]["epoch"]
-    );
-    assert_eq!(
-        preview["candidate"]["security_config"]["tool_guard"]["approval_mode"],
+        latest["security_config"]["tool_guard"]["approval_mode"],
         "ask_first"
     );
-    let latest = preview["candidate"].clone();
     assert_ne!(
-        latest["epoch"],
-        activated.extra["hook_configuration"]["epoch"]
+        latest["config_revision"],
+        activated.extra["hook_configuration"]["config_revision"]
     );
-    let (status, applied) = target
-        .request(
-            Method::PUT,
-            &chat,
-            "/configuration",
-            json!({
-                "expected_epoch": preview["current"]["epoch"], "candidate_epoch": latest["epoch"],
-            }),
-        )
-        .await;
-    assert_eq!(status, StatusCode::OK, "{applied}");
-    assert_eq!(applied["applied"], true);
     // Configuration PUT persists first and publishes asynchronously. Pull only
     // through the ordinary sync path until the new snapshot is actually applied.
     let synchronized = tokio::time::timeout(Duration::from_secs(25), async {
@@ -230,9 +214,9 @@ async fn late_activated_receipt_preserves_the_new_writer_configuration_and_allow
             .unwrap()
             .unwrap();
         let config = &actual.extra["hook_configuration"];
-        panic!("new writer configuration was not applied: {error}; actual epoch={}, mode={}, source={}, cwd={}, expected epoch={}, mode={}, source={}, cwd={}, placement={:?}, inbox={:?}",
-            config["epoch"], config["security_config"]["tool_guard"]["approval_mode"], config["authority_device_id"], config["capability_configuration"]["execution_directory"],
-            latest["epoch"], latest["security_config"]["tool_guard"]["approval_mode"], latest["authority_device_id"], latest["capability_configuration"]["execution_directory"],
+        panic!("new writer configuration was not applied: {error}; actual revision={}, mode={}, source={}, cwd={}, expected revision={}, mode={}, source={}, cwd={}, placement={:?}, inbox={:?}",
+            config["config_revision"], config["security_config"]["tool_guard"]["approval_mode"], config["authority_device_id"], config["capability_configuration"]["execution_directory"],
+            latest["config_revision"], latest["security_config"]["tool_guard"]["approval_mode"], latest["authority_device_id"], latest["capability_configuration"]["execution_directory"],
             source.placement(&chat).await, source.state.inbound_inbox.diagnostics(8));
     }
     let replicated = source
@@ -275,9 +259,9 @@ async fn late_activated_receipt_preserves_the_new_writer_configuration_and_allow
         let header = peer.store().load_chat_header(&chat).await.unwrap().unwrap();
         assert!(
             header.extra["hook_configuration"] == latest,
-            "late receipt changed configuration on {}: epoch={}, mode={}, source={}, cwd={}",
+            "late receipt changed configuration on {}: revision={}, mode={}, source={}, cwd={}",
             peer.device_id,
-            header.extra["hook_configuration"]["epoch"],
+            header.extra["hook_configuration"]["config_revision"],
             header.extra["hook_configuration"]["security_config"]["tool_guard"]["approval_mode"],
             header.extra["hook_configuration"]["authority_device_id"],
             header.extra["hook_configuration"]["capability_configuration"]["execution_directory"]
@@ -312,8 +296,8 @@ async fn late_activated_receipt_preserves_the_new_writer_configuration_and_allow
         latest["security_config"]
     );
     assert_ne!(
-        restored.extra["hook_configuration"]["epoch"],
-        activated.extra["hook_configuration"]["epoch"]
+        restored.extra["hook_configuration"]["config_revision"],
+        activated.extra["hook_configuration"]["config_revision"]
     );
     source.submit(&chat, "returned writer").await;
     assert_eq!(source.captured.requests.lock().await.len(), 2);

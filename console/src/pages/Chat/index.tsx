@@ -15,7 +15,6 @@ import ExecutionDirectoryFields from "./ExecutionDirectoryFields";
 import { validateExecutionPosition } from "@/api/modules/executionDirectory";
 import { ChatConfigurationUpdateButton } from "./ChatConfigurationUpdateButton";
 import { androidRuntimeActions } from "@/utils/androidRuntime";
-import { configurationChanges } from "./configurationDiff";
 import {
   FolderPlus,
   ListTodo,
@@ -418,7 +417,6 @@ export function ChatOptionsModal({
 }) {
   const { t } = useTranslation();
   const [draft, setDraft] = useState<ChatRunningConfig | null>(null);
-  const [original, setOriginal] = useState<ChatRunningConfig | null>(null);
   const [loading, setLoading] = useState(false);
   const [saving, setSaving] = useState(false);
   const [applyingDefaults, setApplyingDefaults] = useState(false);
@@ -445,7 +443,6 @@ export function ChatOptionsModal({
     setLoading(true);
     setLoadError(null);
     setDraft(null);
-    setOriginal(null);
     if (!chatId) {
       setLoading(false);
       return;
@@ -455,7 +452,6 @@ export function ChatOptionsModal({
       .then((config) => {
         if (cancelled) return;
         setDraft(config);
-        setOriginal(config);
       })
       .catch((err) => {
         if (cancelled) return;
@@ -535,31 +531,8 @@ export function ChatOptionsModal({
 
   async function saveOptions() {
     if (!draft || !chatId) return;
-    const changes = original ? configurationChanges(original, draft) : [];
-    if (changes.length > 0) {
-      const confirmed = await Modal.confirm({
-        title: t("chat.options.title"),
-        content: (
-          <dl>
-            {changes.map((change) => (
-              <div key={change.field}>
-                <dt>
-                  <code>{change.field}</code>
-                </dt>
-                <dd>
-                  <del>{JSON.stringify(change.before) ?? "—"}</del>
-                  {" → "}
-                  <ins>{JSON.stringify(change.after) ?? "—"}</ins>
-                </dd>
-              </div>
-            ))}
-          </dl>
-        ),
-        okText: t("common.save"),
-        cancelText: t("common.cancel"),
-      });
-      if (!confirmed) return;
-    }
+    // Chat settings save in one step. The server returns the committed value,
+    // which becomes the new local state; there is no preview or second confirm.
     setSaving(true);
     try {
       const updated = await conversationApi.updateRunningConfig(chatId, draft);
@@ -579,41 +552,15 @@ export function ChatOptionsModal({
     if (!chatId) return;
     setApplyingDefaults(true);
     try {
-      const [current, defaults] = await Promise.all([
-        conversationApi.getRunningConfig(chatId),
-        agentsApi.getAgentChatRunningDefaults(selectedAgent),
-      ]);
-      const changes = configurationChanges(current, defaults);
-      const confirmed = await Modal.confirm({
-        title: t("chat.options.updateConfiguration", {
-          defaultValue: "应用全局配置",
-        }),
-        content: (
-          <dl>
-            {changes.map((change) => (
-              <div key={change.field}>
-                <dt>
-                  <code>{change.field}</code>
-                </dt>
-                <dd>
-                  <del>{JSON.stringify(change.before) ?? "—"}</del>
-                  {" → "}
-                  <ins>{JSON.stringify(change.after) ?? "—"}</ins>
-                </dd>
-              </div>
-            ))}
-          </dl>
-        ),
-        okText: t("common.save"),
-        cancelText: t("common.cancel"),
-      });
-      if (!confirmed) return;
+      // Read the current options first so an unavailable configuration is
+      // reported before the global defaults overwrite anything.
+      await conversationApi.getRunningConfig(chatId);
+      const defaults = await agentsApi.getAgentChatRunningDefaults(selectedAgent);
       const config = await conversationApi.updateRunningConfig(
         chatId,
         defaults,
       );
       setDraft(config);
-      setOriginal(config);
       setLoadError(null);
       toast.success(t("chat.options.saveSuccess"));
     } catch (error) {

@@ -341,33 +341,21 @@ async fn adopted_command_survives_lost_receipt_foreground_cancel_and_connection_
         .clone();
     // The Chat record carries the configuration in force; the command carries
     // only the Authority epoch that admitted the Turn.
-    let current_epoch = changed_configuration["epoch"]
-        .as_str()
-        .expect("Chat configuration epoch")
-        .to_owned();
-    changed_configuration["epoch"] = json!("changed-agent-configuration");
     changed_configuration["selected_agent_id"] = json!("changed-agent");
     changed_configuration["agent_assignment"]["agent_id"] = json!("changed-agent");
     store
         .commit_chat_agent_switch(
             chat_id,
             "default",
-            Some(&current_epoch),
             "changed-agent",
             json!({"previous_agent_id":"default", "selected_agent_id":"changed-agent"}),
             &changed_configuration,
         )
         .await
         .unwrap();
-    assert_eq!(
-        store
-            .load_chat_header(chat_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .agent_id,
-        "changed-agent"
-    );
+    let switched = store.load_chat_header(chat_id).await.unwrap().unwrap();
+    assert_eq!(switched.agent_id, "changed-agent");
+    let mut changed_configuration = switched.extra["hook_configuration"].clone();
     f.pair
         .source
         .runtime
@@ -399,16 +387,11 @@ async fn adopted_command_survives_lost_receipt_foreground_cancel_and_connection_
         .contains("original-complete"));
     assert_eq!(std::fs::read_to_string(f.cwd.join("starts")).unwrap(), "x");
     assert_eq!(completed.attempts.len(), 1);
-    changed_configuration["epoch"] = json!("retry-current-configuration");
     changed_configuration["capability_configuration"][rua_session::EXECUTION_DIRECTORY_KEY] = json!({
         "device_id":f.pair.source.device_id, "path":f.cwd.join("missing-current-chat-default"),
     });
     store
-        .replace_chat_configuration(
-            chat_id,
-            "changed-agent-configuration",
-            changed_configuration,
-        )
+        .replace_chat_configuration(chat_id, changed_configuration)
         .await
         .unwrap();
     let resolver = rua_server::services::task_authority::ServerTaskAuthorityResolver::new(

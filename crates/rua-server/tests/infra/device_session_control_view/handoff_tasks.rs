@@ -336,10 +336,7 @@ async fn handed_off_chat_controls_original_remote_task_and_retries_with_current_
         .await
         .unwrap()
         .unwrap();
-    let current_epoch = current_header.extra["hook_configuration"]["epoch"]
-        .as_str()
-        .unwrap()
-        .to_owned();
+    let current_epoch = current_header.extra["hook_configuration"]["config_revision"].clone();
     assert_eq!(
         current_header.extra["hook_configuration"]["security_config"]["tool_guard"]
             ["approval_mode"],
@@ -381,7 +378,7 @@ async fn handed_off_chat_controls_original_remote_task_and_retries_with_current_
             .unwrap()
             .unwrap();
         panic!("Retry configuration not applied: {error}; target agent={}, epoch={}, expected agent={next_agent}, epoch={current_epoch}, inbox={:?}",
-            header.agent_id, header.extra["hook_configuration"]["epoch"], executor.state.inbound_inbox.diagnostics(8));
+            header.agent_id, header.extra["hook_configuration"]["config_revision"], executor.state.inbound_inbox.diagnostics(8));
     }
     rua_config::atomic_write(&cwd.join("finish"), b"ready").unwrap();
     let (status, retry) = current

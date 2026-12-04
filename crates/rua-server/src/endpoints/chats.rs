@@ -523,7 +523,7 @@ pub fn router() -> Router<AppState> {
         .route("/chats/{chatId}/metadata", get(get_chat_metadata_agent))
         .route(
             "/chats/{chatId}/configuration",
-            get(preview_chat_configuration_agent).put(apply_chat_configuration_agent),
+            put(update_chat_configuration_agent),
         )
         .route(
             "/chats/{chatId}/queue/{inputId}",
@@ -608,13 +608,7 @@ pub(crate) async fn dispatch_saved_chat_control(
     .map_err(|error| chat_command_delivery_error(error, "Chat options"))
 }
 
-#[derive(Deserialize)]
-pub(crate) struct ChatConfigurationApply {
-    pub expected_epoch: String,
-    pub candidate_epoch: String,
-}
-
-async fn preview_chat_configuration_agent(
+async fn update_chat_configuration_agent(
     State(state): State<AppState>,
     ChatPath((agent_id, chat_id)): ChatPath<(String, String)>,
 ) -> Response {
@@ -622,24 +616,7 @@ async fn preview_chat_configuration_agent(
         &state,
         &agent_id,
         &chat_id,
-        ConversationControlDeviceAction::ViewConfiguration,
-    )
-    .await
-}
-
-async fn apply_chat_configuration_agent(
-    State(state): State<AppState>,
-    ChatPath((agent_id, chat_id)): ChatPath<(String, String)>,
-    Json(body): Json<ChatConfigurationApply>,
-) -> Response {
-    chat_configuration_agent(
-        &state,
-        &agent_id,
-        &chat_id,
-        ConversationControlDeviceAction::UpdateConfiguration {
-            expected_epoch: body.expected_epoch,
-            candidate_epoch: body.candidate_epoch,
-        },
+        ConversationControlDeviceAction::UpdateConfiguration,
     )
     .await
 }
@@ -2686,7 +2663,10 @@ async fn update_chat_core(
             .into_response();
     }
     if body.update_configuration {
-        return ApiError::BadRequest("Use the Chat configuration preview/apply endpoint with expected_epoch and candidate_epoch".to_string()).into_response();
+        return ApiError::BadRequest(
+            "Use the Chat configuration endpoint to save the complete configuration".to_string(),
+        )
+        .into_response();
     }
     let model_update_requested = body.model.is_some();
     let non_model_update_requested = body.name.is_some()
@@ -2909,12 +2889,6 @@ async fn update_chat_core(
             Ok(None) => chat_session_header(&updated, agent_id),
             Err(e) => return ApiError::from(e).into_response(),
         };
-        let previous_epoch = header
-            .extra
-            .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-            .and_then(|value| value.get("epoch"))
-            .and_then(serde_json::Value::as_str)
-            .map(str::to_string);
         if !listing_persisted_by_common_chat {
             if let Some(ref name) = body.name {
                 header.metadata.title = name.clone();
@@ -2937,13 +2911,11 @@ async fn update_chat_core(
         // returns the value it wrote; nothing re-reads the header afterwards.
         let mut committed_configuration = None;
         if body.collaboration_mode.is_some() {
-            if let (Some(epoch), Some(value)) = (
-                previous_epoch.as_deref(),
-                header
-                    .extra
-                    .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
-                    .cloned(),
-            ) {
+            if let Some(value) = header
+                .extra
+                .get(crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY)
+                .cloned()
+            {
                 let mut candidate =
                     match crate::services::product_hooks::ChatHookConfiguration::from_persisted(
                         value,
@@ -2952,7 +2924,6 @@ async fn update_chat_core(
                         Err(error) => return ApiError::Internal(error).into_response(),
                     };
                 candidate.collaboration_mode = serde_json::json!(updated.collaboration_mode);
-                candidate.epoch = rua_session::store::next_chat_configuration_epoch();
                 if let Err(message) = candidate.validate() {
                     return ApiError::Core(rua_core::RuaError::Validation { message })
                         .into_response();
@@ -2960,12 +2931,17 @@ async fn update_chat_core(
                 match store
                     .commit_config(
                         chat_id,
-                        epoch,
                         serde_json::to_value(&candidate).unwrap_or_default(),
                     )
                     .await
                 {
-                    Ok(_) => committed_configuration = Some(candidate),
+                    Ok(committed) => committed_configuration =
+                        match crate::services::product_hooks::ChatHookConfiguration::from_persisted(
+                            committed.configuration,
+                        ) {
+                            Ok(configuration) => Some(configuration),
+                            Err(error) => return ApiError::Internal(error).into_response(),
+                        },
                     Err(error) => return ApiError::from(error).into_response(),
                 }
             }

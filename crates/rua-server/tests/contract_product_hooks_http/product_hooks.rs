@@ -94,7 +94,7 @@ async fn turn_claim_captures_complete_configuration_snapshot() {
         .chat_configuration(&address)
         .await
         .unwrap();
-    assert_ne!(after.epoch, before.epoch);
+    assert_ne!(after.config_revision, before.config_revision);
 
     let claimed = test
         .state
@@ -215,10 +215,7 @@ async fn queued_claim_uses_current_epoch_while_active_turn_keeps_frozen_epoch() 
     )
     .await;
     let configuration_path = format!("/api/chats/{chat_id}/configuration");
-    let preview = read_json(request(&test.app, Method::GET, &configuration_path, None).await).await;
-    let updated = request(&test.app, Method::PUT, &configuration_path, Some(json!({
-        "expected_epoch": preview["current"]["epoch"], "candidate_epoch": preview["candidate"]["epoch"],
-    }))).await;
+    let updated = request(&test.app, Method::PUT, &configuration_path, None).await;
     assert_eq!(updated.status(), StatusCode::OK);
 
     let key = StreamKey::new(CONSOLE_CHANNEL_ID, address.clone(), Priority::Normal);
@@ -322,7 +319,7 @@ async fn running_configuration_update_preserves_claimed_epoch_and_persists_new_s
         .chat_configuration(&address)
         .await
         .unwrap();
-    assert_ne!(before.epoch, after.epoch);
+    assert_ne!(before.config_revision, after.config_revision);
     assert_eq!(after.running_config, running);
     assert_eq!(
         active.configuration_snapshot.as_deref().cloned().unwrap(),
@@ -424,7 +421,7 @@ async fn collaboration_mode_update_changes_only_future_configuration_epoch() {
         .chat_configuration(&address)
         .await
         .unwrap();
-    assert_ne!(after.epoch, before.epoch);
+    assert_ne!(after.config_revision, before.config_revision);
     assert_eq!(after.collaboration_mode, json!("plan"));
     assert_eq!(
         active.configuration_snapshot.as_deref().cloned().unwrap(),
@@ -480,18 +477,9 @@ async fn chat_security_changes_only_on_explicit_configuration_update() {
         initial
     );
     let path = format!("/api/chats/{chat_id}/configuration");
-    let preview_response = request(&test.app, Method::GET, &path, None).await;
-    assert_eq!(preview_response.status(), StatusCode::OK);
-    let preview = read_json(preview_response).await;
-    assert_eq!(
-        preview["current"]["security_config"]["tool_guard"]["approval_mode"],
-        "ask_first"
-    );
-    assert_eq!(
-        preview["candidate"]["security_config"]["tool_guard"]["approval_mode"],
-        "hands_off"
-    );
-    let applied = request(&test.app, Method::PUT, &path, Some(json!({"expected_epoch": preview["current"]["epoch"], "candidate_epoch": preview["candidate"]["epoch"]}))).await;
+    // Saving directly resolves the complete configuration from the changed
+    // Agent security settings and commits it in one step.
+    let applied = request(&test.app, Method::PUT, &path, None).await;
     assert_eq!(applied.status(), StatusCode::OK);
     assert_eq!(
         test.state
@@ -507,7 +495,7 @@ async fn chat_security_changes_only_on_explicit_configuration_update() {
 }
 
 #[tokio::test]
-async fn complete_configuration_preview_requires_matching_epoch_and_applies_exact_candidate() {
+async fn complete_configuration_save_commits_once_and_returns_the_committed_value() {
     let test = build_app();
     let agent_id = "preview-epoch-agent";
     let created = request(
@@ -523,65 +511,36 @@ async fn complete_configuration_preview_requires_matching_epoch_and_applies_exac
     let address = ChatAddress::new(chat_id);
     let scope = ChatStore::resolve(&test.state.rua_root, address.clone());
     let intake = &test.state.conversation_input_intake;
-    let preview = intake
-        .chat_configuration_control(&address, agent_id, scope.root(), None)
+    let store = rua_session::WorkspaceSessionStore::new(scope.root());
+
+    // One request saves the complete configuration; no preview or second
+    // confirmation round-trip exists.
+    let saved = intake
+        .update_chat_configuration(&address, agent_id, scope.root())
         .await
         .unwrap();
-    let same_epoch = test
-        .state
-        .conversation_input_intake
-        .chat_configuration(&address)
-        .await
-        .unwrap();
-    test.state
-        .conversation_input_intake
-        .set_chat_configuration(&address, same_epoch)
-        .await;
-    assert_eq!(preview["applied"], false);
-    assert_ne!(preview["current"]["epoch"], preview["candidate"]["epoch"]);
-    let before = test
-        .state
-        .conversation_input_intake
-        .chat_configuration(&address)
-        .await
-        .unwrap();
-    assert!(intake
-        .chat_configuration_control(
-            &address,
-            agent_id,
-            scope.root(),
-            Some(("stale", preview["candidate"]["epoch"].as_str().unwrap()))
-        )
-        .await
-        .is_err());
+    assert_eq!(saved["config_revision"], 1);
+    let persisted = store.load_chat_header(chat_id).await.unwrap().unwrap();
+    assert_eq!(persisted.extra["hook_configuration"], saved);
     assert_eq!(
         test.state
             .conversation_input_intake
             .chat_configuration(&address)
             .await
-            .unwrap(),
-        before
+            .unwrap()
+            .config_revision,
+        1
     );
-    let applied = intake
-        .chat_configuration_control(
-            &address,
-            agent_id,
-            scope.root(),
-            Some((
-                preview["current"]["epoch"].as_str().unwrap(),
-                preview["candidate"]["epoch"].as_str().unwrap(),
-            )),
-        )
+
+    // A second save is the newest value and advances the revision.
+    let saved_again = intake
+        .update_chat_configuration(&address, agent_id, scope.root())
         .await
         .unwrap();
-    assert_eq!(applied["applied"], true);
-    assert_eq!(applied["candidate"], preview["candidate"]);
-    let persisted = rua_session::WorkspaceSessionStore::new(scope.root())
-        .load_chat_header(chat_id)
-        .await
-        .unwrap()
-        .unwrap();
-    assert_eq!(persisted.extra["hook_configuration"], preview["candidate"]);
+    assert_eq!(saved_again["config_revision"], 2);
+    let persisted = store.load_chat_header(chat_id).await.unwrap().unwrap();
+    assert_eq!(persisted.extra["hook_configuration"], saved_again);
+
     let history = request(
         &test.app,
         Method::GET,
@@ -591,9 +550,78 @@ async fn complete_configuration_preview_requires_matching_epoch_and_applies_exac
     .await;
     assert_eq!(history.status(), StatusCode::OK);
     assert_eq!(
-        read_json(history).await["meta"]["hook_configuration"]["epoch"],
-        preview["candidate"]["epoch"]
+        read_json(history).await["meta"]["hook_configuration"]["config_revision"],
+        saved_again["config_revision"]
     );
+}
+
+#[tokio::test]
+async fn late_control_receipt_does_not_restore_an_older_model() {
+    let test = build_app();
+    let chat = super::support::seed_materialized_chat(&test, "default", "Late receipt").await;
+    let chat_id = chat["id"].as_str().unwrap();
+    let address = ChatAddress::new(chat_id);
+    let scope = ChatStore::resolve(&test.state.rua_root, address.clone());
+    let intake = &test.state.conversation_input_intake;
+    test.state
+        .provider_cells
+        .cell("fixture")
+        .write(serde_json::from_value(json!({
+            "id":"fixture", "name":"Fixture", "chat_model":"OpenAIChatModel", "base_url":"http://127.0.0.1:1/v1", "api_key":"fixture",
+            "models":[{"id":"old","name":"Old"},{"id":"new","name":"New"}]
+        })).unwrap())
+        .await
+        .unwrap();
+
+    // Save an "old" model, then capture metadata a concurrent publisher might
+    // still be holding.
+    intake
+        .update_authority_chat_model(
+            "default",
+            chat_id,
+            json!({"provider_id": "fixture", "model": "old"}),
+        )
+        .await
+        .unwrap();
+    let stale_meta = rua_server::services::conversation_authority_target::load_chat_control_meta(
+        scope.root(),
+        chat_id,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    let mut events = test
+        .state
+        .conversation_authority
+        .subscribe_control_events(&address)
+        .await;
+    intake
+        .update_authority_chat_model(
+            "default",
+            chat_id,
+            json!({"provider_id": "fixture", "model": "new"}),
+        )
+        .await
+        .unwrap();
+    // Drain the model_updated publication.
+    let _: serde_json::Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+
+    // A late publisher republishes pre-save metadata. The Control view still
+    // derives the model from the committed configuration, so the old model does
+    // not come back.
+    test.state
+        .conversation_authority
+        .publish_control_snapshot(&address, "late_receipt", &stale_meta)
+        .await;
+    let late: serde_json::Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
+    let new_revision = intake
+        .chat_configuration(&address)
+        .await
+        .unwrap()
+        .config_revision;
+    assert_eq!(late["reason"], "late_receipt");
+    assert_eq!(late["control"]["model"]["model"], "new");
+    assert_eq!(late["control"]["config_revision"], json!(new_revision));
 }
 
 #[tokio::test]
@@ -605,18 +633,13 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
     let scope = ChatStore::resolve(&test.state.rua_root, address.clone());
     let store = rua_session::WorkspaceSessionStore::new(scope.root());
     let intake = &test.state.conversation_input_intake;
-    let preview = intake
-        .chat_configuration_control(&address, "default", scope.root(), None)
-        .await
-        .unwrap();
-    let current_epoch = preview["current"]["epoch"].as_str().unwrap();
-    let candidate_epoch = preview["candidate"]["epoch"].as_str().unwrap();
     let before = test
         .state
         .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
+    let before_header = store.load_chat_header(chat_id).await.unwrap().unwrap();
     let mut events = test
         .state
         .conversation_authority
@@ -638,12 +661,7 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
     read_only.set_readonly(true);
     std::fs::set_permissions(&record_dir, read_only).unwrap();
     assert!(intake
-        .chat_configuration_control(
-            &address,
-            "default",
-            scope.root(),
-            Some((current_epoch, candidate_epoch))
-        )
+        .update_chat_configuration(&address, "default", scope.root())
         .await
         .is_err());
     assert_eq!(
@@ -654,13 +672,8 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
         Some(before)
     );
     assert_eq!(
-        store
-            .load_chat_header(chat_id)
-            .await
-            .unwrap()
-            .unwrap()
-            .extra["hook_configuration"],
-        preview["current"]
+        store.load_chat_header(chat_id).await.unwrap().unwrap(),
+        before_header
     );
     assert!(matches!(
         events.try_recv(),
@@ -668,16 +681,10 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
     ));
 
     std::fs::set_permissions(&record_dir, original_mode).unwrap();
-    let applied = intake
-        .chat_configuration_control(
-            &address,
-            "default",
-            scope.root(),
-            Some((current_epoch, candidate_epoch)),
-        )
+    let saved = intake
+        .update_chat_configuration(&address, "default", scope.root())
         .await
         .unwrap();
-    assert_eq!(applied["candidate"], preview["candidate"]);
     assert_eq!(
         store
             .load_chat_header(chat_id)
@@ -685,7 +692,7 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
             .unwrap()
             .unwrap()
             .extra["hook_configuration"],
-        preview["candidate"]
+        saved
     );
     assert_eq!(
         serde_json::to_value(
@@ -696,7 +703,7 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
                 .unwrap()
         )
         .unwrap(),
-        preview["candidate"]
+        saved
     );
     let event: serde_json::Value = serde_json::from_str(&events.try_recv().unwrap()).unwrap();
     assert_eq!(event["reason"], "configuration_updated");
@@ -707,7 +714,7 @@ async fn configuration_persistence_failure_does_not_adopt_or_publish_and_can_be_
 }
 
 #[tokio::test]
-async fn configuration_preview_preserves_unset_choices_in_a_complete_snapshot() {
+async fn configuration_save_preserves_unset_choices_in_a_complete_snapshot() {
     let test = build_app();
     let chat = super::support::seed_materialized_chat(&test, "default", "Unset choices").await;
     let chat_id = chat["id"].as_str().unwrap();
@@ -716,29 +723,26 @@ async fn configuration_preview_preserves_unset_choices_in_a_complete_snapshot() 
     let store = rua_session::WorkspaceSessionStore::new(scope.root());
     let mut header = store.load_chat_header(chat_id).await.unwrap().unwrap();
     let mut configuration = header.extra["hook_configuration"].clone();
-    let previous_epoch = configuration["epoch"].as_str().unwrap().to_string();
-    configuration["epoch"] = json!("unset-choices");
     for key in ["model", "thinking", "harness_configuration"] {
         configuration.as_object_mut().unwrap().remove(key);
         header.extra.insert(key.into(), json!({"stale": true}));
     }
     store
-        .replace_chat_configuration(chat_id, &previous_epoch, configuration)
+        .replace_chat_configuration(chat_id, configuration)
         .await
         .unwrap();
     store
         .save_chat_header_with_configuration(&header)
         .await
         .unwrap();
-    let preview = test
+    let saved = test
         .state
         .conversation_input_intake
-        .chat_configuration_control(&address, "default", scope.root(), None)
+        .update_chat_configuration(&address, "default", scope.root())
         .await
         .unwrap();
     for key in ["model", "thinking", "harness_configuration"] {
-        assert!(preview["current"].get(key).is_none());
-        assert!(preview["candidate"].get(key).is_none(), "changed {key}");
+        assert!(saved.get(key).is_none(), "changed {key}");
     }
 }
 
@@ -934,7 +938,7 @@ async fn invalid_configuration_is_rejected_before_submission_is_accepted() {
 }
 
 #[tokio::test]
-async fn complete_configuration_http_preview_and_apply_preserve_unknown_fields() {
+async fn complete_configuration_http_save_preserves_unknown_fields() {
     let test = build_app();
     let agent_id = "http-preview-agent";
     assert_eq!(
@@ -951,22 +955,11 @@ async fn complete_configuration_http_preview_and_apply_preserve_unknown_fields()
     let chat = super::support::seed_materialized_chat(&test, agent_id, "HTTP Preview").await;
     let chat_id = chat["id"].as_str().unwrap();
     let path = format!("/api/chats/{chat_id}/configuration");
-    let response = request(&test.app, Method::GET, &path, None).await;
+    // One PUT saves and returns the committed configuration.
+    let response = request(&test.app, Method::PUT, &path, None).await;
     assert_eq!(response.status(), StatusCode::OK);
-    let preview = read_json(response).await;
-    let response = request(
-        &test.app,
-        Method::PUT,
-        &path,
-        Some(json!({
-            "expected_epoch": preview["current"]["epoch"],
-            "candidate_epoch": preview["candidate"]["epoch"],
-        })),
-    )
-    .await;
-    assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(read_json(response).await["candidate"], preview["candidate"]);
-    let mut value = preview["candidate"].clone();
+    let saved = read_json(response).await;
+    let mut value = saved.clone();
     value["future_section"] = json!({"enabled": true});
     let snapshot: ChatHookConfiguration = serde_json::from_value(value.clone()).unwrap();
     assert_eq!(serde_json::to_value(snapshot).unwrap(), value);
@@ -1065,7 +1058,7 @@ async fn invalid_composition_preserves_persisted_and_runtime_epoch() {
 
     let response = request(
         &test.app,
-        Method::GET,
+        Method::PUT,
         &format!("/api/chats/{chat_id}/configuration"),
         None,
     )
@@ -1380,7 +1373,7 @@ async fn new_agent_chat_materializes_one_complete_configuration_epoch() {
         .unwrap();
     created["meta"] = serde_json::to_value(header.extra).unwrap();
     let configuration = &created["meta"]["hook_configuration"];
-    assert!(configuration["epoch"].as_str().is_some());
+    assert!(configuration["config_revision"].is_u64());
     assert_eq!(configuration["selected_agent_id"], agent_id);
     assert_eq!(configuration["model"]["provider_id"], "fixture");
     assert_eq!(configuration["model"]["model"], "fixture-model");
@@ -1850,14 +1843,11 @@ async fn product_hooks_release_acceptance_spans_registration_adoption_turn_and_a
     );
 
     let configuration_path = format!("/api/chats/{old_id}/configuration");
-    let preview = read_json(request(&test.app, Method::GET, &configuration_path, None).await).await;
-    let updated = request(&test.app, Method::PUT, &configuration_path, Some(json!({
-        "expected_epoch": preview["current"]["epoch"], "candidate_epoch": preview["candidate"]["epoch"],
-    }))).await;
+    let updated = request(&test.app, Method::PUT, &configuration_path, None).await;
     assert_eq!(updated.status(), StatusCode::OK);
     let updated = read_json(updated).await;
     assert_eq!(
-        updated["candidate"]["definition_revisions"],
+        updated["definition_revisions"],
         json!([format!("{DEFINITION_ID}@v1")])
     );
 
@@ -2062,10 +2052,20 @@ async fn automation_inventory_is_adopted_only_by_target_chat_and_future_turns() 
     }
     manager.load_config(config).await.unwrap();
     let path = format!("/api/chats/{id}/configuration");
-    let preview = read_json(request(&test.app, Method::GET, &path, None).await).await;
-    let capabilities = &preview["candidate"]["capability_configuration"];
+    assert_eq!(
+        test.state
+            .conversation_input_intake
+            .chat_configuration(&address)
+            .await
+            .unwrap(),
+        before
+    );
+    let applied = request(&test.app, Method::PUT, &path, None).await;
+    assert_eq!(applied.status(), StatusCode::OK);
+    let saved = read_json(applied).await;
+    let capabilities = &saved["capability_configuration"];
     for name in ["rua_browser", "rua_computer"] {
-        assert_eq!(capabilities["mcp_servers"][name], json!({}), "{preview}");
+        assert_eq!(capabilities["mcp_servers"][name], json!({}), "{saved}");
     }
     assert!(capabilities["tools"].is_null());
     assert_eq!(capabilities["selection_policy"]["mode"], "default_enabled");
@@ -2075,25 +2075,15 @@ async fn automation_inventory_is_adopted_only_by_target_chat_and_future_turns() 
         .unwrap()
         .iter()
         .all(|server| server.state == mcp_manager::status::McpConnectionState::NotConnected));
-    assert_eq!(
-        test.state
-            .conversation_input_intake
-            .chat_configuration(&address)
-            .await
-            .unwrap(),
-        before
-    );
-    let applied=request(&test.app,Method::PUT,&path,Some(json!({"expected_epoch":preview["current"]["epoch"],"candidate_epoch":preview["candidate"]["epoch"]}))).await;
-    assert_eq!(applied.status(), StatusCode::OK);
     let current = test
         .state
         .conversation_input_intake
         .chat_configuration(&address)
         .await
         .unwrap();
-    assert_eq!(serde_json::to_value(current).unwrap(), preview["candidate"]);
+    assert_eq!(serde_json::to_value(current).unwrap(), saved);
     let frozen = active.configuration_snapshot.as_deref().cloned().unwrap();
-    assert_eq!(frozen.epoch, before.epoch);
+    assert_eq!(frozen.config_revision, before.config_revision);
     assert_eq!(frozen.security_config, before.security_config);
     assert_eq!(
         frozen.capability_configuration,

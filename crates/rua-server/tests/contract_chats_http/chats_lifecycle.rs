@@ -4432,22 +4432,9 @@ async fn branch_copies_evergreen_selected_prefix_to_new_chat_directory() {
         .expect("append branch variant");
     let store = WorkspaceSessionStore::new(&workspace);
     let mut source_header = store.load_chat_header(&chat_id).await.unwrap().unwrap();
-    let previous_epoch = source_header.extra["hook_configuration"]["epoch"]
-        .as_str()
-        .unwrap()
-        .to_string();
     source_header.extra["hook_configuration"]["running_config"]["max_iters"] = json!(27);
-    source_header.extra["hook_configuration"]["epoch"] = json!("branch-fixture-config");
     store
-        .replace_chat_configuration(
-            &chat_id,
-            &previous_epoch,
-            source_header.extra["hook_configuration"].clone(),
-        )
-        .await
-        .unwrap();
-    store
-        .save_chat_header_with_configuration(&source_header)
+        .replace_chat_configuration(&chat_id, source_header.extra["hook_configuration"].clone())
         .await
         .unwrap();
     let checkpoint_state = store

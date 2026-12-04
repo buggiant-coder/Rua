@@ -158,7 +158,15 @@ impl HookDefinitionRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ChatHookConfiguration {
-    pub epoch: String,
+    /// Monotonic revision of the saved Chat configuration. It orders saves of
+    /// one Chat and is deliberately separate from `authority_epoch`, which
+    /// identifies where the Chat executes.
+    #[serde(
+        default,
+        alias = "epoch",
+        deserialize_with = "deserialize_config_revision"
+    )]
+    pub config_revision: u64,
     pub running_config: rua_config::ChatRunningConfig,
     pub security_config: rua_config::types::security::SecurityConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -192,6 +200,20 @@ pub struct ChatHookConfiguration {
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
 
+fn deserialize_config_revision<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    // A header written before `config_revision` existed carries an opaque epoch
+    // string. It had no order, so it reads as revision 0; the next save wins.
+    Ok(
+        match Option::<serde_json::Value>::deserialize(deserializer)? {
+            Some(serde_json::Value::Number(revision)) => revision.as_u64().unwrap_or(0),
+            Some(_) | None => 0,
+        },
+    )
+}
+
 impl ChatHookConfiguration {
     pub(crate) fn from_persisted(value: serde_json::Value) -> Result<Self, String> {
         let configuration: Self = serde_json::from_value(value)
@@ -203,7 +225,7 @@ impl ChatHookConfiguration {
     /// The part of a Chat configuration that actually authorizes work: which
     /// Agent runs, what that Agent may do, and how its actions are gated.
     ///
-    /// A configuration epoch changes for any edit, including a model or
+    /// A configuration revision changes for any edit, including a model or
     /// temperature change that widens no permission. Authority checks compare
     /// this fingerprint instead, so an unrelated edit cannot invalidate an
     /// approval that still means the same thing.
@@ -222,10 +244,21 @@ impl ChatHookConfiguration {
         format!("sha256:{:x}", Sha256::digest(&encoded))
     }
 
-    pub fn validate(&self) -> Result<(), String> {
-        if self.epoch.trim().is_empty() {
-            return Err("Chat configuration epoch is empty".to_string());
+    /// The model slot exactly as the committed configuration stores it. This is
+    /// the only value a reader may display as the Chat's current model.
+    pub fn model_slot(&self) -> Option<serde_json::Value> {
+        let mut slot = self.model.as_ref()?.as_object()?.clone();
+        if let Some(thinking) = self
+            .thinking
+            .as_ref()
+            .and_then(serde_json::Value::as_object)
+        {
+            slot.extend(thinking.clone());
         }
+        Some(serde_json::Value::Object(slot))
+    }
+
+    pub fn validate(&self) -> Result<(), String> {
         self.running_config.validate()?;
         if let Some(configuration) = self.capability_configuration.as_ref() {
             configuration
@@ -256,7 +289,12 @@ impl ChatHookConfiguration {
 /// second mutable configuration.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct HookExecutionPlan {
-    pub configuration_epoch: String,
+    #[serde(
+        default,
+        alias = "configuration_epoch",
+        deserialize_with = "deserialize_config_revision"
+    )]
+    pub config_revision: u64,
     pub selected_agent_id: String,
     pub definition_revisions: Vec<String>,
     pub effective_hooks: Vec<ResolvedHookBinding>,
@@ -267,7 +305,7 @@ pub struct HookExecutionPlan {
 impl ChatHookConfiguration {
     pub fn hook_execution_plan(&self) -> HookExecutionPlan {
         HookExecutionPlan {
-            configuration_epoch: self.epoch.clone(),
+            config_revision: self.config_revision,
             selected_agent_id: self.selected_agent_id.clone(),
             definition_revisions: self.definition_revisions.clone(),
             effective_hooks: self.effective_hooks.clone(),
@@ -285,13 +323,6 @@ pub fn hook_execution_plan_from_metadata(
         .map(serde_json::from_value)
         .transpose()
         .map_err(|error| format!("invalid Hook execution plan: {error}"))
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
-pub struct ChatConfigurationPreview {
-    pub current: ChatHookConfiguration,
-    pub candidate: ChatHookConfiguration,
-    pub applied: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -1025,7 +1056,7 @@ impl ProductHookService {
             .map(|binding| binding.definition_revision.clone())
             .collect();
         let snapshot = ChatHookConfiguration {
-            epoch: rua_session::store::next_chat_configuration_epoch(),
+            config_revision: 0,
             running_config: materialization.running_config,
             security_config: materialization.security_config,
             extra: serde_json::Map::new(),

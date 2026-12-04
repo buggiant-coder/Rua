@@ -1350,6 +1350,12 @@ export function useConversationViewRuntime({
       ? initialCachedViewRef.current.history.model
       : undefined,
   );
+  // Chat configuration saves are ordered by their own monotonic revision. It is
+  // independent of the Control revision, so an older history or receipt can
+  // never put the previous model back into the header.
+  const committedConfigRevisionRef = useRef<number>(
+    initialCachedViewRef.current?.history?.control?.config_revision ?? 0,
+  );
   const [approvalSnapshot, setApprovalSnapshot] = useState<ApprovalSnapshot>(
     () =>
       initialCachedViewRef.current?.approvalSnapshot ?? {
@@ -1519,6 +1525,14 @@ export function useConversationViewRuntime({
   const applyControlProjection = useCallback(
     (control: ConversationControlView) => {
       if (!convergence.acceptControl(control)) return;
+      const incomingRevision = control.config_revision ?? 0;
+      if (incomingRevision >= committedConfigRevisionRef.current) {
+        committedConfigRevisionRef.current = incomingRevision;
+      } else {
+        // A late snapshot built from an older committed configuration must not
+        // overwrite the displayed model.
+        control = { ...control, model: undefined };
+      }
       setHistory((current) =>
         mergeStableHistory(current, {
           ...(current || { messages: [] }),
@@ -2807,6 +2821,8 @@ export function useConversationViewRuntime({
     clearPendingStreamFoldFlush();
     clearPendingActiveRegenerationFlush();
     pendingSubmittedUserRef.current = null;
+    committedConfigRevisionRef.current = 0;
+    committedModelRef.current = cached?.history.model;
     setActiveUser(cached?.activeUser ?? null);
     activeUserRef.current = cached?.activeUser ?? null;
     setStreamFold(cached?.streamFold ?? null);

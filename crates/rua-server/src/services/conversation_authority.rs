@@ -57,6 +57,10 @@ pub struct ConversationControlView {
     #[serde(default)]
     pub background_work: crate::services::background_work::BackgroundWorkView,
     pub revision: u64,
+    /// Revision of the committed Chat configuration this view was built from.
+    /// It orders configuration saves independently of the Control revision.
+    #[serde(default)]
+    pub config_revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub authority_device_id: Option<String>,
     pub placement: ConversationAuthorityPlacementView,
@@ -3142,9 +3146,22 @@ impl ConversationAuthority {
         let background_work = self.background_work_view(address).await;
         let can_pause_queue =
             !queue_entries.is_empty() && !self.is_queue_drain_paused(address).await;
+        // The displayed model always comes from the current committed Chat
+        // configuration. A caller that loaded metadata before a concurrent save
+        // must not republish the older model under a newer Control revision.
+        let committed_configuration = self.chat_configuration(address).await;
+        let config_revision = committed_configuration
+            .as_ref()
+            .map(|configuration| configuration.config_revision)
+            .unwrap_or_default();
+        let model = committed_configuration
+            .as_ref()
+            .and_then(|configuration| configuration.model_slot())
+            .or_else(|| meta.get(CHAT_MODEL_META_KEY).cloned());
         ConversationControlView {
             background_work,
             revision,
+            config_revision,
             authority_device_id,
             placement,
             active_turn,
@@ -3156,7 +3173,7 @@ impl ConversationAuthority {
                 active: acp_active,
                 binding: acp_binding,
             },
-            model: meta.get(CHAT_MODEL_META_KEY).cloned(),
+            model,
             running_config: None,
             chat_agent_state: None,
             allowed_controls: ConversationAllowedControls {

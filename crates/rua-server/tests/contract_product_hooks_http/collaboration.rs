@@ -2040,29 +2040,20 @@ async fn source_configuration_update_leaves_existing_child_configuration_untouch
             .chat_configuration(&child.chat)
             .await
             .unwrap()
-            .epoch,
-        before.epoch,
+            .config_revision,
+        before.config_revision,
         "Agent default changes must not reach the child"
     );
 
     let path = format!("/api/chats/{}/configuration", source.address.chat_id());
-    let preview = read_json(request(&test.app, Method::GET, &path, None).await).await;
+    let applied = request(&test.app, Method::PUT, &path, None).await;
+    assert_eq!(applied.status(), StatusCode::OK);
+    let saved = read_json(applied).await;
     assert_eq!(
-        preview["candidate"]["security_config"]["tool_guard"]["approval_mode"],
+        saved["security_config"]["tool_guard"]["approval_mode"],
         "ask_first"
     );
-    let candidate_epoch = preview["candidate"]["epoch"].as_str().unwrap().to_string();
-    let applied = request(
-        &test.app,
-        Method::PUT,
-        &path,
-        Some(json!({
-            "expected_epoch": preview["current"]["epoch"],
-            "candidate_epoch": candidate_epoch,
-        })),
-    )
-    .await;
-    assert_eq!(applied.status(), StatusCode::OK);
+    let candidate_revision = saved["config_revision"].as_u64().unwrap();
 
     // The source really applied the new configuration...
     let source_after = test
@@ -2071,7 +2062,7 @@ async fn source_configuration_update_leaves_existing_child_configuration_untouch
         .chat_configuration(&source.address)
         .await
         .unwrap();
-    assert_eq!(source_after.epoch, candidate_epoch);
+    assert_eq!(source_after.config_revision, candidate_revision);
     assert_eq!(source_after.security_config, updated_security);
 
     // ...while the existing child keeps exactly the configuration it was created with.
@@ -2153,26 +2144,17 @@ async fn new_child_copies_source_effective_configuration_and_is_never_gated() {
     let source = caller(&test, "child-copy-source").await;
 
     let path = format!("/api/chats/{}/configuration", source.address.chat_id());
-    let preview = read_json(request(&test.app, Method::GET, &path, None).await).await;
-    let candidate_epoch = preview["candidate"]["epoch"].as_str().unwrap().to_string();
-    let applied = request(
-        &test.app,
-        Method::PUT,
-        &path,
-        Some(json!({
-            "expected_epoch": preview["current"]["epoch"],
-            "candidate_epoch": candidate_epoch,
-        })),
-    )
-    .await;
+    let applied = request(&test.app, Method::PUT, &path, None).await;
     assert_eq!(applied.status(), StatusCode::OK);
+    let saved = read_json(applied).await;
+    let candidate_revision = saved["config_revision"].as_u64().unwrap();
     let source_configuration = test
         .state
         .conversation_input_intake
         .chat_configuration(&source.address)
         .await
         .unwrap();
-    assert_eq!(source_configuration.epoch, candidate_epoch);
+    assert_eq!(source_configuration.config_revision, candidate_revision);
 
     // A child created afterwards starts from the configuration the source is
     // actually executing, without waiting for any inheritance step.
@@ -2335,22 +2317,13 @@ async fn direct_child_configuration_update_preserves_inherited_security() {
         .unwrap();
 
     let path = format!("/api/chats/{}/configuration", child.chat.chat_id());
-    let preview = read_json(request(&test.app, Method::GET, &path, None).await).await;
+    let applied = request(&test.app, Method::PUT, &path, None).await;
+    assert_eq!(applied.status(), StatusCode::OK);
+    let saved = read_json(applied).await;
     assert_eq!(
-        preview["candidate"]["security_config"],
+        saved["security_config"],
         serde_json::to_value(&before.security_config).unwrap()
     );
-    let applied = request(
-        &test.app,
-        Method::PUT,
-        &path,
-        Some(json!({
-            "expected_epoch": preview["current"]["epoch"],
-            "candidate_epoch": preview["candidate"]["epoch"],
-        })),
-    )
-    .await;
-    assert_eq!(applied.status(), StatusCode::OK);
     assert_eq!(
         test.state
             .conversation_input_intake

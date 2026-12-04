@@ -2703,15 +2703,6 @@ describe("owned ChatPage route identity", () => {
       screen.getAllByRole("button", { name: label("common.enable") })[0],
     );
     fireEvent.click(screen.getByRole("button", { name: label("common.save") }));
-    const preview = (await screen.findByText("max_iters")).closest(
-      '[role="dialog"]',
-    );
-    expect(chatApiMock.updateRunningConfig).not.toHaveBeenCalled();
-    fireEvent.click(
-      within(preview as HTMLElement).getByRole("button", {
-        name: label("common.save"),
-      }),
-    );
 
     await waitFor(() => {
       expect(chatApiMock.updateRunningConfig).toHaveBeenCalledWith(
@@ -2725,79 +2716,48 @@ describe("owned ChatPage route identity", () => {
   });
 
   it("opens Chat options without generating a complete configuration candidate", async () => {
-    const previewSpy = vi
-      .spyOn(conversationApi, "previewConfiguration")
-      .mockImplementation(() => new Promise(() => {}));
-    try {
-      renderChat("/chats/chat-1");
-      fireEvent.click(screen.getByLabelText(label("common.more")));
-      fireEvent.click(
-        await screen.findByRole("menuitem", {
-          name: label("chat.options.menu"),
-        }),
-      );
-      const save = await screen.findByRole("button", {
-        name: label("common.save"),
-      });
-      await waitFor(() => expect(save).toBeEnabled());
-      expect(chatApiMock.getRunningConfig).toHaveBeenCalledWith("chat-1");
-      expect(previewSpy).not.toHaveBeenCalled();
-    } finally {
-      previewSpy.mockRestore();
-    }
+    renderChat("/chats/chat-1");
+    fireEvent.click(screen.getByLabelText(label("common.more")));
+    fireEvent.click(
+      await screen.findByRole("menuitem", {
+        name: label("chat.options.menu"),
+      }),
+    );
+    const save = await screen.findByRole("button", {
+      name: label("common.save"),
+    });
+    await waitFor(() => expect(save).toBeEnabled());
+    expect(chatApiMock.getRunningConfig).toHaveBeenCalledWith("chat-1");
   });
 
-  it("applies only global running defaults after confirming their differences", async () => {
+  it("applies global running defaults in one save without a confirmation step", async () => {
     const defaults = { ...runningConfig(), max_iters: 42 };
     agentsApiMock.getAgentChatRunningDefaults.mockResolvedValue(defaults);
-    const previewSpy = vi
-      .spyOn(conversationApi, "previewConfiguration")
-      .mockRejectedValue(
-        new Error("Complete configuration is outside running options"),
-      );
-    const applySpy = vi.spyOn(conversationApi, "applyConfiguration");
-    try {
-      renderChat("/chats/chat-1");
-      fireEvent.click(screen.getByLabelText(label("common.more")));
-      fireEvent.click(
-        await screen.findByRole("menuitem", {
-          name: label("chat.options.menu"),
-        }),
-      );
-      const apply = await screen.findByRole("button", { name: "应用全局配置" });
-      await waitFor(() => expect(apply).toBeEnabled());
-      expect(
-        screen.queryByRole("button", { name: /重置/ }),
-      ).not.toBeInTheDocument();
-      fireEvent.click(apply);
-      const dialog = (await screen.findByText("max_iters")).closest(
-        '[role="dialog"]',
-      );
-      expect(chatApiMock.updateRunningConfig).not.toHaveBeenCalled();
-      expect(within(dialog as HTMLElement).getByText("42")).toBeInTheDocument();
-      fireEvent.click(
-        within(dialog as HTMLElement).getByRole("button", {
-          name: label("common.save"),
-        }),
-      );
-      await waitFor(() =>
-        expect(chatApiMock.updateRunningConfig).toHaveBeenCalledWith(
-          "chat-1",
-          defaults,
-        ),
-      );
-      expect(agentsApiMock.getAgentChatRunningDefaults).toHaveBeenCalledWith(
-        "default",
-      );
-      expect(previewSpy).not.toHaveBeenCalled();
-      expect(applySpy).not.toHaveBeenCalled();
-    } finally {
-      previewSpy.mockRestore();
-      applySpy.mockRestore();
-    }
+    renderChat("/chats/chat-1");
+    fireEvent.click(screen.getByLabelText(label("common.more")));
+    fireEvent.click(
+      await screen.findByRole("menuitem", {
+        name: label("chat.options.menu"),
+      }),
+    );
+    const apply = await screen.findByRole("button", { name: "应用全局配置" });
+    await waitFor(() => expect(apply).toBeEnabled());
+    expect(
+      screen.queryByRole("button", { name: /重置/ }),
+    ).not.toBeInTheDocument();
+    fireEvent.click(apply);
+    await waitFor(() =>
+      expect(chatApiMock.updateRunningConfig).toHaveBeenCalledWith(
+        "chat-1",
+        defaults,
+      ),
+    );
+    expect(agentsApiMock.getAgentChatRunningDefaults).toHaveBeenCalledWith(
+      "default",
+    );
   });
 
-  it("can cancel and retry applying running defaults after a transient options read failure", async () => {
+  it("retries applying running defaults after a transient options read failure", async () => {
     chatApiMock.getRunningConfig.mockRejectedValueOnce(
       new Error("Temporary connection failure"),
     );
@@ -2811,23 +2771,9 @@ describe("owned ChatPage route identity", () => {
     const apply = await screen.findByRole("button", { name: "应用全局配置" });
     await waitFor(() => expect(apply).toBeEnabled());
     fireEvent.click(apply);
-    let dialog = (await screen.findByText("max_iters")).closest(
-      '[role="dialog"]',
-    );
-    fireEvent.click(
-      within(dialog as HTMLElement).getByRole("button", {
-        name: label("common.cancel"),
-      }),
-    );
     expect(chatApiMock.updateRunningConfig).not.toHaveBeenCalled();
     await waitFor(() => expect(apply).toBeEnabled());
     fireEvent.click(apply);
-    dialog = (await screen.findByText("max_iters")).closest('[role="dialog"]');
-    fireEvent.click(
-      within(dialog as HTMLElement).getByRole("button", {
-        name: label("common.save"),
-      }),
-    );
     await waitFor(() =>
       expect(chatApiMock.updateRunningConfig).toHaveBeenCalledWith(
         "chat-1",
@@ -2841,9 +2787,6 @@ describe("owned ChatPage route identity", () => {
         ),
       ).not.toBeInTheDocument(),
     );
-    expect(
-      screen.getByRole("button", { name: label("common.save") }),
-    ).toBeEnabled();
   });
 
   it("keeps remote chat options open after authority update failure", async () => {
@@ -3002,29 +2945,6 @@ describe("owned ChatPage route identity", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: label("common.save") }));
-    const preview = (
-      await screen.findByText(
-        "tool_result_compact.projection_truncation_batch_size",
-      )
-    ).closest('[role="dialog"]');
-    expect(chatApiMock.updateRunningConfig).not.toHaveBeenCalled();
-    fireEvent.click(
-      within(preview as HTMLElement).getByRole("button", {
-        name: label("common.cancel"),
-      }),
-    );
-    expect(chatApiMock.updateRunningConfig).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: label("common.save") }));
-    const confirmedPreview = (
-      await screen.findByText(
-        "tool_result_compact.projection_truncation_batch_size",
-      )
-    ).closest('[role="dialog"]');
-    fireEvent.click(
-      within(confirmedPreview as HTMLElement).getByRole("button", {
-        name: label("common.save"),
-      }),
-    );
     await waitFor(() => {
       expect(chatApiMock.updateRunningConfig).toHaveBeenCalledWith(
         "chat-1",

@@ -1,7 +1,9 @@
-//! Authority-serialized Chat configuration updates. Persistence precedes runtime
+//! Authority-serialized Chat configuration updates. A save resolves the complete
+//! configuration and commits it in one step: persistence precedes runtime
 //! adoption, collaboration propagation, Control View publication and Sync. The
-//! guard covers preview validation as well as commit, so Turn claim cannot see
-//! an intermediate configuration. Resource capture remains side-effect free.
+//! store assigns the monotonic `config_revision`, so Turn claim cannot observe
+//! an intermediate configuration and an older save can never win. Resource
+//! capture remains side-effect free.
 
 use std::path::Path;
 
@@ -12,7 +14,6 @@ use serde_json::Value;
 use tokio::sync::OwnedMutexGuard;
 
 use super::ConversationInputIntake;
-use crate::services::conversation_authority_placement::CHAT_MODEL_META_KEY;
 use crate::services::conversation_authority_target::chat_control_meta_from_header;
 use crate::services::product_hooks::{ChatHookConfiguration, CHAT_HOOK_CONFIGURATION_META_KEY};
 
@@ -33,9 +34,9 @@ pub(super) struct ChatConfigurationUpdate<'a> {
     _transition: Option<OwnedMutexGuard<()>>,
 }
 
-enum Publication<'a> {
-    Model(&'a Value),
-    RunningConfig(&'a ChatRunningConfig),
+enum Publication {
+    Model,
+    RunningConfig(serde_json::Value),
     Complete,
     Handoff,
 }
@@ -82,12 +83,13 @@ impl<'a> ChatConfigurationUpdate<'a> {
         let mut candidate = current.clone();
         candidate.model = Some(model);
         candidate.thinking = thinking;
-        candidate.epoch = rua_session::store::next_chat_configuration_epoch();
         candidate.validate()?;
         let committed = self.commit(&candidate).await?;
-        let model = rua_chat::model_slot_from_header(&committed.header)
+        let model = committed
+            .config
+            .model_slot()
             .ok_or("updated Chat has no selected model")?;
-        self.publish(Publication::Model(&model), &committed)
+        self.publish(Publication::Model, &committed)
             .await
             .map_err(|error| error.to_string())?;
         Ok(model)
@@ -103,7 +105,6 @@ impl<'a> ChatConfigurationUpdate<'a> {
         })?;
         let mut candidate = current.clone();
         candidate.running_config = running;
-        candidate.epoch = rua_session::store::next_chat_configuration_epoch();
         candidate
             .validate()
             .map_err(|message| RuaError::Validation { message })?;
@@ -111,34 +112,25 @@ impl<'a> ChatConfigurationUpdate<'a> {
             .commit(&candidate)
             .await
             .map_err(|message| RuaError::Validation { message })?;
-        self.publish(
-            Publication::RunningConfig(&committed.config.running_config),
-            &committed,
-        )
-        .await?;
+        let running = serde_json::to_value(&committed.config.running_config).map_err(|error| {
+            RuaError::Runtime {
+                message: format!("serialize Chat Running Config: {error}"),
+            }
+        })?;
+        self.publish(Publication::RunningConfig(running), &committed)
+            .await?;
         Ok(committed.config.running_config.clone())
     }
 
+    /// Saves a complete configuration in one step. The store assigns the next
+    /// revision, so a retry after a durable commit simply commits again as the
+    /// newest value instead of replaying a preview fingerprint.
     pub(super) async fn replace(
         &self,
         candidate: &ChatHookConfiguration,
     ) -> Result<CommittedChatConfig, String> {
-        let current = self.current().ok_or("Chat not found")?;
-        // A retry after the durable commit resumes propagation/publication without
-        // creating a second epoch or re-adopting the already applied candidate.
-        let committed = if current.epoch != candidate.epoch {
-            self.commit(candidate).await?
-        } else {
-            let header = WorkspaceSessionStore::new(self.scope_root)
-                .load_chat_header(self.address.chat_id().as_str())
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or("Chat not found")?;
-            CommittedChatConfig {
-                config: current.clone(),
-                header,
-            }
-        };
+        self.current().ok_or("Chat not found")?;
+        let committed = self.commit(candidate).await?;
         self.publish(Publication::Complete, &committed)
             .await
             .map_err(|error| error.to_string())?;
@@ -149,11 +141,10 @@ impl<'a> ChatConfigurationUpdate<'a> {
         &self,
         candidate: &ChatHookConfiguration,
     ) -> Result<CommittedChatConfig, String> {
-        let current = self.current().ok_or("Chat not found")?;
+        self.current().ok_or("Chat not found")?;
         let committed = WorkspaceSessionStore::new(self.scope_root)
             .commit_config(
                 self.address.chat_id().as_str(),
-                &current.epoch,
                 serde_json::to_value(candidate).map_err(|error| error.to_string())?,
             )
             .await
@@ -167,7 +158,7 @@ impl<'a> ChatConfigurationUpdate<'a> {
 
     async fn publish(
         &self,
-        publication: Publication<'_>,
+        publication: Publication,
         committed: &CommittedChatConfig,
     ) -> rua_core::Result<()> {
         self.intake
@@ -175,24 +166,14 @@ impl<'a> ChatConfigurationUpdate<'a> {
             .await;
         {
             let authority = &self.intake.conversation_authority;
-            let mut meta = chat_control_meta_from_header(&committed.header);
+            let meta = chat_control_meta_from_header(&committed.header);
             match publication {
-                Publication::Model(model) => {
-                    if !meta.is_object() {
-                        meta = serde_json::json!({});
-                    }
-                    meta.as_object_mut()
-                        .expect("model control metadata is an object")
-                        .insert(CHAT_MODEL_META_KEY.into(), model.clone());
+                Publication::Model => {
                     authority
                         .publish_control_snapshot(self.address, "model_updated", &meta)
                         .await;
                 }
                 Publication::RunningConfig(running) => {
-                    let running =
-                        serde_json::to_value(running).map_err(|error| RuaError::Runtime {
-                            message: format!("serialize Chat Running Config: {error}"),
-                        })?;
                     authority
                         .publish_running_config_snapshot(self.address, &meta, running)
                         .await;
@@ -236,11 +217,12 @@ pub(super) async fn publish_handoff_configuration_locked(
     )
     .map_err(|error| error.to_string())?;
     // An Activated receipt can be replayed after a later ordinary configuration
-    // update. Repair runtime projections from disk, never revive that old epoch.
-    let current = if persisted.epoch == candidate.epoch {
-        candidate
+    // update. Revisions only move forward, so a candidate older than what is
+    // already persisted must repair from disk instead of reviving itself.
+    let current = if persisted.config_revision > candidate.config_revision {
+        persisted
     } else {
-        &persisted
+        candidate.clone()
     };
     let update = ChatConfigurationUpdate {
         intake,
@@ -250,7 +232,7 @@ pub(super) async fn publish_handoff_configuration_locked(
         _transition: None,
     };
     let committed = CommittedChatConfig {
-        config: current.clone(),
+        config: current,
         header,
     };
     // A handoff changes only this Chat's execution location, never child Chats.

@@ -791,9 +791,22 @@ pub struct CommittedChatConfiguration {
     pub header: ChatSessionHeader,
 }
 
-/// Generates the epoch for a new Chat configuration commit.
-pub fn next_chat_configuration_epoch() -> String {
-    format!("hook-config-{}", uuid::Uuid::new_v4())
+/// Reads the saved Chat configuration revision from a raw configuration value.
+///
+/// `config_revision` is a monotonic counter that orders saves of one Chat. A
+/// header written before this field existed may still carry the old opaque
+/// `epoch` string; that value had no order, so it reads as revision 0 and the
+/// next save wins. No data migration is performed.
+pub fn chat_configuration_revision(configuration: &Value) -> u64 {
+    configuration
+        .get("config_revision")
+        .and_then(Value::as_u64)
+        .unwrap_or(0)
+}
+
+/// Returns the revision a save of `configuration` must receive.
+pub fn next_chat_configuration_revision(configuration: &Value) -> u64 {
+    chat_configuration_revision(configuration).saturating_add(1)
 }
 
 impl ChatSessionHeader {
@@ -1353,7 +1366,6 @@ impl WorkspaceSessionStore {
         &self,
         chat_id: &str,
         expected_agent_id: &str,
-        expected_epoch: Option<&str>,
         new_agent_id: &str,
         event: Value,
         configuration: &Value,
@@ -1367,15 +1379,9 @@ impl WorkspaceSessionStore {
                 id: chat_id.into(),
             }
         })?;
-        let current_epoch = header
-            .extra
-            .get("hook_configuration")
-            .and_then(|configuration| configuration.get("epoch"))
-            .and_then(Value::as_str)
-            .map(str::to_owned);
-        if header.agent_id != expected_agent_id || current_epoch.as_deref() != expected_epoch {
+        if header.agent_id != expected_agent_id {
             return Err(rua_core::RuaError::Validation {
-                message: "Chat configuration changed; reload before updating".into(),
+                message: "Chat Agent changed; reload before updating".into(),
             });
         }
         if header
@@ -1386,16 +1392,10 @@ impl WorkspaceSessionStore {
                 message: "Chat has a fixed Agent".into(),
             });
         }
-        let epoch = configuration
-            .get("epoch")
+        if configuration
+            .get("selected_agent_id")
             .and_then(Value::as_str)
-            .unwrap_or_default();
-        if epoch.is_empty()
-            || Some(epoch) == current_epoch.as_deref()
-            || configuration
-                .get("selected_agent_id")
-                .and_then(Value::as_str)
-                != Some(new_agent_id)
+            != Some(new_agent_id)
             || event.get("selected_agent_id").and_then(Value::as_str) != Some(new_agent_id)
             || event.get("previous_agent_id").and_then(Value::as_str) != Some(expected_agent_id)
         {
@@ -1421,9 +1421,23 @@ impl WorkspaceSessionStore {
                 message: "Invalid Chat Agent selection history".into(),
             })?;
         events.push(event);
+        // A complete Agent switch is a configuration save too: the store owns the
+        // monotonic revision so no caller can resurrect an older configuration.
+        let mut configuration = configuration.clone();
+        if let Some(object) = configuration.as_object_mut() {
+            let revision = next_chat_configuration_revision(
+                &header
+                    .extra
+                    .get("hook_configuration")
+                    .cloned()
+                    .unwrap_or(Value::Null),
+            );
+            object.insert("config_revision".into(), serde_json::json!(revision));
+            object.remove("epoch");
+        }
         header
             .extra
-            .insert("hook_configuration".to_string(), configuration.clone());
+            .insert("hook_configuration".to_string(), configuration);
         let next = serde_json::to_vec_pretty(&header).map_err(|e| rua_core::RuaError::Io {
             message: e.to_string(),
         })?;
@@ -1450,29 +1464,17 @@ impl WorkspaceSessionStore {
 
     /// Commits a new Chat configuration while holding the Chat write lock.
     ///
-    /// The store owns the final version check: `expected_epoch` must still be
-    /// the persisted epoch, and the candidate must advance it. The returned
+    /// The store assigns the next monotonic `config_revision`. Saves of one Chat
+    /// are serialized here, so concurrent writers are last-writer-wins and a
+    /// caller can never write an older revision over a newer one. The returned
     /// header is the exact record written, so callers build responses,
     /// notifications and Control metadata from the committed value instead of
     /// re-reading (and possibly racing) the header.
     pub async fn commit_config(
         &self,
         chat_id: &str,
-        expected_epoch: &str,
-        configuration: serde_json::Value,
+        mut configuration: serde_json::Value,
     ) -> Result<CommittedChatConfiguration> {
-        let epoch = configuration
-            .get("epoch")
-            .and_then(serde_json::Value::as_str)
-            .filter(|epoch| !epoch.is_empty())
-            .ok_or_else(|| rua_core::RuaError::Validation {
-                message: "Chat configuration epoch is required".to_string(),
-            })?;
-        if epoch == expected_epoch {
-            return Err(rua_core::RuaError::Validation {
-                message: "New Chat configuration must have a new epoch".to_string(),
-            });
-        }
         let lock = self.chat_write_lock(chat_id);
         let _guard = lock.lock().await;
         let mut header =
@@ -1482,17 +1484,6 @@ impl WorkspaceSessionStore {
                     resource: "chat".to_string(),
                     id: chat_id.to_string(),
                 })?;
-        if header
-            .extra
-            .get("hook_configuration")
-            .and_then(|value| value.get("epoch"))
-            .and_then(serde_json::Value::as_str)
-            != Some(expected_epoch)
-        {
-            return Err(rua_core::RuaError::Validation {
-                message: "Chat configuration changed; reload before updating".to_string(),
-            });
-        }
         // A configuration whose selected Agent disagrees with the Chat's
         // selection is not a standalone change; it must go through a complete
         // Agent switch that republishes both together.
@@ -1507,6 +1498,19 @@ impl WorkspaceSessionStore {
                         .to_string(),
                 });
             }
+        }
+        let revision = next_chat_configuration_revision(
+            &header
+                .extra
+                .get("hook_configuration")
+                .cloned()
+                .unwrap_or(Value::Null),
+        );
+        if let Some(object) = configuration.as_object_mut() {
+            object.insert("config_revision".into(), serde_json::json!(revision));
+            // Drop the legacy opaque epoch so one saved configuration has one
+            // version field.
+            object.remove("epoch");
         }
         header
             .extra
@@ -1532,12 +1536,9 @@ impl WorkspaceSessionStore {
     pub async fn replace_chat_configuration(
         &self,
         chat_id: &str,
-        expected_epoch: &str,
         configuration: serde_json::Value,
     ) -> Result<()> {
-        self.commit_config(chat_id, expected_epoch, configuration)
-            .await
-            .map(|_| ())
+        self.commit_config(chat_id, configuration).await.map(|_| ())
     }
 
     pub async fn load_chat_running_config(
@@ -1583,13 +1584,6 @@ impl WorkspaceSessionStore {
                 message: "Chat configuration is unavailable".into(),
             }
         })?;
-        let expected_epoch = current
-            .get("epoch")
-            .and_then(Value::as_str)
-            .ok_or_else(|| rua_core::RuaError::Validation {
-                message: "Chat configuration epoch is required".to_string(),
-            })?
-            .to_string();
         let mut configuration = current.clone();
         let configuration =
             configuration
@@ -1605,16 +1599,8 @@ impl WorkspaceSessionStore {
                 }
             })?,
         );
-        configuration.insert(
-            "epoch".to_string(),
-            serde_json::json!(next_chat_configuration_epoch()),
-        );
-        self.commit_config(
-            chat_id,
-            &expected_epoch,
-            Value::Object(configuration.clone()),
-        )
-        .await?;
+        self.commit_config(chat_id, Value::Object(configuration.clone()))
+            .await?;
         Ok(true)
     }
 

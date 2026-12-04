@@ -20,35 +20,41 @@ fn header(chat_id: &str) -> ChatSessionHeader {
 }
 
 #[tokio::test]
-async fn configuration_compare_and_swap_rejects_stale_epoch_without_mutation() {
+async fn configuration_commits_are_monotonic_and_header_writes_preserve_them() {
     let dir = tempfile::tempdir().unwrap();
     let store = WorkspaceSessionStore::new(dir.path());
     let mut initial = header("config-cas");
     initial.extra.insert(
         "hook_configuration".into(),
-        json!({"epoch": "one", "future": true}),
+        json!({"config_revision": 1, "future": true}),
     );
     store
         .save_chat_header_with_configuration(&initial)
         .await
         .unwrap();
-    let second = json!({"epoch": "two", "future": {"enabled": true}});
+
+    // The store owns the revision: every save advances it, so the last writer
+    // wins and no caller can resurrect an older configuration.
     store
-        .replace_chat_configuration("config-cas", "one", second.clone())
+        .replace_chat_configuration("config-cas", json!({"future": {"enabled": true}}))
         .await
         .unwrap();
-    assert!(store
-        .replace_chat_configuration("config-cas", "one", json!({"epoch": "three"}))
+    let second = store.load_chat_header("config-cas").await.unwrap().unwrap();
+    assert_eq!(second.extra["hook_configuration"]["config_revision"], 2);
+    store
+        .replace_chat_configuration("config-cas", json!({"future": false}))
         .await
-        .is_err());
-    let restored = store.load_chat_header("config-cas").await.unwrap().unwrap();
-    assert_eq!(restored.extra["hook_configuration"], second);
-    // An ordinary header write keeps the stored configuration instead of
-    // publishing whatever the caller last read.
-    let mut stale_configuration = restored.clone();
+        .unwrap();
+    let latest = store.load_chat_header("config-cas").await.unwrap().unwrap();
+    assert_eq!(latest.extra["hook_configuration"]["config_revision"], 3);
+    assert_eq!(latest.extra["hook_configuration"]["future"], false);
+
+    // An ordinary header write can never publish whatever configuration the
+    // caller last read.
+    let mut stale_configuration = latest.clone();
     stale_configuration.extra.insert(
         "hook_configuration".into(),
-        json!({"epoch": "one", "future": true}),
+        json!({"config_revision": 1, "future": true}),
     );
     store.save_chat_header(&stale_configuration).await.unwrap();
     assert_eq!(
@@ -58,17 +64,13 @@ async fn configuration_compare_and_swap_rejects_stale_epoch_without_mutation() {
             .unwrap()
             .unwrap()
             .extra["hook_configuration"],
-        second
+        latest.extra["hook_configuration"]
     );
-    // Only a complete Agent switch may change the selection and configuration
-    // together; a configuration whose Agent disagrees with the Chat is rejected
-    // by the explicit configuration path.
+
+    // A configuration whose Agent disagrees with the Chat is still rejected by
+    // the explicit configuration path.
     assert!(store
-        .replace_chat_configuration(
-            "config-cas",
-            "two",
-            json!({"epoch": "three", "selected_agent_id": "another-agent"}),
-        )
+        .replace_chat_configuration("config-cas", json!({"selected_agent_id": "another-agent"}),)
         .await
         .is_err());
     assert_eq!(
@@ -78,14 +80,17 @@ async fn configuration_compare_and_swap_rejects_stale_epoch_without_mutation() {
             .unwrap()
             .unwrap()
             .extra["hook_configuration"],
-        second
+        latest.extra["hook_configuration"]
     );
-    assert_eq!(restored.metadata.title, initial.metadata.title);
+    assert_eq!(latest.metadata.title, initial.metadata.title);
     let mut stale = initial;
     stale.metadata.title = "late history update".to_string();
     store.save_chat_header(&stale).await.unwrap();
     let after = store.load_chat_header("config-cas").await.unwrap().unwrap();
-    assert_eq!(after.extra["hook_configuration"], second);
+    assert_eq!(
+        after.extra["hook_configuration"],
+        latest.extra["hook_configuration"]
+    );
     assert_eq!(after.metadata.title, "late history update");
 }
 
@@ -97,7 +102,7 @@ async fn commit_config_returns_the_persisted_configuration_and_header() {
     initial.extra.insert(
         "hook_configuration".into(),
         json!({
-            "epoch": "one",
+            "config_revision": 1,
             "model": {"provider_id": "fixture", "model": "before"},
         }),
     );
@@ -107,16 +112,16 @@ async fn commit_config_returns_the_persisted_configuration_and_header() {
         .unwrap();
 
     let candidate = json!({
-        "epoch": "two",
         "model": {"provider_id": "fixture", "model": "after"},
     });
     let committed = store
-        .commit_config("config-commit", "one", candidate.clone())
+        .commit_config("config-commit", candidate.clone())
         .await
         .unwrap();
-    assert_eq!(committed.configuration, candidate);
+    assert_eq!(committed.configuration["config_revision"], 2);
+    assert_eq!(committed.configuration["model"], candidate["model"]);
     assert_eq!(
-        committed.header.extra["hook_configuration"], candidate,
+        committed.header.extra["hook_configuration"], committed.configuration,
         "the returned header must carry the value that was committed"
     );
     assert_eq!(
@@ -129,27 +134,76 @@ async fn commit_config_returns_the_persisted_configuration_and_header() {
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(stored.extra["hook_configuration"], candidate);
+    assert_eq!(stored.extra["hook_configuration"], committed.configuration);
 
-    // A stale writer cannot overwrite the committed value.
-    assert!(store
-        .commit_config("config-commit", "one", json!({"epoch": "three"}))
+    // A second save is the newest value; the revision only moves forward.
+    let next = store
+        .commit_config(
+            "config-commit",
+            json!({"model": {"provider_id": "fixture", "model": "third"}}),
+        )
         .await
-        .is_err());
-    // A commit must advance the epoch.
-    assert!(store
-        .commit_config("config-commit", "two", json!({"epoch": "two"}))
+        .unwrap();
+    assert_eq!(next.configuration["config_revision"], 3);
+    let stored = store
+        .load_chat_header("config-commit")
         .await
-        .is_err());
-    assert_eq!(
-        store
-            .load_chat_header("config-commit")
-            .await
-            .unwrap()
-            .unwrap()
-            .extra["hook_configuration"],
-        candidate
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.extra["hook_configuration"], next.configuration);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_configuration_saves_serialize_as_last_writer_wins() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkspaceSessionStore::new(dir.path());
+    let mut initial = header("config-concurrent");
+    initial.extra.insert(
+        "hook_configuration".into(),
+        json!({
+            "config_revision": 7,
+            "model": {"provider_id": "fixture", "model": "start"},
+        }),
     );
+    store
+        .save_chat_header_with_configuration(&initial)
+        .await
+        .unwrap();
+
+    let mut tasks = Vec::new();
+    for index in 0..8 {
+        let store = store.clone();
+        tasks.push(tokio::spawn(async move {
+            store
+                .commit_config(
+                    "config-concurrent",
+                    json!({"model": {"provider_id": "fixture", "model": format!("writer-{index}")}}),
+                )
+                .await
+                .unwrap()
+                .configuration["config_revision"]
+                .as_u64()
+                .unwrap()
+        }));
+    }
+    let mut revisions = Vec::new();
+    for task in tasks {
+        revisions.push(task.await.unwrap());
+    }
+    revisions.sort_unstable();
+    // Concurrent saves never conflict: each writer takes the next revision under
+    // the Chat write lock, so the last writer wins with a strictly higher value.
+    assert_eq!(revisions, (8..16).collect::<Vec<_>>());
+    let stored = store
+        .load_chat_header("config-concurrent")
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stored.extra["hook_configuration"]["config_revision"], 15);
+    assert!(stored.extra["hook_configuration"]["model"]["model"]
+        .as_str()
+        .unwrap()
+        .starts_with("writer-"));
 }
 
 fn message(message_id: &str, role: &str, text: &str) -> NewConversationMessage {

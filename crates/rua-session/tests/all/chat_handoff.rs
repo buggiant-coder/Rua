@@ -351,11 +351,19 @@ async fn unrelated_configuration_is_not_overwritten_by_recovery() {
     let f = Fixture::new().await;
     f.release().await;
     let mut unrelated = f.candidate.clone();
-    unrelated["epoch"] = json!("config-unrelated");
+    unrelated["approval_mode"] = json!("hands_off");
     f.store
-        .replace_chat_configuration("handoff-chat", "config-old", unrelated.clone())
+        .replace_chat_configuration("handoff-chat", unrelated)
         .await
         .unwrap();
+    let unrelated = f
+        .store
+        .load_chat_header("handoff-chat")
+        .await
+        .unwrap()
+        .unwrap()
+        .extra["hook_configuration"]
+        .clone();
     assert!(f
         .store
         .activate_chat_handoff("handoff-chat", "handoff-1")
@@ -396,13 +404,20 @@ async fn delayed_activation_receipt_preserves_new_writers_later_configuration_af
         .await
         .unwrap();
     let mut later = f.candidate.clone();
-    later["epoch"] = json!("config-after-activation");
     later["approval_mode"] = json!("hands_off");
     later["capability_configuration"]["execution_directory"]["path"] = json!("/c/another");
     f.store
-        .replace_chat_configuration("handoff-chat", "config-next", later.clone())
+        .replace_chat_configuration("handoff-chat", later)
         .await
         .unwrap();
+    let later = f
+        .store
+        .load_chat_header("handoff-chat")
+        .await
+        .unwrap()
+        .unwrap()
+        .extra["hook_configuration"]
+        .clone();
     // A received C's persisted state while its own journal still awaits C's ACK.
     rua_config::atomic_write_json(&f.store.chat_handoff_path("handoff-chat"), &json!(released))
         .unwrap();

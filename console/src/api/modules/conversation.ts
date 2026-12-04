@@ -13,10 +13,11 @@ import { chatApi, type GetChatOptions, type StopChatRequest } from "./chat";
 import { consoleApi } from "./console";
 import { request } from "../request";
 
-export interface ChatConfigurationPreview {
-  current: Record<string, unknown> & { epoch: string };
-  candidate: Record<string, unknown> & { epoch: string };
-  applied: boolean;
+/** A saved Chat configuration. The server owns the monotonic revision. */
+export interface ChatConfiguration {
+  config_revision: number;
+  model?: ModelSlot | null;
+  [key: string]: unknown;
 }
 
 /** Creation/execution context; never part of Chat identity or its URL. */
@@ -39,21 +40,10 @@ function conversationPath(chatId: string): string {
 }
 
 export const conversationApi = {
-  previewConfiguration: (chatId: string) =>
-    request<ChatConfigurationPreview>(
+  updateConfiguration: (chatId: string) =>
+    request<ChatConfiguration>(
       `${conversationPath(chatId)}/configuration`,
-    ),
-
-  applyConfiguration: (chatId: string, preview: ChatConfigurationPreview) =>
-    request<ChatConfigurationPreview>(
-      `${conversationPath(chatId)}/configuration`,
-      {
-        method: "PUT",
-        body: JSON.stringify({
-          expected_epoch: preview.current.epoch,
-          candidate_epoch: preview.candidate.epoch,
-        }),
-      },
+      { method: "PUT" },
     ),
 
   submit: (

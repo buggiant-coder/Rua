@@ -347,10 +347,12 @@ impl ChatService {
                         .and_then(serde_json::Value::as_object_mut)
                     {
                         configuration.insert(key.to_string(), value.clone());
-                        configuration.insert(
-                            "epoch".to_string(),
-                            serde_json::json!(rua_session::store::next_chat_configuration_epoch()),
+                        let revision = rua_session::store::next_chat_configuration_revision(
+                            &serde_json::Value::Object(configuration.clone()),
                         );
+                        configuration.remove("epoch");
+                        configuration
+                            .insert("config_revision".to_string(), serde_json::json!(revision));
                     }
                 }
                 header.extra.insert(key.to_string(), value);
