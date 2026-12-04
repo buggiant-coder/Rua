@@ -1135,10 +1135,13 @@ export function AgentChatPage({
         return;
       }
       if (!effectiveChatId || !history) return;
-      if (projectId && conversationLazy) {
+      // An observed snapshot is not proof of materialization: a draft model,
+      // Agent, or device refill re-emits history-shaped state for a Chat that
+      // does not exist yet. Only retiring a still-lazy draft confirms it.
+      const draftJustMaterialized = authoritativeHistoryObserved(history);
+      if (projectId && draftJustMaterialized) {
         clearProjectChatDraftState(projectId, effectiveChatId);
       }
-      authoritativeHistoryObserved(history);
       if (historyProvesConversationMaterialized(history)) {
         observeHistory(history);
         const navigationKey = JSON.stringify([
@@ -1167,7 +1170,6 @@ export function AgentChatPage({
     [
       activeChatKey,
       authoritativeHistoryObserved,
-      conversationLazy,
       observeHistory,
       effectiveChatId,
       projectId,
