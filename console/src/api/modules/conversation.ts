@@ -17,13 +17,6 @@ export interface ChatConfigurationPreview {
   current: Record<string, unknown> & { epoch: string };
   candidate: Record<string, unknown> & { epoch: string };
   applied: boolean;
-  collaboration?: {
-    source: Record<string, unknown>;
-    desired_source_epoch: string;
-    applied_source_epoch: string;
-    status: "ready" | "applying" | "failed";
-    error?: string;
-  };
 }
 
 /** Creation/execution context; never part of Chat identity or its URL. */

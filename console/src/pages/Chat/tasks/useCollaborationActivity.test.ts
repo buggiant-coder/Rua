@@ -23,11 +23,6 @@ const child = (id: string, sourceId = "source-a"): ChatSpec => ({
     },
     executor: { kind: "acp", runner: "codex" },
     executor_agent_id: "agent-a",
-    configuration: {
-      desired_source_epoch: "1",
-      applied_source_epoch: "1",
-      status: "ready",
-    },
   },
 });
 

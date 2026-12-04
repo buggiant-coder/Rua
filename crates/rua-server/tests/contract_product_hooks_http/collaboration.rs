@@ -2006,8 +2006,7 @@ async fn acp_collaboration_process_failure_settles_and_explicit_recreate_restart
 }
 
 #[tokio::test]
-async fn explicit_source_configuration_update_propagates_inheritance_without_overwriting_executor()
-{
+async fn source_configuration_update_leaves_existing_child_configuration_untouched() {
     let test = build_app();
     let source = caller(&test, "configuration-source").await;
     let child = test
@@ -2043,7 +2042,7 @@ async fn explicit_source_configuration_update_propagates_inheritance_without_ove
             .unwrap()
             .epoch,
         before.epoch,
-        "Agent default changes must not propagate without a source Chat apply"
+        "Agent default changes must not reach the child"
     );
 
     let path = format!("/api/chats/{}/configuration", source.address.chat_id());
@@ -2065,99 +2064,39 @@ async fn explicit_source_configuration_update_propagates_inheritance_without_ove
     .await;
     assert_eq!(applied.status(), StatusCode::OK);
 
+    // The source really applied the new configuration...
+    let source_after = test
+        .state
+        .conversation_input_intake
+        .chat_configuration(&source.address)
+        .await
+        .unwrap();
+    assert_eq!(source_after.epoch, candidate_epoch);
+    assert_eq!(source_after.security_config, updated_security);
+
+    // ...while the existing child keeps exactly the configuration it was created with.
     let after = test
         .state
         .conversation_input_intake
         .chat_configuration(&child.chat)
         .await
         .unwrap();
-    assert_ne!(after.epoch, before.epoch);
-    assert_eq!(after.security_config, updated_security);
-    assert_eq!(after.running_config, before.running_config);
-    assert_eq!(after.agent_assignment, before.agent_assignment);
-    assert_eq!(after.prompt_file_content, before.prompt_file_content);
-    assert_eq!(after.tool_config_snapshot, before.tool_config_snapshot);
     assert_eq!(
-        after.capability_configuration,
-        before.capability_configuration
-    );
-    assert_eq!(after.selected_agent_id, before.selected_agent_id);
-    assert_eq!(
-        after.model.filter(|value| !value.is_null()),
-        before.model.filter(|value| !value.is_null())
-    );
-    assert_eq!(
-        after.thinking.filter(|value| !value.is_null()),
-        before.thinking.filter(|value| !value.is_null())
-    );
-    assert_eq!(
-        after.harness_configuration.filter(|value| !value.is_null()),
-        before
-            .harness_configuration
-            .filter(|value| !value.is_null())
-    );
-    assert_eq!(
-        after.extra["collaboration_source_epoch"],
-        serde_json::json!(candidate_epoch)
+        after, before,
+        "a source configuration update must not rewrite an existing child"
     );
 
-    let child_store = WorkspaceSessionStore::new(
-        ChatStore::resolve(&test.state.rua_root, child.chat.clone()).root(),
+    let child_extra = chat_header_extra(&test, &child.chat).await;
+    assert!(
+        child_extra["collaboration"].get("configuration").is_none(),
+        "a collaboration child must not carry inheritance state"
     );
-    let header = child_store
-        .load_chat_header(child.chat.chat_id().as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    let mut descriptor: rua_session::collaboration::CollaborationDescriptor =
-        serde_json::from_value(header.extra["collaboration"].clone()).unwrap();
-    assert!(descriptor.configuration.is_ready());
-    assert_eq!(
-        descriptor.configuration.applied_source_epoch,
-        candidate_epoch
+    assert!(
+        child_extra["hook_configuration"]
+            .get("collaboration_source_epoch")
+            .is_none(),
+        "a collaboration child must not record a source epoch"
     );
-
-    descriptor.configuration.status =
-        rua_session::collaboration::CollaborationConfigurationStatus::Failed;
-    descriptor.configuration.error = Some("fixture descriptor write failure".into());
-    let mut failed_header = header;
-    failed_header.extra.insert(
-        "collaboration".into(),
-        serde_json::to_value(&descriptor).unwrap(),
-    );
-    child_store.save_chat_header(&failed_header).await.unwrap();
-    let child_path = format!("/api/chats/{}/configuration", child.chat.chat_id());
-    let failed_view = read_json(request(&test.app, Method::GET, &child_path, None).await).await;
-    assert_eq!(failed_view["collaboration"]["status"], "failed");
-    assert_eq!(
-        failed_view["collaboration"]["error"],
-        "fixture descriptor write failure"
-    );
-
-    let retried = request(
-        &test.app,
-        Method::PUT,
-        &path,
-        Some(json!({
-            "expected_epoch": preview["current"]["epoch"],
-            "candidate_epoch": candidate_epoch,
-        })),
-    )
-    .await;
-    assert_eq!(retried.status(), StatusCode::OK);
-    assert_eq!(
-        test.state
-            .conversation_input_intake
-            .chat_configuration(&child.chat)
-            .await
-            .unwrap()
-            .epoch,
-        after.epoch,
-        "propagation retry must not publish another child snapshot"
-    );
-    let recovered_view = read_json(request(&test.app, Method::GET, &child_path, None).await).await;
-    assert_eq!(recovered_view["collaboration"]["status"], "ready");
-    assert!(recovered_view["collaboration"].get("error").is_none());
 
     // Move the source somewhere else. This is a position change, not a security one,
     // so it must leave the child exactly where it was.
@@ -2190,7 +2129,6 @@ async fn explicit_source_configuration_update_propagates_inheritance_without_ove
         serde_json::json!(moved),
         "the child must not have followed the source to its new directory"
     );
-    let child_extra = chat_header_extra(&test, &child.chat).await;
     let child_descriptor: rua_session::collaboration::CollaborationDescriptor =
         serde_json::from_value(child_extra["collaboration"].clone()).unwrap();
     assert_eq!(
@@ -2198,9 +2136,8 @@ async fn explicit_source_configuration_update_propagates_inheritance_without_ove
         "the fixed executor must not be replaced by a position update"
     );
 
-    // A position change is not a configuration change that invalidates the
-    // caller, and the Chat has one current configuration rather than a pinned
-    // version. So the same source may keep working with the child afterwards.
+    // A source position change does not invalidate the caller, so the same source
+    // may keep working with the child.
     let reply = test
         .state
         .collaboration
@@ -2211,117 +2148,79 @@ async fn explicit_source_configuration_update_propagates_inheritance_without_ove
 }
 
 #[tokio::test]
-async fn failed_child_configuration_rejects_chat_and_task_admission_until_recovered() {
+async fn new_child_copies_source_effective_configuration_and_is_never_gated() {
     let test = build_app();
-    let source = caller(&test, "failed-configuration-source").await;
-    let child = test
-        .state
-        .collaboration
-        .create(source.clone(), "default".into(), None, 0)
-        .await
-        .unwrap();
-    let child_store = WorkspaceSessionStore::new(
-        ChatStore::resolve(&test.state.rua_root, child.chat.clone()).root(),
-    );
-    let mut header = child_store
-        .load_chat_header(child.chat.chat_id().as_str())
-        .await
-        .unwrap()
-        .unwrap();
-    let mut descriptor: rua_session::collaboration::CollaborationDescriptor =
-        serde_json::from_value(header.extra["collaboration"].clone()).unwrap();
-    descriptor.configuration.status =
-        rua_session::collaboration::CollaborationConfigurationStatus::Failed;
-    descriptor.configuration.error = Some("fixture propagation failure".into());
-    header.extra.insert(
-        "collaboration".into(),
-        serde_json::to_value(&descriptor).unwrap(),
-    );
-    child_store.save_chat_header(&header).await.unwrap();
+    let source = caller(&test, "child-copy-source").await;
 
-    let send_error = test
-        .state
-        .collaboration
-        .send(source.clone(), child.chat.clone(), "blocked".into(), 0)
-        .await
-        .unwrap_err();
-    assert!(send_error.contains("not ready"));
-    assert!(send_error.contains("fixture propagation failure"));
-
-    let outcome = test
-        .state
-        .conversation_input_intake
-        .submit_delivery(
-            "default",
-            rua_channel::core::console::ConsoleChatRequest {
-                chat_id: Some(child.chat.chat_id().to_string()),
-                message: "direct human input".into(),
-                model: None,
-                is_reconnect: false,
-                attachments: Vec::new(),
-                input: None,
-                messages: None,
-                extra: Default::default(),
-                channel_kind: None,
-            },
-        )
-        .await;
-    assert!(matches!(
-        outcome,
-        rua_server::services::conversation_input_intake::ConversationInputDeliveryOutcome::Rejected { detail, .. }
-            if detail.contains("not ready")
-    ));
-
-    let task_error = test
-        .state
-        .task_runtime
-        .create(
-            rua_task::TaskSpec {
-                owner: rua_task::TaskOwner::from_address(child.chat.clone()),
-                instruction: "must not persist".into(),
-                runner: rua_task::TaskRunnerSpec::Tool {
-                    tool_name: "Fixture_Blocked".into(),
-                    arguments: json!({}),
-                },
-                context_refs: Vec::new(),
-                depends_on: Vec::new(),
-                origin: Default::default(),
-            },
-            rua_task::TaskAttemptAuthorization::new("default").unwrap(),
-        )
-        .await
-        .unwrap_err();
-    assert!(task_error.to_string().contains("not ready"));
-
+    let path = format!("/api/chats/{}/configuration", source.address.chat_id());
+    let preview = read_json(request(&test.app, Method::GET, &path, None).await).await;
+    let candidate_epoch = preview["candidate"]["epoch"].as_str().unwrap().to_string();
+    let applied = request(
+        &test.app,
+        Method::PUT,
+        &path,
+        Some(json!({
+            "expected_epoch": preview["current"]["epoch"],
+            "candidate_epoch": candidate_epoch,
+        })),
+    )
+    .await;
+    assert_eq!(applied.status(), StatusCode::OK);
     let source_configuration = test
         .state
         .conversation_input_intake
         .chat_configuration(&source.address)
         .await
         .unwrap();
-    test.state
+    assert_eq!(source_configuration.epoch, candidate_epoch);
+
+    // A child created afterwards starts from the configuration the source is
+    // actually executing, without waiting for any inheritance step.
+    let child = test
+        .state
         .collaboration
-        .propagate_source_configuration(source.address, source_configuration)
+        .create(source.clone(), "default".into(), None, 0)
         .await
         .unwrap();
-    test.state
-        .collaboration
-        .ensure_configuration_ready(&child.chat)
+    let child_configuration = test
+        .state
+        .conversation_input_intake
+        .chat_configuration(&child.chat)
         .await
         .unwrap();
-    // Once the child is ready, Task admission is open again. The Attempt no longer
-    // pins a configuration version: it carries the authorization Agent, and the
-    // execution reads the Chat's current configuration. A stale-epoch rejection
-    // cannot exist because there is no epoch to be stale.
+    assert_eq!(
+        child_configuration.security_config, source_configuration.security_config,
+        "the child copies the source's effective security configuration"
+    );
+    assert_eq!(
+        child_configuration.collaboration_mode,
+        source_configuration.collaboration_mode
+    );
+    let child_extra = chat_header_extra(&test, &child.chat).await;
+    assert!(
+        child_extra["collaboration"].get("configuration").is_none(),
+        "a collaboration child must not carry inheritance state"
+    );
+
+    // Execution and Task admission work immediately: there is no configuration
+    // gate on a collaboration child.
+    let reply = test
+        .state
+        .collaboration
+        .send(source, child.chat.clone(), "run now".into(), 0)
+        .await
+        .expect("a new collaboration child executes without waiting");
+    assert_eq!(reply.chat, child.chat);
+
     let task = test
         .state
         .task_runtime
         .create(
             rua_task::TaskSpec {
                 owner: rua_task::TaskOwner::from_address(child.chat.clone()),
-                instruction: "admission recovered".into(),
+                instruction: "child admission is open".into(),
                 runner: rua_task::TaskRunnerSpec::Tool {
-                    tool_name: "Fixture_Stale".into(),
+                    tool_name: "Fixture_Child".into(),
                     arguments: json!({}),
                 },
                 context_refs: Vec::new(),
@@ -2331,7 +2230,7 @@ async fn failed_child_configuration_rejects_chat_and_task_admission_until_recove
             rua_task::TaskAttemptAuthorization::new("default").unwrap(),
         )
         .await
-        .expect("a ready child accepts Task admission again");
+        .expect("a collaboration child accepts Task admission without a configuration gate");
     assert!(!task.is_empty(), "the accepted Task has an identity");
 }
 
@@ -2441,7 +2340,6 @@ async fn direct_child_configuration_update_preserves_inherited_security() {
         preview["candidate"]["security_config"],
         serde_json::to_value(&before.security_config).unwrap()
     );
-    assert_eq!(preview["collaboration"]["status"], "ready");
     let applied = request(
         &test.app,
         Method::PUT,

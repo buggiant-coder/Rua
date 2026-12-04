@@ -34,8 +34,6 @@ pub struct CollaborationDescriptor {
     pub authority_device_id: String,
     pub working_dir: PathBuf,
     pub creation_id: String,
-    #[serde(default)]
-    pub configuration: CollaborationConfigurationState,
     #[serde(default, flatten)]
     pub extra: serde_json::Map<String, serde_json::Value>,
 }
@@ -48,67 +46,6 @@ pub enum CollaborationExecutor {
     Acp {
         runner: String,
     },
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CollaborationConfigurationState {
-    #[serde(default)]
-    pub desired_source_epoch: String,
-    #[serde(default)]
-    pub applied_source_epoch: String,
-    #[serde(default)]
-    pub status: CollaborationConfigurationStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct CollaborationConfigurationView {
-    pub source: ChatAddress,
-    pub desired_source_epoch: String,
-    pub applied_source_epoch: String,
-    pub status: CollaborationConfigurationStatus,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub error: Option<String>,
-}
-
-impl CollaborationDescriptor {
-    pub fn configuration_view(&self) -> CollaborationConfigurationView {
-        CollaborationConfigurationView {
-            source: self.source.clone(),
-            desired_source_epoch: self.configuration.desired_source_epoch.clone(),
-            applied_source_epoch: self.configuration.applied_source_epoch.clone(),
-            status: self.configuration.status.clone(),
-            error: self.configuration.error.clone(),
-        }
-    }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CollaborationConfigurationStatus {
-    #[default]
-    Ready,
-    Applying,
-    Failed,
-}
-
-impl CollaborationConfigurationState {
-    pub fn ready(source_epoch: impl Into<String>) -> Self {
-        let source_epoch = source_epoch.into();
-        Self {
-            desired_source_epoch: source_epoch.clone(),
-            applied_source_epoch: source_epoch,
-            status: CollaborationConfigurationStatus::Ready,
-            error: None,
-        }
-    }
-
-    pub fn is_ready(&self) -> bool {
-        self.status == CollaborationConfigurationStatus::Ready
-            && !self.desired_source_epoch.is_empty()
-            && self.desired_source_epoch == self.applied_source_epoch
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

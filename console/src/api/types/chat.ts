@@ -173,12 +173,6 @@ export interface CollaborationChatRelation {
   source: Record<string, unknown>;
   executor: { kind: "agent" } | { kind: "acp"; runner: string };
   executor_agent_id: string;
-  configuration: {
-    desired_source_epoch: string;
-    applied_source_epoch: string;
-    status: "ready" | "applying" | "failed";
-    error?: string;
-  };
   source_available?: boolean;
 }
 

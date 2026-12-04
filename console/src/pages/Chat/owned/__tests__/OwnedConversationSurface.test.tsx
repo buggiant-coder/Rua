@@ -803,11 +803,6 @@ describe("OwnedConversationSurface", () => {
           },
           executor: { kind: "acp", runner: "mock_agent" },
           executor_agent_id: "default",
-          configuration: {
-            desired_source_epoch: "epoch-2",
-            applied_source_epoch: "epoch-2",
-            status: "ready",
-          },
           source_available: false,
         },
       },
@@ -846,11 +841,6 @@ describe("OwnedConversationSurface", () => {
           },
           executor: { kind: "agent" },
           executor_agent_id: "implementation",
-          configuration: {
-            desired_source_epoch: "epoch-1",
-            applied_source_epoch: "epoch-1",
-            status: "ready",
-          },
         },
       },
     };
@@ -892,11 +882,6 @@ describe("OwnedConversationSurface", () => {
           },
           executor: { kind: "acp", runner: "mock_agent" },
           executor_agent_id: "default",
-          configuration: {
-            desired_source_epoch: "epoch-2",
-            applied_source_epoch: "epoch-2",
-            status: "ready",
-          },
           source_available: true,
         },
       },

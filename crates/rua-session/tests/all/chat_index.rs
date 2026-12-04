@@ -2,10 +2,7 @@ use rua_session::{
     chat_index::{
         self, ChatConversationView, ChatIndexFilter, ChatIndexRecord, ChatSortField, SortOrder,
     },
-    collaboration::{
-        CollaborationConfigurationState, CollaborationDescriptor, CollaborationExecutor,
-        COLLABORATION_META_KEY,
-    },
+    collaboration::{CollaborationDescriptor, CollaborationExecutor, COLLABORATION_META_KEY},
     ChatTag,
 };
 
@@ -94,7 +91,6 @@ fn conversation_views_and_collaboration_filters_apply_before_pagination() {
                 authority_device_id: "device".into(),
                 working_dir: workspace.path().to_path_buf(),
                 creation_id: "create-agent".into(),
-                configuration: CollaborationConfigurationState::ready("epoch-a"),
                 extra: Default::default(),
             }),
         ),
@@ -110,7 +106,6 @@ fn conversation_views_and_collaboration_filters_apply_before_pagination() {
                 authority_device_id: "device".into(),
                 working_dir: workspace.path().to_path_buf(),
                 creation_id: "create-acp".into(),
-                configuration: CollaborationConfigurationState::ready("epoch-b"),
                 extra: Default::default(),
             }),
         ),

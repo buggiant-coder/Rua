@@ -122,11 +122,6 @@ describe("ChatHistoryDrawer filter and sort panel", () => {
               source: { chat_id: "source-1" },
               executor: { kind: "acp", runner: "codex" },
               executor_agent_id: "",
-              configuration: {
-                desired_source_epoch: "epoch-1",
-                applied_source_epoch: "epoch-1",
-                status: "ready",
-              },
               source_available: true,
             },
           },
