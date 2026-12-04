@@ -1087,7 +1087,13 @@ describe("OwnedConversationSurface", () => {
         }),
       ),
     );
-    expect(screen.getByText(/device-target · \/target\/actual/)).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "executionLocation.title" }),
+    ).toHaveAttribute(
+      "data-rua-execution-location",
+      "device-target · /target/actual",
+    );
+    expect(screen.getByText("device-target")).toBeVisible();
     expect(screen.queryByText(/source-only/)).not.toBeInTheDocument();
   });
 

@@ -391,10 +391,6 @@ test("project groups open chats directly and keep loading scoped to expanded gro
   await expect(
     page.locator(".rua-owned-composer .rua-chat-device-chip"),
   ).toContainText("测试电脑");
-  await expect(page.locator(".rua-chat-device-chip")).toHaveAttribute(
-    "aria-disabled",
-    "true",
-  );
   await composer(page).fill("项目对话草稿");
 
   await sidebar(page)

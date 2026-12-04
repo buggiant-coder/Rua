@@ -121,10 +121,16 @@ type OwnedConversationSurfaceProps = {
   activityWake?: ConversationActivityWake | null;
   blockPreferences?: ChatBlockCollapsePreferences;
 
-  composerDeviceChip?: React.ReactNode;
   executionLocation?: Pick<
     React.ComponentProps<typeof ExecutionDirectoryControl>,
-    "devices" | "disabled" | "archived" | "onDraftChange"
+    | "devices"
+    | "disabled"
+    | "loading"
+    | "archived"
+    | "deviceSwitchDisabled"
+    | "deviceSwitchBlockedReason"
+    | "onDraftChange"
+    | "onSwitchDevice"
   >;
 
   chatModel?: ModelSlot | null;
@@ -612,7 +618,6 @@ export default function OwnedConversationSurface({
   acpHistoryPreview,
   activityWake,
   blockPreferences,
-  composerDeviceChip,
   executionLocation,
   chatModel,
   composerLeftTools,
@@ -1095,24 +1100,21 @@ export default function OwnedConversationSurface({
           onSubmit={submitAndFollowLatest}
           onStop={runtime.stop}
           deviceChip={
-            <>
-              {composerDeviceChip}
-              {executionLocation && conversationId && (
-                <ExecutionDirectoryControl
-                  {...executionLocation}
-                  chatId={conversationId}
-                  draft={unmaterialized}
-                  position={
-                    draftExecutionPosition ??
-                    (authorityPlacementDeviceId
-                      ? { device_id: authorityPlacementDeviceId }
-                      : null)
-                  }
-                  history={runtime.authoritativeHistory}
-                  onSaved={runtime.applyCommittedExecutionDirectory}
-                />
-              )}
-            </>
+            executionLocation && conversationId ? (
+              <ExecutionDirectoryControl
+                {...executionLocation}
+                chatId={conversationId}
+                draft={unmaterialized}
+                position={
+                  draftExecutionPosition ??
+                  (authorityPlacementDeviceId
+                    ? { device_id: authorityPlacementDeviceId }
+                    : null)
+                }
+                history={runtime.authoritativeHistory}
+                onSaved={runtime.applyCommittedExecutionDirectory}
+              />
+            ) : undefined
           }
           leftTools={composerLeftTools}
         />

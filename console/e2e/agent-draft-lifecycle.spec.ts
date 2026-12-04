@@ -158,10 +158,12 @@ for (const operation of ["submit", "submit-fails", "upload", "acp"] as const) {
     const input = composer.locator("textarea");
     const device = composer.locator(".rua-chat-device-chip");
     await device.click();
-    await page
-      .getByRole("dialog")
-      .getByRole("button", { name: /Desktop/i })
+    const dialog = page.getByRole("dialog");
+    await dialog
+      .getByRole("combobox", { name: "Execution device", exact: true })
       .click();
+    await page.getByRole("option", { name: /Desktop/i }).click();
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
     await expect(device).toContainText("Desktop");
     await page.reload();
     await expect(device).toContainText("Desktop");

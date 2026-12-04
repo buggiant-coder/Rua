@@ -1538,6 +1538,42 @@ describe("ConversationMessageList", () => {
     expect(transition).not.toHaveClass("is-enter");
   });
 
+  it("does not render the Turn Agent name above assistant output", () => {
+    const projection = projectConversation("chat-1", {
+      status: "idle",
+      messages: [
+        {
+          id: "user-agent",
+          role: "user",
+          turn_id: "turn-1",
+          content: [{ type: "text", text: "Prompt" }],
+          metadata: {
+            metadata: {
+              turn_agent_assignment: {
+                agent_id: "agent-a",
+                agent_name: "小Rua",
+              },
+            },
+          },
+        },
+        {
+          id: "assistant-agent",
+          role: "assistant",
+          turn_id: "turn-1",
+          content: [{ type: "text", text: "Answer" }],
+        },
+      ],
+    });
+
+    const { container } = render(
+      <ConversationMessageList projection={projection} />,
+    );
+
+    expect(screen.getByText("Answer")).toBeInTheDocument();
+    expect(screen.queryByText("小Rua")).not.toBeInTheDocument();
+    expect(container.querySelector(".rua-chat-origin-badge")).toBeNull();
+  });
+
   it("does not badge ordinary messages from the current active ACP runner", () => {
     const projection = projectConversation("chat-1", {
       status: "idle",

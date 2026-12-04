@@ -180,8 +180,9 @@ vi.mock("../OwnedConversationSurface", async () => {
     onHistoryChange,
     authorityPlacementDeviceId,
     currentDeviceId,
+    draftExecutionPosition,
     activeAcpRunner,
-    composerDeviceChip,
+    executionLocation,
     composerLeftTools,
     onSubmitAccepted,
   }: {
@@ -190,8 +191,18 @@ vi.mock("../OwnedConversationSurface", async () => {
     onHistoryChange?: (history: unknown) => void;
     authorityPlacementDeviceId?: string | null;
     currentDeviceId?: string | null;
+    draftExecutionPosition?: { device_id: string } | null;
     activeAcpRunner?: string | null;
-    composerDeviceChip?: React.ReactNode;
+    executionLocation?: {
+      devices: Array<{
+        device_id: string;
+        friendly_name?: string;
+        label?: string;
+        is_self?: boolean;
+      }>;
+      disabled?: boolean;
+      loading?: boolean;
+    };
     composerLeftTools?: React.ReactNode;
     onSubmitAccepted?: () => void;
   }) {
@@ -217,6 +228,16 @@ vi.mock("../OwnedConversationSurface", async () => {
       authorityPlacementDeviceId ?? null,
       currentDeviceId ?? null,
     );
+    const chipDeviceId =
+      draftExecutionPosition?.device_id ?? authorityPlacementDeviceId ?? null;
+    const chipDevice = executionLocation?.devices.find(
+      (device) => device.device_id === chipDeviceId,
+    );
+    const chipLabel = chipDeviceId
+      ? chipDevice?.is_self
+        ? label("chat.deviceChip.localShort")
+        : chipDevice?.friendly_name || chipDevice?.label || chipDeviceId
+      : label("chat.deviceChip.unavailable");
     return (
       <div data-testid="owned-surface" data-agent={agentId}>
         {conversationId || "none"}
@@ -225,7 +246,22 @@ vi.mock("../OwnedConversationSurface", async () => {
           data-runner={activeAcpRunner || ""}
         />
         {composerLeftTools}
-        {composerDeviceChip}
+        {executionLocation && (
+          <button
+            type="button"
+            aria-label={
+              executionLocation.loading
+                ? "正在切换执行设备"
+                : label("executionLocation.title")
+            }
+            disabled={executionLocation.disabled || executionLocation.loading}
+          >
+            {executionLocation.loading && (
+              <span className="rua-spinner rua-spinner--sm" />
+            )}
+            <span>{chipLabel}</span>
+          </button>
+        )}
         <button type="button" onClick={onSubmitAccepted}>
           accept submission
         </button>
@@ -1035,13 +1071,14 @@ describe("owned ChatPage route identity", () => {
         "device-current",
       );
     });
-    expect(
-      screen.getByRole("button", { name: /执行设备：本机/ }),
-    ).toBeInTheDocument();
+    const chip = screen.getByRole("button", {
+      name: label("executionLocation.title"),
+    });
+    expect(chip).toHaveTextContent(label("chat.deviceChip.localShort"));
     expect(screen.queryByText("Authority unavailable")).not.toBeInTheDocument();
   });
 
-  it("hides the execution device chip when fewer than two devices exist", async () => {
+  it("keeps one execution chip when only the current device exists", async () => {
     devicesApiMock.listDevices.mockResolvedValueOnce([
       {
         device_id: "device-current",
@@ -1068,8 +1105,8 @@ describe("owned ChatPage route identity", () => {
 
     await waitFor(() => expect(devicesApiMock.listDevices).toHaveBeenCalled());
     expect(
-      screen.queryByRole("button", { name: /执行设备/ }),
-    ).not.toBeInTheDocument();
+      screen.getByRole("button", { name: label("executionLocation.title") }),
+    ).toHaveTextContent(label("chat.deviceChip.localShort"));
   });
 
   it("does not show the old cross-device notice when authority is unavailable", async () => {
@@ -1127,10 +1164,8 @@ describe("owned ChatPage route identity", () => {
 
     await waitFor(() => expect(chatApiMock.getChat).toHaveBeenCalled());
     expect(
-      screen.getByRole("button", {
-        name: /执行设备.*不可用|Execution device.*unavailable/i,
-      }),
-    ).toBeInTheDocument();
+      screen.getByRole("button", { name: label("executionLocation.title") }),
+    ).toHaveTextContent(label("chat.deviceChip.unavailable"));
   });
 
   it("does not query ACP status when backend authority placement is missing", async () => {
@@ -1145,10 +1180,8 @@ describe("owned ChatPage route identity", () => {
     await waitFor(() => expect(chatApiMock.getChat).toHaveBeenCalled());
     expect(acpApiMock.chatStatus).not.toHaveBeenCalled();
     expect(
-      screen.getByRole("button", {
-        name: /执行设备.*不可用|Execution device.*unavailable/i,
-      }),
-    ).toBeInTheDocument();
+      screen.getByRole("button", { name: label("executionLocation.title") }),
+    ).toHaveTextContent(label("chat.deviceChip.unavailable"));
   });
 
   it("shows the execution chip when authority is the current device", async () => {
@@ -1164,10 +1197,8 @@ describe("owned ChatPage route identity", () => {
 
     await waitFor(() => expect(chatApiMock.getChat).toHaveBeenCalled());
     expect(
-      screen.getByRole("button", {
-        name: /执行设备：本机/,
-      }),
-    ).toBeInTheDocument();
+      screen.getByRole("button", { name: label("executionLocation.title") }),
+    ).toHaveTextContent(label("chat.deviceChip.localShort"));
   });
 
   it("keeps chat submission events active after loading chat metadata", async () => {
@@ -1572,8 +1603,8 @@ describe("owned ChatPage route identity", () => {
       "lazy-from-header",
     );
     expect(
-      screen.getByRole("button", { name: /执行设备：本机/ }),
-    ).toBeInTheDocument();
+      screen.getByRole("button", { name: label("executionLocation.title") }),
+    ).toHaveTextContent(label("chat.deviceChip.localShort"));
     expect(screen.queryByText("Authority unavailable")).not.toBeInTheDocument();
   });
 
@@ -2943,44 +2974,6 @@ describe("owned ChatPage route identity", () => {
     ).toBe("true");
   });
 
-  it("confirms the target directory before switching from the device chip", async () => {
-    chatApiMock.getChat.mockResolvedValue({
-      status: "idle",
-      messages: [],
-      meta: {
-        authority_placement: { device_id: "device-current" },
-        execution_directory: {
-          device_id: "device-current",
-          path: "/source-only",
-          managed: false,
-        },
-      },
-    });
-    directoryBrowseMock.mockResolvedValue({
-      path: "/target/real/photos",
-      parent_path: "/target/real",
-      roots: [],
-      entries: [],
-    });
-    renderChat("/chats/chat-1");
-    fireEvent.click(
-      await screen.findByRole("button", {
-        name: label("chat.deviceChip.tooltip", {
-          name: label("chat.deviceChip.localShort"),
-        }),
-      }),
-    );
-    fireEvent.click(screen.getByRole("button", { name: /Remote device/ }));
-    // Selecting a Device in the chip applies the Chat-managed directory
-    // immediately; there is no intermediate directory confirmation step.
-    await waitFor(() =>
-      expect(chatApiMock.setAuthorityPlacement).toHaveBeenCalledWith("chat-1", {
-        device_id: "device-remote",
-      }),
-    );
-    expect(directoryBrowseMock).not.toHaveBeenCalled();
-  });
-
   it("does not fall back to managed or switch when the target directory is invalid", async () => {
     chatApiMock.getChat.mockResolvedValue({
       status: "idle",
@@ -3348,8 +3341,8 @@ describe("owned ChatPage route identity", () => {
       ),
     );
     expect(
-      screen.getByRole("button", { name: /Remote device/ }),
-    ).toBeInTheDocument();
+      screen.getByRole("button", { name: label("executionLocation.title") }),
+    ).toHaveTextContent("Remote device");
   });
 
   it("shows the pending target after closing the authority dialog", async () => {
@@ -3412,7 +3405,10 @@ describe("owned ChatPage route identity", () => {
       ),
     );
     expect(
-      screen.getByRole("button", { name: /Remote device/ }),
+      screen.getByRole("button", { name: label("executionLocation.title") }),
+    ).toHaveTextContent("Remote device");
+    expect(
+      screen.getByRole("button", { name: label("executionLocation.title") }),
     ).not.toContainHTML("rua-spinner");
   });
 

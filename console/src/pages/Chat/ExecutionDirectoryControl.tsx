@@ -11,7 +11,7 @@ import type {
   ChatHistory,
   ResolvedExecutionDirectory,
 } from "@/api/types";
-import { Btn, Modal } from "@/ui";
+import { Modal, Spinner } from "@/ui";
 import { extractFriendlyMessage } from "@/utils/error";
 import ExecutionDirectoryFields from "./ExecutionDirectoryFields";
 import "./chat-device-chip.css";
@@ -31,9 +31,13 @@ export default function ExecutionDirectoryControl({
   position,
   history,
   disabled,
+  loading = false,
   archived,
+  deviceSwitchDisabled,
+  deviceSwitchBlockedReason,
   onDraftChange,
   onSaved,
+  onSwitchDevice,
 }: {
   chatId: string;
   devices: DeviceDto[];
@@ -41,9 +45,13 @@ export default function ExecutionDirectoryControl({
   position: ExecutionPosition | null;
   history: ChatHistory | null;
   disabled?: boolean;
+  loading?: boolean;
   archived?: boolean;
+  deviceSwitchDisabled?: boolean;
+  deviceSwitchBlockedReason?: string;
   onDraftChange: (position: ExecutionPosition) => void;
   onSaved: (directory: ResolvedExecutionDirectory) => void;
+  onSwitchDevice?: (position: ExecutionPosition) => Promise<boolean> | boolean;
 }) {
   const { t } = useTranslation();
   const [editing, setEditing] = useState<ExecutionPosition | null>(null);
@@ -77,11 +85,20 @@ export default function ExecutionDirectoryControl({
     : undefined;
   const device = devices.find((d) => d.device_id === current?.device_id);
   const name = device?.is_self
-    ? t("chat.deviceChip.localShort")
-    : device?.friendly_name || device?.label || current?.device_id;
-  const label = [name, resolvedPath || t("executionLocation.managed")]
+    ? t("chat.deviceChip.localShort", "本机")
+    : device?.friendly_name?.trim() ||
+      device?.label?.trim() ||
+      current?.device_id;
+  const chipLabel = current ? name : t("chat.deviceChip.unavailable", "不可用");
+  const locationLabel = [name, resolvedPath || t("executionLocation.managed")]
     .filter(Boolean)
     .join(" · ");
+  const connectivityState = device?.connectivity_state ?? "not_connected";
+  const chipState = !current
+    ? "is-unavailable"
+    : device?.is_self
+    ? "is-local"
+    : `is-${connectivityState.replace("_", "-")}`;
   function open() {
     if (!current || disabled || blockedReason) return;
     setEditing({
@@ -99,8 +116,22 @@ export default function ExecutionDirectoryControl({
     setError("");
     try {
       const position = await validateExecutionPosition(editing);
-      if (draft) onDraftChange(position);
-      else onSaved(await executionDirectoryApi.update(chatId, position));
+      if (draft) {
+        onDraftChange(position);
+      } else if (position.device_id !== current?.device_id) {
+        if (!onSwitchDevice) {
+          setError(
+            t(
+              "executionLocation.deviceSwitchUnavailable",
+              "Changing the execution device requires an authority handoff.",
+            ),
+          );
+          return;
+        }
+        if (!(await onSwitchDevice(position))) return;
+      } else {
+        onSaved(await executionDirectoryApi.update(chatId, position));
+      }
       setEditing(null);
     } catch (cause) {
       const detail = extractFriendlyMessage(cause);
@@ -116,18 +147,29 @@ export default function ExecutionDirectoryControl({
   }
   return (
     <>
-      <Btn
-        className="rua-chat-execution-directory"
-        variant="ghost"
-        size="sm"
-        aria-label={t("executionLocation.title")}
-        title={blockedReason ?? label}
-        disabled={!current || Boolean(blockedReason) || disabled}
+      <button
+        type="button"
+        className={`rua-chat-device-chip rua-chat-execution-directory ${chipState}`}
+        aria-label={
+          loading
+            ? t("chat.deviceChip.switching", "正在切换执行设备")
+            : t("executionLocation.title")
+        }
+        aria-disabled={
+          !current ||
+          Boolean(blockedReason) ||
+          Boolean(disabled) ||
+          Boolean(loading) ||
+          undefined
+        }
+        data-rua-execution-location={locationLabel}
+        title={blockedReason ?? chipLabel}
+        disabled={!current || Boolean(blockedReason) || disabled || loading}
         onClick={open}
       >
-        <Folder size={13} />
-        <span>{label}</span>
-      </Btn>
+        {loading ? <Spinner /> : <Folder size={13} aria-hidden="true" />}
+        <span className="rua-chat-execution-directory-name">{chipLabel}</span>
+      </button>
       {editing && (
         <Modal
           open
@@ -148,7 +190,9 @@ export default function ExecutionDirectoryControl({
           <ExecutionDirectoryFields
             devices={devices}
             position={editing}
-            lockDevice={!draft}
+            lockDevice={
+              !draft && (!onSwitchDevice || Boolean(deviceSwitchDisabled))
+            }
             disabled={saving}
             onChange={(next) => {
               if (next) setEditing(next);
@@ -156,7 +200,13 @@ export default function ExecutionDirectoryControl({
             }}
             onError={(cause) => setError(extractFriendlyMessage(cause))}
           />
-          {blockedReason && <p role="status">{blockedReason}</p>}
+          {blockedReason ? (
+            <p role="status">{blockedReason}</p>
+          ) : (
+            deviceSwitchBlockedReason && (
+              <p role="status">{deviceSwitchBlockedReason}</p>
+            )
+          )}
           {error && <p role="alert">{error}</p>}
         </Modal>
       )}

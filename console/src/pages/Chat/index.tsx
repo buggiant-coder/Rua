@@ -121,7 +121,6 @@ import {
   loadDraftConversationAcp,
   saveDraftConversationAcp,
 } from "./conversationLifecycle";
-import ChatDeviceChip from "./ChatDeviceChip";
 import LlmDebugCaptureControl from "./LlmDebugCaptureControl";
 import TaskActivityDrawer from "./tasks/TaskActivityDrawer";
 import { exportConversationAsMarkdown } from "./exportConversation";
@@ -877,8 +876,7 @@ export function AgentChatPage({
     );
   const [blockPreferences, setBlockPreferences] =
     useState<ChatBlockCollapsePreferences>(() => readChatBlockPreferences());
-  const { devices: syncDevices, available: multiDeviceFeaturesAvailable } =
-    useMultiDeviceFeatureAvailability();
+  const { devices: syncDevices } = useMultiDeviceFeatureAvailability();
   const currentDeviceId =
     syncDevices.find((device) => device.is_self)?.device_id ?? null;
   const [authorityPlacementModalOpen, setAuthorityPlacementModalOpen] =
@@ -1871,18 +1869,6 @@ export function AgentChatPage({
     setAuthorityPlacementDraft(target ? { device_id: target } : null);
     setAuthorityPlacementModalOpen(true);
   };
-  const handleChipSelect = (deviceId: string) => {
-    if (authorityPlacementLocked) {
-      toast.warning(authorityPlacementBlockedReason);
-      return;
-    }
-    if (conversationLazy) {
-      if (!creationStarted) setDraftPosition({ device_id: deviceId });
-      return;
-    }
-    if (deviceId === authorityPlacementDeviceId) return;
-    void selectAuthorityPlacement({ device_id: deviceId });
-  };
   const saveAuthorityPlacementSelection = () => {
     if (!authorityPlacementDraft) return;
     void selectAuthorityPlacement(authorityPlacementDraft);
@@ -2230,30 +2216,16 @@ export function AgentChatPage({
               />
             }
             executionLocation={{
-              devices: syncDevices,
+              devices: authorityPlacementDevices,
               archived,
               disabled: creationStarted,
+              loading: authorityPlacementSaving,
+              deviceSwitchDisabled: authorityPlacementLocked,
+              deviceSwitchBlockedReason: authorityPlacementBlockedReason,
               onDraftChange: setDraftPosition,
+              onSwitchDevice: async (position) =>
+                (await selectAuthorityPlacement(position)) === true,
             }}
-            composerDeviceChip={
-              multiDeviceFeaturesAvailable ? (
-                <ChatDeviceChip
-                  currentDeviceId={
-                    authorityPlacementDeviceId ??
-                    (conversationLazy ? currentDeviceId : null)
-                  }
-                  devices={authorityPlacementDevices}
-                  onSelect={handleChipSelect}
-                  disabled={
-                    creationStarted ||
-                    !effectiveChatId ||
-                    authorityPlacementLocked ||
-                    authorityPlacementSaving
-                  }
-                  loading={authorityPlacementSaving}
-                />
-              ) : undefined
-            }
           />
         </ContentTransitionFrame>
         {projectId ? (

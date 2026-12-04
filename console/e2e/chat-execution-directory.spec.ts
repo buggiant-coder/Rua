@@ -1,4 +1,4 @@
-import { expect, test, type Page } from "@playwright/test";
+import { expect, test, type Locator, type Page } from "@playwright/test";
 import { mockConsoleTransport } from "./fixtures/consoleTransport";
 import type {
   ExecutionPosition,
@@ -22,7 +22,7 @@ async function setup(page: Page, withPeer = false) {
     string,
     { directory: ResolvedExecutionDirectory; projectId?: string }
   >();
-  const firstTurns: Array<Record<string, any>> = [];
+  const firstTurns: Array<Record<string, unknown>> = [];
   const patches: ExecutionPosition[] = [];
   let pendingApproval = false;
   const browsed: Array<[string, string]> = [];
@@ -218,6 +218,13 @@ const locationButton = (page: Page) =>
   page
     .locator(".rua-owned-composer")
     .getByRole("button", { name: "Execution location", exact: true });
+const escapeRegExp = (value: string) =>
+  value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const expectLocationDetails = (location: Locator, value: string) =>
+  expect(location).toHaveAttribute(
+    "data-rua-execution-location",
+    new RegExp(escapeRegExp(value)),
+  );
 async function select(page: Page, name: string, option: string) {
   await page
     .getByRole("dialog")
@@ -238,7 +245,7 @@ async function specify(page: Page, path: string) {
     .fill(path);
 }
 
-test("an unpaired service supplies the standalone default and only its current Device can change a saved Chat directory", async ({
+test("an unpaired service supplies the standalone default and persists a saved Chat directory", async ({
   page,
 }) => {
   const state = await setup(page);
@@ -254,9 +261,9 @@ test("an unpaired service supplies the standalone default and only its current D
   );
   await specify(page, "/standalone");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(location).toContainText("/standalone");
+  await expectLocationDetails(location, "/standalone");
   await page.reload();
-  await expect(location).toContainText("/standalone");
+  await expectLocationDetails(location, "/standalone");
   await page.locator(".rua-owned-composer textarea").fill("Saved context");
   await page.locator(".rua-owned-composer textarea").press("Enter");
   await expect.poll(() => state.firstTurns.length).toBe(1);
@@ -266,9 +273,6 @@ test("an unpaired service supplies the standalone default and only its current D
   });
   await page.reload();
   await location.click();
-  await expect(
-    page.getByRole("combobox", { name: "Execution device" }),
-  ).toHaveAttribute("aria-disabled", "true");
   await specify(page, "/missing");
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText(
@@ -278,16 +282,16 @@ test("an unpaired service supplies the standalone default and only its current D
   state.setPendingApproval(true);
   await page.getByRole("button", { name: "Save", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("pending approval");
-  await expect(location).toContainText("/standalone");
+  await expectLocationDetails(location, "/standalone");
   state.setPendingApproval(false);
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(location).toContainText("/next");
+  await expectLocationDetails(location, "/next");
   await location.click();
   await select(page, "Working directory", "Chat-managed directory");
   await page.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(location).toContainText("/managed/");
+  await expectLocationDetails(location, "/managed/");
   await page.reload();
-  await expect(location).toContainText("/managed/");
+  await expectLocationDetails(location, "/managed/");
   expect(state.patches.at(-1)).toEqual({ device_id: "service" });
 });
 
@@ -311,7 +315,7 @@ test("Project execution defaults survive creation and stay independent of a rest
     .getByRole("button", { name: "Create Project", exact: true })
     .click();
   const location = locationButton(page);
-  await expect(location).toContainText("/work/first");
+  await expectLocationDetails(location, "/work/first");
   expect(state.getProject()?.resources.directories).toEqual([]);
   expect(state.getProject()?.execution_default).toEqual({
     device_id: "peer",
@@ -329,11 +333,11 @@ test("Project execution defaults survive creation and stay independent of a rest
     .poll(() => state.getProject()?.execution_default?.path)
     .toBe("/work/second");
   await page.reload();
-  await expect(location).toContainText("/work/first");
+  await expectLocationDetails(location, "/work/first");
   const restored = await page.context().newPage();
   await mockConsoleTransport(restored);
   await restored.goto(draftUrl);
-  await expect(locationButton(restored)).toContainText("/work/first");
+  await expectLocationDetails(locationButton(restored), "/work/first");
   await restored.close();
   expect(page.url()).toBe(draftUrl);
   await page.locator(".rua-owned-composer textarea").fill("Saved context");
@@ -345,12 +349,12 @@ test("Project execution defaults survive creation and stay independent of a rest
     execution_directory: { device_id: "peer", path: "/work/first" },
   });
   await page.reload();
-  await expect(location).toContainText("/work/first");
+  await expectLocationDetails(location, "/work/first");
   await page
     .locator(".rua-owned-chat-header")
     .getByRole("button", { name: "New Project Chat", exact: true })
     .click();
-  await expect(location).toContainText("/work/second");
+  await expectLocationDetails(location, "/work/second");
   expect(page.url()).not.toBe(draftUrl);
   await location.click();
   await select(page, "Execution device", "Service desktop");
@@ -358,7 +362,7 @@ test("Project execution defaults survive creation and stay independent of a rest
     dialog.getByRole("textbox", { name: "Execution directory path" }),
   ).toHaveCount(0);
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
-  await expect(location).toContainText("Chat-managed directory");
+  await expectLocationDetails(location, "Chat-managed directory");
   await page
     .locator("#desktop-navigation")
     .getByRole("button", { name: "Actions for Work" })
@@ -367,7 +371,7 @@ test("Project execution defaults survive creation and stay independent of a rest
   await select(page, "Execution device", "Connected Rua service");
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => state.getProject()?.execution_default).toBeNull();
-  await expect(location).toContainText("Chat-managed directory");
+  await expectLocationDetails(location, "Chat-managed directory");
   expect(state.browsed).toContainEqual(["peer", "/work/first"]);
   expect(state.browsed).not.toContainEqual(["service", "/work/first"]);
 });
@@ -413,11 +417,11 @@ test("the selected directory matches real tool execution and survives a return t
     .getByRole("dialog")
     .getByRole("button", { name: "Save", exact: true })
     .click();
-  await expect(location).toContainText(external!);
+  await expectLocationDetails(location, external!);
   const explicit = await turn("probe-07-browserfirst", true);
   expect(explicit).toMatchObject({ path: external, managed: false });
   await page.reload();
-  await expect(location).toContainText(explicit.path);
+  await expectLocationDetails(location, explicit.path);
   await location.click();
   await select(page, "Working directory", "Chat-managed directory");
   await page
@@ -441,7 +445,7 @@ test("the selected directory matches real tool execution and survives a return t
     .getByRole("dialog")
     .getByRole("button", { name: "Save", exact: true })
     .click();
-  await expect(location).toContainText(explicit.path);
+  await expectLocationDetails(location, explicit.path);
   expect(await turn("probe-07-browserexternal", true)).toEqual(explicit);
   await location.click();
   await select(page, "Working directory", "Chat-managed directory");
@@ -449,8 +453,8 @@ test("the selected directory matches real tool execution and survives a return t
     .getByRole("dialog")
     .getByRole("button", { name: "Save", exact: true })
     .click();
-  await expect(location).toContainText(managed.path);
+  await expectLocationDetails(location, managed.path);
   await page.reload();
-  await expect(location).toContainText(managed.path);
+  await expectLocationDetails(location, managed.path);
   expect((await head()).meta.execution_directory).toEqual(managed);
 });
