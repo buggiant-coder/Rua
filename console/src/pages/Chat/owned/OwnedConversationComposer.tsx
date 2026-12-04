@@ -447,7 +447,6 @@ export default memo(function OwnedConversationComposer({
     if (draftKey) drafts.flush(draftKey);
     requestBrowserNotificationPermissionFromUserGesture();
     let submittedAttachments = attachments;
-    let inputTransferred = false;
     setSubmitting(true);
     try {
       if (
@@ -488,16 +487,19 @@ export default memo(function OwnedConversationComposer({
         setAttachments(refreshed);
         if (draftKey) drafts.save(draftKey, valueRef.current, refreshed);
       }
-      inputTransferred = true;
-      setValue("");
-      setAttachments([]);
+      // Keep the submitted text and attachments visible (read-only) while the
+      // receipt is pending. Only a confirmed acceptance releases them.
       const accepted = await onSubmit(text, submittedAttachments);
       if (accepted === "unknown") {
+        // The receipt is unknown but the submission is tracked by its original
+        // identity; clear the editor so the same input is not sent twice.
+        setValue("");
+        setAttachments([]);
         valueRef.current = "";
+        if (draftKey) drafts.clear(draftKey);
         return;
       }
       if (accepted === false) {
-        setValue(value);
         setAttachments(submittedAttachments);
         return;
       }
@@ -507,10 +509,7 @@ export default memo(function OwnedConversationComposer({
       setSlashOpen(false);
       if (draftKey) drafts.clear(draftKey);
     } catch (error) {
-      if (inputTransferred) {
-        setValue(value);
-        setAttachments(submittedAttachments);
-      }
+      setAttachments(submittedAttachments);
       toast.error(
         error instanceof Error
           ? error.message
@@ -646,6 +645,7 @@ export default memo(function OwnedConversationComposer({
           ? "rua-owned-composer rua-owned-composer--expanded"
           : "rua-owned-composer"
       }
+      aria-busy={submitting}
     >
       {(pendingAttachments.length > 0 || attachments.length > 0) && (
         <div className="rua-owned-composer-attachments" aria-live="polite">
@@ -705,6 +705,7 @@ export default memo(function OwnedConversationComposer({
                 type="button"
                 className="rua-owned-composer-attachment-remove"
                 aria-label={`Remove ${attachment.name}`}
+                disabled={submitting}
                 onClick={() => {
                   const next = removeAndRelabelAttachment(
                     value,
@@ -928,6 +929,15 @@ export default memo(function OwnedConversationComposer({
       <div className="rua-owned-composer-bottom">
         <div className="rua-owned-composer-prefix">
           {leftTools}
+          {submitting && (
+            <span
+              className="rua-owned-composer-char-count"
+              role="status"
+              aria-live="polite"
+            >
+              {tx("chat.submitting", "Sending…")}
+            </span>
+          )}
           <Tooltip title={tx("chat.attachFiles", "Attach files")}>
             <Btn
               variant="outline"

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use rua_channel::core::console::ConsoleChatRequest;
 use rua_server::services::conversation_authority::ConversationInputAcceptanceMode;
 use rua_server::services::device_command_bus::{
+    validate_remote_conversation_input_ack, DeviceCommandDeliveryError,
     RemoteConversationInputAck, RemoteConversationInputRequest,
 };
 use rua_server::services::remote_conversation_input::{
@@ -152,6 +153,57 @@ async fn first_input_reuses_registered_digest_without_reading_bytes_and_rejects_
         .build_remote_conversation_input_request(&params)
         .await
         .is_err());
+}
+
+fn direct_remote_request() -> RemoteConversationInputRequest {
+    RemoteConversationInputRequest {
+        address: rua_core::ChatAddress::new(CHAT_ID),
+        agent_id: "default".to_string(),
+        source_device_id: "source-device".to_string(),
+        target_device_id: "target-device".to_string(),
+        authority_epoch:
+            rua_server::services::conversation_authority_placement::ConversationAuthorityEpoch::from_parts(
+                1,
+                0,
+                [0; 8],
+            ),
+        base_manifest_hash:
+            "sha256:1111111111111111111111111111111111111111111111111111111111111111"
+                .to_string(),
+        submission_id: "submission-original".to_string(),
+        device_delivery_id: "device-delivery-original".to_string(),
+        device_delivery_sequence: 1,
+        text: "hello".to_string(),
+        input: None,
+        media_requirements: Vec::new(),
+        created_at: "2026-07-07T00:00:00Z".to_string(),
+        delivery_deadline_at: "2026-07-07T00:01:00Z".to_string(),
+        metadata: serde_json::Map::new(),
+    }
+}
+
+#[test]
+fn remote_conversation_input_ack_must_echo_submission_and_target() {
+    let request = direct_remote_request();
+    let ack = ack_for(&request);
+    assert!(validate_remote_conversation_input_ack(&request, &ack).is_ok());
+
+    let mut wrong_submission = ack.clone();
+    wrong_submission.submission_id = "submission-other".to_string();
+    let error = validate_remote_conversation_input_ack(&request, &wrong_submission)
+        .expect_err("a mismatched submission id must not be accepted");
+    assert!(matches!(
+        error,
+        DeviceCommandDeliveryError::Rejected { ref reason, .. } if reason == "unexpected_response"
+    ));
+
+    let mut wrong_target = ack.clone();
+    wrong_target.target_device_id = "other-device".to_string();
+    assert!(validate_remote_conversation_input_ack(&request, &wrong_target).is_err());
+
+    let mut wrong_delivery = ack;
+    wrong_delivery.device_delivery_id = "delivery-other".to_string();
+    assert!(validate_remote_conversation_input_ack(&request, &wrong_delivery).is_err());
 }
 
 #[tokio::test]

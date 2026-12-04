@@ -2900,6 +2900,59 @@ describe("useConversationViewRuntime", () => {
     expect(cachedMessages).not.toContain("optimistic message");
   });
 
+  it("keeps the turn inactive with no optimistic message while acceptance is pending", async () => {
+    const live = controlledSseResponse();
+    const submitResponse = deferred<Response>();
+    chatApiMock.getChat.mockResolvedValueOnce({
+      status: "idle",
+      title: "Stable chat",
+      model: { provider_id: "dashscope", model: "qwen-plus" },
+      messages: [{ id: "user-1", role: "user", content: "stable message" }],
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.includes("/console/submit")) return submitResponse.promise;
+        if (url.includes("/console/live"))
+          return Promise.resolve(live.response);
+        return Promise.resolve(new Response(null, { status: 200 }));
+      }),
+    );
+
+    const { result, unmount } = renderHook(() =>
+      useConversationViewRuntime({
+        address: { chatId: "chat-1" },
+        executionAgentId: "agent-a",
+      }),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    act(() => {
+      void result.current.submit("waiting for acceptance");
+    });
+    await waitFor(() =>
+      expect(
+        (fetch as ReturnType<typeof vi.fn>).mock.calls.some(([url]) =>
+          String(url).includes("/console/submit"),
+        ),
+      ).toBe(true),
+    );
+
+    // Nothing is rendered or treated as streaming until the receipt confirms
+    // acceptance; the Composer owns the visible waiting state instead.
+    expect(JSON.stringify(result.current.projection.items)).not.toContain(
+      "waiting for acceptance",
+    );
+    expect(result.current.projection.turnActivity.kind).toBe("idle");
+
+    await act(async () => {
+      submitResponse.resolve(submitAcceptedResponse());
+      await Promise.resolve();
+    });
+    unmount();
+  });
+
   it("reconnects when terminal content arrives before authority marks the Turn idle", async () => {
     chatApiMock.getChat
       .mockResolvedValueOnce({

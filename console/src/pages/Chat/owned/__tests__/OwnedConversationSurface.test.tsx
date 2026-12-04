@@ -1338,7 +1338,7 @@ describe("OwnedConversationSurface", () => {
       remote: false,
     },
   ])(
-    "uses pending delivery placement for $placement",
+    "keeps the submitted input read-only without an optimistic row for $placement",
     async ({ target, current, remote }) => {
       mockGetChat.mockResolvedValue(idleHistory());
       const submitResponse = deferred<Response>();
@@ -1364,38 +1364,40 @@ describe("OwnedConversationSurface", () => {
       fireEvent.change(input, { target: { value: "placement pending input" } });
       fireEvent.keyDown(input, { key: "Enter" });
       await waitFor(() => expect(submitCalls(fetchMock)).toHaveLength(1));
-      await screen.findByText("placement pending input");
 
-      try {
-        if (remote) {
-          expect(
-            screen.getByText("Delivering to remote device..."),
-          ).toBeInTheDocument();
-        } else {
-          expect(
-            screen.queryByText("Delivering to remote device..."),
-          ).not.toBeInTheDocument();
-        }
-      } finally {
-        await act(async () => {
-          submitResponse.resolve(
-            submitAcceptedResponse(
-              remote
-                ? {
-                    mode: "started",
-                    device_delivery_id: "device-delivery-placement",
-                    target_device_id: "device-remote",
-                    device_delivery_sequence: 1,
-                    accepted_at: "2026-06-27T00:00:00Z",
-                  }
-                : {},
-            ),
-          );
-        });
-      }
+      // Until the receipt arrives the Composer owns the waiting state: the
+      // input stays visible and read-only, and no message or delivery row is
+      // inserted into the transcript.
+      expect((input as HTMLTextAreaElement).value).toBe(
+        "placement pending input",
+      );
+      expect(input).toHaveAttribute("readonly");
+      expect(
+        screen.queryByText("Delivering to remote device..."),
+      ).not.toBeInTheDocument();
+
+      await act(async () => {
+        submitResponse.resolve(
+          submitAcceptedResponse(
+            remote
+              ? {
+                  mode: "started",
+                  device_delivery_id: "device-delivery-placement",
+                  target_device_id: "device-remote",
+                  device_delivery_sequence: 1,
+                  accepted_at: "2026-06-27T00:00:00Z",
+                }
+              : {},
+          ),
+        );
+      });
 
       if (remote) {
         await screen.findByText("Delivered, waiting for result");
+      } else {
+        await waitFor(() =>
+          expect((input as HTMLTextAreaElement).value).toBe(""),
+        );
       }
     },
   );
