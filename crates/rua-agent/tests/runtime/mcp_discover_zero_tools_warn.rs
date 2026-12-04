@@ -215,15 +215,10 @@ async fn mcp_discover_zero_tools_emits_warn() {
         .with_ansi(false)
         .finish();
 
-    let pm = ProviderManager::new();
-    pm.register(Arc::new(MockProvider::new()));
-    pm.store_default_model(rua_provider::config_loader::DefaultModel {
-        provider_id: "mock-provider".to_string(),
-        model: "mock-model".to_string(),
-        source: None,
-        extra: Default::default(),
-    })
-    .await;
+    let pm = ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(Arc::new(MockProvider::new()))
+            .with_default_model("mock-provider", "mock-model"),
+    ));
 
     let runtime =
         ReactAgentRuntime::new(Arc::new(pm)).with_mcp_manager(Arc::new(EmptyToolsMcpManager));

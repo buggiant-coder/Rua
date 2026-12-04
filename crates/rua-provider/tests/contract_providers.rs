@@ -1,3 +1,5 @@
+#[path = "contract_providers/config_call_data.rs"]
+mod config_call_data;
 #[path = "contract_providers/configured_requests.rs"]
 mod configured_requests;
 #[path = "contract_providers/error_classification.rs"]

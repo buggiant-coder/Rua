@@ -9,7 +9,6 @@ pub const LOCAL_PROVIDER_ID: &str = "rua-local";
 
 pub async fn resume_on_startup(
     local_manager: Arc<LocalModelManager>,
-    _provider_manager: Arc<ProviderManager>,
     cells: Arc<ProviderCells>,
 ) {
     let config = match cells.cell(LOCAL_PROVIDER_ID).read().await {

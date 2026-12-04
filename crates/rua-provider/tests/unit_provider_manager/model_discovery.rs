@@ -48,10 +48,15 @@ fn model(id: &str) -> ModelInfo {
     }
 }
 
+fn manager_with_provider(provider: Arc<dyn Provider>) -> ProviderManager {
+    ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(provider),
+    ))
+}
+
 #[tokio::test]
 async fn custom_gateway_discovery_does_not_add_private_presets() {
-    let manager = ProviderManager::new();
-    manager.register(Arc::new(DiscoveryProvider {
+    let manager = manager_with_provider(Arc::new(DiscoveryProvider {
         info: ProviderInfo {
             id: "idealab-responses".into(),
             name: "Idealab Responses".into(),
@@ -78,8 +83,7 @@ async fn custom_protocol_adapters_do_not_invent_preset_models() {
         ("idealab-claude", "IdealabAnthropic"),
         ("idealab-gemini", "IdealabVertex"),
     ] {
-        let manager = ProviderManager::new();
-        manager.register(Arc::new(DiscoveryProvider {
+        let manager = manager_with_provider(Arc::new(DiscoveryProvider {
             info: ProviderInfo {
                 id: provider_id.into(),
                 name: provider_id.into(),
@@ -105,10 +109,9 @@ async fn discovery_merges_upstream_catalog_without_overwriting_api_metadata() {
         ("kimi-cn", "kimi-k3"),
         ("kimi-intl", "kimi-k3"),
     ] {
-        let manager = ProviderManager::new();
         let mut reported = model(known_id);
         reported.context_window = Some(123_456);
-        manager.register(Arc::new(DiscoveryProvider {
+        let manager = manager_with_provider(Arc::new(DiscoveryProvider {
             info: ProviderInfo {
                 id: provider_id.into(),
                 name: provider_id.into(),
@@ -144,8 +147,7 @@ async fn discovery_merges_upstream_catalog_without_overwriting_api_metadata() {
 
 #[tokio::test]
 async fn local_discovery_does_not_infer_cloud_context_limits() {
-    let manager = ProviderManager::new();
-    manager.register(Arc::new(DiscoveryProvider {
+    let manager = manager_with_provider(Arc::new(DiscoveryProvider {
         info: ProviderInfo {
             id: "ollama".into(),
             name: "Ollama".into(),

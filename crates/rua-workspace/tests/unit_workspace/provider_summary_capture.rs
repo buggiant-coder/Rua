@@ -91,11 +91,10 @@ async fn provider_summary_is_captured_from_model_call_identity() {
     let secret = tmp.path().join("secret");
     std::fs::create_dir_all(&working).unwrap();
     std::fs::create_dir_all(&secret).unwrap();
-    let context = test_helpers::test_context(working.clone());
     let requests = Arc::new(Mutex::new(Vec::new()));
-    context
-        .provider_manager
-        .register(Arc::new(CapturingProvider {
+    let context = test_helpers::test_context_with_provider(
+        working.clone(),
+        Some(Arc::new(CapturingProvider {
             requests: Arc::clone(&requests),
             info: ProviderInfo {
                 id: "capture-provider".to_string(),
@@ -105,7 +104,8 @@ async fn provider_summary_is_captured_from_model_call_identity() {
                 support_model_discovery: false,
                 support_connection_check: false,
             },
-        }));
+        })),
+    );
     let runtime = WorkspaceRuntime::new(
         "agent-1",
         "Agent 1",

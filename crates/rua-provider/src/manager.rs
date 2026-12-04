@@ -1,7 +1,5 @@
 use std::sync::Arc;
 
-use dashmap::DashMap;
-use tokio::sync::RwLock;
 use tracing::{debug, info, warn};
 
 use agent_types::{ChatRequest, ModelDialogueItem, Role};
@@ -349,98 +347,212 @@ pub struct PluginProviderSpec {
     pub require_api_key: bool,
 }
 
+/// Supplies provider instances and the default model to [`ProviderManager`].
+///
+/// Production code uses [`ProviderManager::with_config_loader`], whose source is
+/// the provider configuration store: every call builds the protocol object from
+/// the configuration that is on disk *right now*. The trait exists so embedded
+/// and test callers can supply an in-process provider without pretending it is
+/// configuration; production paths never inject one.
+pub trait ProviderSource: Send + Sync {
+    fn provider(&self, provider_id: &str) -> Result<Arc<dyn Provider>, LlmError>;
+    fn provider_ids(&self) -> Vec<String>;
+    fn default_model(&self) -> Option<DefaultModel>;
+    fn set_default_model(&self, active: &DefaultModel) -> Result<(), LlmError>;
+}
+
+/// In-process [`ProviderSource`] for embedded and test callers that have no
+/// configuration store. Production never stores providers this way.
+#[derive(Default)]
+pub struct InMemoryProviderSource {
+    providers: Vec<Arc<dyn Provider>>,
+    default_model: std::sync::RwLock<Option<DefaultModel>>,
+}
+
+impl InMemoryProviderSource {
+    pub fn new(providers: Vec<Arc<dyn Provider>>) -> Self {
+        Self {
+            providers,
+            default_model: std::sync::RwLock::new(None),
+        }
+    }
+
+    pub fn from_provider(provider: Arc<dyn Provider>) -> Self {
+        Self::new(vec![provider])
+    }
+
+    pub fn with_default_model(mut self, provider_id: &str, model: &str) -> Self {
+        *self
+            .default_model
+            .get_mut()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(DefaultModel {
+            provider_id: provider_id.to_string(),
+            model: model.to_string(),
+            source: None,
+            extra: Default::default(),
+        });
+        self
+    }
+
+    fn find(&self, provider_id: &str) -> Result<Arc<dyn Provider>, LlmError> {
+        self.providers
+            .iter()
+            .find(|provider| provider.info().id == provider_id)
+            .cloned()
+            .ok_or_else(|| LlmError::Config {
+                message: format!("provider '{provider_id}' not found"),
+            })
+    }
+}
+
+impl ProviderSource for InMemoryProviderSource {
+    fn provider(&self, provider_id: &str) -> Result<Arc<dyn Provider>, LlmError> {
+        self.find(provider_id)
+    }
+
+    fn provider_ids(&self) -> Vec<String> {
+        self.providers
+            .iter()
+            .map(|provider| provider.info().id.clone())
+            .collect()
+    }
+
+    fn default_model(&self) -> Option<DefaultModel> {
+        self.default_model
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    fn set_default_model(&self, active: &DefaultModel) -> Result<(), LlmError> {
+        // A source only serves provider instances it owns; validating the model
+        // against the instance keeps activation honest.
+        let provider = self.find(&active.provider_id)?;
+        if !provider.supports_model(&active.model) {
+            return Err(LlmError::Config {
+                message: format!(
+                    "model '{}' not found in provider '{}'",
+                    active.model, active.provider_id
+                ),
+            });
+        }
+        *self
+            .default_model
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(active.clone());
+        Ok(())
+    }
+}
+
+/// Provider configuration is the only source of current state: there is no
+/// process-wide instance registry and no in-memory default-model mirror.
+/// Saving a provider therefore affects the next execution, while an execution
+/// that already started keeps its own captured parameters.
 pub struct ProviderManager {
-    providers: DashMap<String, Arc<dyn Provider>>,
-    default_model: RwLock<Option<DefaultModel>>,
     config_store: Option<ProviderConfigLoader>,
+    injected: Option<Arc<dyn ProviderSource>>,
 }
 
 impl ProviderManager {
     pub fn new() -> Self {
         Self {
-            providers: DashMap::new(),
-            default_model: RwLock::new(None),
             config_store: None,
+            injected: None,
         }
     }
 
     pub fn with_config_loader(loader: ProviderConfigLoader) -> Self {
         Self {
-            providers: DashMap::new(),
-            default_model: RwLock::new(None),
             config_store: Some(loader),
+            injected: None,
         }
     }
 
-    pub fn register(&self, provider: Arc<dyn Provider>) {
-        let id = provider.info().id.clone();
-        info!(provider_id = %id, name = %provider.info().name, "registering provider");
-        self.providers.insert(id, provider);
-    }
-
-    pub fn remove(&self, provider_id: &str) -> Option<Arc<dyn Provider>> {
-        let removed = self.providers.remove(provider_id).map(|(_, v)| v);
-        if removed.is_some() {
-            info!(provider_id, "removed provider");
+    /// Build a manager over an explicit in-process provider source. Used by
+    /// embedded and test callers that have no configuration store.
+    pub fn with_injected_source(source: Arc<dyn ProviderSource>) -> Self {
+        Self {
+            config_store: None,
+            injected: Some(source),
         }
-        removed
     }
 
+    /// Build a provider from the provider's current configuration.
+    fn build_provider(&self, provider_id: &str) -> Result<Arc<dyn Provider>, LlmError> {
+        if let Some(source) = &self.injected {
+            return source.provider(provider_id);
+        }
+        let config = self.loader()?.load_provider_sync(provider_id)?;
+        create_provider_from_config(&config)
+    }
+
+    /// Whether the provider currently has a configuration entry. A deleted
+    /// provider is unavailable; nothing is recovered from a stale instance.
     pub fn get(&self, provider_id: &str) -> Option<Arc<dyn Provider>> {
-        self.providers.get(provider_id).map(|r| r.value().clone())
+        self.build_provider(provider_id).ok()
     }
 
     async fn get_or_load_provider(&self, provider_id: &str) -> Result<Arc<dyn Provider>, LlmError> {
-        if let Some(provider) = self.get(provider_id) {
-            return Ok(provider);
-        }
-
-        let loader = self.config_store.as_ref().ok_or_else(|| LlmError::Config {
-            message: format!("provider '{provider_id}' not registered"),
-        })?;
-        let config = loader.load_provider(provider_id).await?;
-        let provider = create_provider_from_config(&config)?;
-        self.register(Arc::clone(&provider));
-        Ok(provider)
+        self.build_provider(provider_id)
     }
 
     pub fn list(&self) -> Vec<ProviderInfo> {
-        self.providers
-            .iter()
-            .map(|r| r.value().info().clone())
+        self.provider_ids()
+            .into_iter()
+            .filter_map(|id| self.build_provider(&id).ok())
+            .map(|provider| provider.info().clone())
             .collect()
     }
 
     pub fn provider_ids(&self) -> Vec<String> {
-        self.providers.iter().map(|r| r.key().clone()).collect()
+        if let Some(source) = &self.injected {
+            return source.provider_ids();
+        }
+        match &self.config_store {
+            Some(loader) => loader
+                .load_all_providers_sync()
+                .map(|configs| configs.into_iter().map(|config| config.id).collect())
+                .unwrap_or_default(),
+            None => Vec::new(),
+        }
     }
 
     pub async fn default_model(&self) -> Option<DefaultModel> {
-        self.default_model.read().await.clone()
+        if let Some(source) = &self.injected {
+            return source.default_model();
+        }
+        self.config_store.as_ref()?.load_default_model_sync().ok()
     }
 
+    /// Persist the selected default model. There is no in-memory copy: the
+    /// next resolution reads the file that was just written.
     pub async fn store_default_model(&self, active: DefaultModel) {
         info!(
             provider_id = %active.provider_id,
             model = %active.model,
             "setting active model"
         );
-        *self.default_model.write().await = Some(active);
+        if let Some(source) = &self.injected {
+            if let Err(error) = source.set_default_model(&active) {
+                warn!(error = %error, "failed to set injected default model");
+            }
+            return;
+        }
+        let Some(loader) = &self.config_store else {
+            warn!("no provider config store configured; active model not persisted");
+            return;
+        };
+        if let Err(error) = loader.save_default_model(&active).await {
+            warn!(error = %error, "failed to persist active model");
+        }
     }
 
     pub async fn default_chat_model(&self) -> Result<Box<dyn ChatModel>, LlmError> {
-        let active = self
-            .default_model
-            .read()
-            .await
-            .clone()
-            .ok_or_else(|| LlmError::Config {
-                message: "no active model configured".into(),
-            })?;
+        let active = self.default_model().await.ok_or_else(|| LlmError::Config {
+            message: "no active model configured".into(),
+        })?;
 
-        let provider = self.get_or_load_provider(&active.provider_id).await?;
-
-        provider.create_chat_model(&active.model)
+        self.chat_model(&active.provider_id, &active.model)
     }
 
     pub fn chat_model(
@@ -448,55 +560,9 @@ impl ProviderManager {
         provider_id: &str,
         model: &str,
     ) -> Result<Box<dyn ChatModel>, LlmError> {
-        let provider = self.get(provider_id).ok_or_else(|| LlmError::Config {
-            message: format!("provider '{}' not registered", provider_id),
-        })?;
+        let provider = self.build_provider(provider_id)?;
 
         provider.create_chat_model(model)
-    }
-
-    pub async fn load_from_config(&self) -> Result<(), LlmError> {
-        let loader = self.config_store.as_ref().ok_or_else(|| LlmError::Config {
-            message: "no config loader configured".into(),
-        })?;
-
-        match loader.load_default_model().await {
-            Ok(active) => {
-                self.store_default_model(active).await;
-            }
-            Err(e) => {
-                warn!(error = %e, "failed to load default_model.json, continuing without");
-            }
-        }
-
-        let configs = loader.load_all_providers().await?;
-        for config in &configs {
-            match create_provider_from_config(config) {
-                Ok(provider) => {
-                    self.register(provider);
-                }
-                Err(e) => {
-                    warn!(
-                        provider_id = %config.id,
-                        error = %e,
-                        "failed to create provider, skipping"
-                    );
-                }
-            }
-        }
-
-        let working_dir = rua_config::dirs::rua_root();
-        let resumed = crate::local_model_resume::resume_local_models(&working_dir);
-        for entry in &resumed {
-            info!(
-                model_id = %entry.model_id,
-                pid = entry.pid,
-                status = ?entry.status,
-                "resumed local model"
-            );
-        }
-
-        Ok(())
     }
 
     pub async fn check_connection(&self, provider_id: &str) -> Result<ConnectionStatus, LlmError> {
@@ -523,15 +589,15 @@ impl ProviderManager {
     }
 
     pub async fn debug_summary(&self) -> String {
-        let active = self.default_model.read().await;
-        let provider_count = self.providers.len();
+        let active = self.default_model().await;
         let active_str = match active.as_ref() {
             Some(a) => format!("{}:{}", a.provider_id, a.model),
             None => "none".into(),
         };
         format!(
             "ProviderManager(providers={}, active={})",
-            provider_count, active_str
+            self.provider_ids().len(),
+            active_str
         )
     }
 
@@ -617,40 +683,38 @@ impl ProviderManager {
             }
         }
 
-        let provider = create_provider_from_config(&config)?;
-        self.register(provider);
+        // Validate before persisting so a broken plugin declaration never
+        // leaves an unusable configuration behind.
+        create_provider_from_config(&config)?;
 
-        if let Some(loader) = &self.config_store {
-            if let Err(e) = loader.save_provider(&config).await {
-                warn!(provider_id = %spec.id, error = %e, "failed to persist plugin provider config");
-            }
-        }
+        let loader = self.loader()?;
+        loader.save_provider(&config).await?;
 
-        info!(provider_id = %spec.id, "registered plugin provider");
+        info!(provider_id = %spec.id, "persisted plugin provider config");
         Ok(())
     }
 
+    /// Plugin removal keeps the persisted provider configuration; there is no
+    /// runtime instance to unregister because calls resolve from configuration.
     pub fn unregister_plugin_provider(&self, provider_id: &str) {
-        if self.providers.remove(provider_id).is_some() {
-            info!(
-                provider_id,
-                "unregistered plugin provider (disk config preserved)"
-            );
-        }
+        info!(
+            provider_id,
+            "plugin provider removed (persisted config preserved)"
+        );
     }
 
-    fn require_config_store(&self) -> Result<&ProviderConfigLoader, LlmError> {
+    fn loader(&self) -> Result<&ProviderConfigLoader, LlmError> {
         self.config_store.as_ref().ok_or_else(|| LlmError::Config {
-            message: "no config loader configured".into(),
+            message: "no provider config store configured".into(),
         })
     }
 
+    /// Compatibility shim for callers that used to re-register a provider after
+    /// writing its configuration. Providers are resolved from configuration, so
+    /// this only validates that the stored configuration is usable.
     pub async fn reload_provider(&self, provider_id: &str) -> Result<(), LlmError> {
-        let loader = self.require_config_store()?;
-        let config = loader.load_provider(provider_id).await?;
-        let provider = create_provider_from_config(&config)?;
-        self.register(provider);
-        info!(provider_id, "reloaded provider from disk");
+        let config = self.loader()?.load_provider(provider_id).await?;
+        create_provider_from_config(&config)?;
         Ok(())
     }
 
@@ -658,16 +722,18 @@ impl ProviderManager {
         if let Some(loader) = &self.config_store {
             loader.delete_default_model_file().await?;
         }
-        *self.default_model.write().await = None;
         info!("cleared active model");
         Ok(())
     }
 
     pub async fn set_default_model(&self, active: DefaultModel) -> Result<(), LlmError> {
         let provider = self
-            .get(&active.provider_id)
-            .ok_or_else(|| LlmError::Config {
-                message: format!("provider '{}' not found", active.provider_id),
+            .build_provider(&active.provider_id)
+            .map_err(|e| LlmError::Config {
+                message: format!(
+                    "provider '{}' not found: {e}",
+                    active.provider_id
+                ),
             })?;
 
         if !provider.supports_model(&active.model) {
@@ -697,7 +763,7 @@ impl ProviderManager {
     pub async fn openrouter(
         &self,
     ) -> Result<crate::openrouter::OpenRouterExtendedClient, LlmError> {
-        let loader = self.require_config_store()?;
+        let loader = self.loader()?;
         let config = loader
             .load_provider("openrouter")
             .await
@@ -821,9 +887,7 @@ impl ProviderManager {
             model.relay_reasoning = updates.get("relay_reasoning").and_then(|v| v.as_bool());
         }
 
-        let provider = create_provider_from_config(config)?;
-        self.register(provider);
-        info!(provider_id, model_id, "updated model config (in-memory)");
+        info!(provider_id, model_id, "updated model config");
         Ok(())
     }
 
@@ -833,7 +897,7 @@ impl ProviderManager {
         model_id: &str,
         request_kwargs: &serde_json::Map<String, serde_json::Value>,
     ) -> Result<serde_json::Map<String, serde_json::Value>, LlmError> {
-        let loader = self.require_config_store()?;
+        let loader = self.loader()?;
         let config = loader
             .load_provider(provider_id)
             .await

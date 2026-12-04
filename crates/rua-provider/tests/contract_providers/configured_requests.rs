@@ -387,11 +387,12 @@ async fn unsupported_effort_fails_before_network_for_chat_and_stream() {
 #[tokio::test]
 async fn cell_ingress_persists_defaults_and_preserves_explicit_settings() {
     let dir = tempfile::tempdir().unwrap();
-    let manager = Arc::new(ProviderManager::new());
+    let manager = Arc::new(ProviderManager::with_config_loader(
+        rua_provider::ProviderConfigLoader::new(dir.path()),
+    ));
     let cells = ProviderCells::new(
         Arc::new(FileSystemCellStore::new()),
-        manager.clone(),
-        dir.path().into(),
+        dir.path().join("providers").join("providers"),
     );
     let mut cfg = config("openai", "gpt-5.6-sol");
     cfg.models = vec![serde_json::from_value::<ProviderModelEntry>(
@@ -400,7 +401,7 @@ async fn cell_ingress_persists_defaults_and_preserves_explicit_settings() {
     .unwrap()];
     cells.cell("openai").write(cfg).await.unwrap();
     let stored: Value =
-        serde_json::from_slice(&std::fs::read(dir.path().join("openai.json")).unwrap()).unwrap();
+        serde_json::from_slice(&std::fs::read(dir.path().join("providers").join("providers").join("openai.json")).unwrap()).unwrap();
     assert_eq!(stored["models"][0]["thinking_enabled"], true);
     assert_eq!(stored["models"][0]["reasoning_effort"], "medium");
     assert_eq!(stored["models"][0]["custom_metadata"], 17);

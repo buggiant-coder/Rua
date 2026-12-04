@@ -258,28 +258,23 @@ async fn runtime_with_model_capability(
     toolkit: Arc<AgentToolkit>,
     image_capability: Option<bool>,
 ) -> (ReactAgentRuntime, Arc<Mutex<Vec<ChatRequest>>>) {
-    let pm = ProviderManager::new();
     let requests = Arc::new(Mutex::new(Vec::new()));
-    pm.register(Arc::new(SequencedProvider {
-        image_capability,
-        info: ProviderInfo {
-            id: "mock-provider".into(),
-            name: "Mock Provider".into(),
-            provider_type: Some("mock".into()),
-            is_local: false,
-            support_model_discovery: false,
-            support_connection_check: false,
-        },
-        sequences: Arc::new(Mutex::new(VecDeque::from(sequences))),
-        requests: Arc::clone(&requests),
-    }));
-    pm.store_default_model(rua_provider::config_loader::DefaultModel {
-        provider_id: "mock-provider".into(),
-        model: "mock".into(),
-        source: None,
-        extra: Default::default(),
-    })
-    .await;
+    let pm = ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(Arc::new(SequencedProvider {
+            image_capability,
+            info: ProviderInfo {
+                id: "mock-provider".into(),
+                name: "Mock Provider".into(),
+                provider_type: Some("mock".into()),
+                is_local: false,
+                support_model_discovery: false,
+                support_connection_check: false,
+            },
+            sequences: Arc::new(Mutex::new(VecDeque::from(sequences))),
+            requests: Arc::clone(&requests),
+        }))
+        .with_default_model("mock-provider", "mock"),
+    ));
 
     let mut running = rua_config::AgentsRunningConfig {
         max_iters: 1,

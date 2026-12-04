@@ -70,8 +70,10 @@ fn make_harness() -> Harness {
     let tmp = TempDir::new().expect("tempdir");
     let base_dir = tmp.path().join("providers/providers");
     let store = Arc::new(FileSystemCellStore::new());
-    let manager = Arc::new(ProviderManager::new());
-    let cells = ProviderCells::new(Arc::clone(&store), Arc::clone(&manager), base_dir.clone());
+    let manager = Arc::new(ProviderManager::with_config_loader(
+        ProviderConfigLoader::new(tmp.path()),
+    ));
+    let cells = ProviderCells::new(Arc::clone(&store), base_dir.clone());
     Harness {
         _tmp: tmp,
         base_dir,
@@ -84,13 +86,10 @@ fn make_encrypted_harness() -> Harness {
     let tmp = TempDir::new().expect("tempdir");
     let base_dir = tmp.path().join("providers/providers");
     let store = Arc::new(FileSystemCellStore::new());
-    let manager = Arc::new(ProviderManager::new());
-    let cells = ProviderCells::with_key(
-        Arc::clone(&store),
-        Arc::clone(&manager),
-        base_dir.clone(),
-        [7_u8; 32],
-    );
+    let manager = Arc::new(ProviderManager::with_config_loader(
+        ProviderConfigLoader::with_key(tmp.path(), [7_u8; 32]),
+    ));
+    let cells = ProviderCells::with_key(Arc::clone(&store), base_dir.clone(), [7_u8; 32]);
     Harness {
         _tmp: tmp,
         base_dir,
@@ -424,13 +423,10 @@ async fn loader_and_cells_share_one_provider_store() {
     let base_dir = tmp.path().join("providers/providers");
     let key = [11_u8; 32];
     let loader = ProviderConfigLoader::with_key(tmp.path(), key);
-    let manager = Arc::new(ProviderManager::new());
-    let cells = ProviderCells::with_key(
-        Arc::new(FileSystemCellStore::new()),
-        Arc::clone(&manager),
-        base_dir,
-        key,
-    );
+    let manager = Arc::new(ProviderManager::with_config_loader(
+        ProviderConfigLoader::with_key(tmp.path(), key),
+    ));
+    let cells = ProviderCells::with_key(Arc::new(FileSystemCellStore::new()), base_dir, key);
 
     let mut config = make_provider_config("shared");
     config.api_key = "sk-shared-secret".into();

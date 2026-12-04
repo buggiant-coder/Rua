@@ -1,5 +1,6 @@
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -103,9 +104,96 @@ pub fn validate_url(url: &str) -> Result<(), LlmError> {
     Ok(())
 }
 
-#[derive(Debug, Clone)]
+/// One pooled client per endpoint.
+///
+/// Providers are constructed from the current configuration for every
+/// execution, so the client (and therefore its keep-alive connection pool) must
+/// outlive a single provider object. Credentials and custom headers are applied
+/// per request instead of being baked into the client's default headers.
+struct SharedClient {
+    client: Arc<reqwest::Client>,
+    connections: Arc<timing::ConnectionRegistry>,
+}
+
+const MAX_SHARED_CLIENTS: usize = 64;
+
+/// A pooled client is only valid inside the runtime that created it, so the
+/// cache is scoped per runtime as well as per endpoint. Without the runtime
+/// scope, a client (and its dead keep-alive sockets) would leak into the next
+/// runtime and requests could hang on a pool that belongs to a stopped runtime.
+type CacheKey = (Option<tokio::runtime::Id>, String);
+type ClientCache = (HashMap<CacheKey, SharedClient>, VecDeque<CacheKey>);
+
+fn shared_clients() -> &'static Mutex<ClientCache> {
+    static CLIENTS: OnceLock<Mutex<ClientCache>> = OnceLock::new();
+    CLIENTS.get_or_init(|| Mutex::new((HashMap::new(), VecDeque::new())))
+}
+
+fn cache_key(base_url: &str) -> CacheKey {
+    (
+        tokio::runtime::Handle::try_current()
+            .ok()
+            .map(|handle| handle.id()),
+        base_url.to_string(),
+    )
+}
+
+fn shared_client(
+    base_url: &str,
+) -> Result<(Arc<reqwest::Client>, Arc<timing::ConnectionRegistry>), LlmError> {
+    let key = cache_key(base_url);
+    let mut cache = shared_clients()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some(found) = cache.0.get(&key) {
+        return Ok((Arc::clone(&found.client), Arc::clone(&found.connections)));
+    }
+
+    let connections = Arc::new(timing::ConnectionRegistry::default());
+    let builder = reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(5))
+        .read_timeout(Duration::from_secs(600))
+        .connector_layer(timing::ConnectionTimingLayer(Arc::clone(&connections)))
+        .dns_resolver(Arc::new(timing::TimedResolver));
+    let client = Arc::new(rua_http::build_client(builder).map_err(|e| LlmError::Config {
+        message: format!("failed to build HTTP client: {e}"),
+    })?);
+
+    if cache.1.len() >= MAX_SHARED_CLIENTS {
+        if let Some(evicted) = cache.1.pop_front() {
+            cache.0.remove(&evicted);
+        }
+    }
+    cache.1.push_back(key.clone());
+    cache.0.insert(
+        key,
+        SharedClient {
+            client: Arc::clone(&client),
+            connections: Arc::clone(&connections),
+        },
+    );
+    Ok((client, connections))
+}
+
+/// Request headers derived from the current configuration. Applied to each
+/// request so a pooled client is never pinned to one provider credential.
+fn request_headers(config: &TransportConfig) -> Result<HeaderMap, LlmError> {
+    let mut headers = config.headers.clone();
+    headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
+    if let Some(ref key) = config.api_key {
+        let auth_value = format!("Bearer {key}");
+        headers.insert(
+            AUTHORIZATION,
+            HeaderValue::from_str(&auth_value).map_err(|_| LlmError::Config {
+                message: "invalid API key format".into(),
+            })?,
+        );
+    }
+    Ok(headers)
+}
+
 pub struct HttpTransport {
-    client: reqwest::Client,
+    client: Arc<reqwest::Client>,
     config: TransportConfig,
     connections: Arc<timing::ConnectionRegistry>,
 }
@@ -113,36 +201,19 @@ pub struct HttpTransport {
 impl HttpTransport {
     pub fn new(config: TransportConfig) -> Result<Self, LlmError> {
         validate_url(&config.base_url)?;
-        let mut default_headers = config.headers.clone();
-        default_headers.insert(CONTENT_TYPE, HeaderValue::from_static("application/json"));
-
-        if let Some(ref key) = config.api_key {
-            let auth_value = format!("Bearer {key}");
-            default_headers.insert(
-                AUTHORIZATION,
-                HeaderValue::from_str(&auth_value).map_err(|_| LlmError::Config {
-                    message: "invalid API key format".into(),
-                })?,
-            );
-        }
-
-        let _ = &config.timeout;
-        let connections = Arc::new(timing::ConnectionRegistry::default());
-        let builder = reqwest::Client::builder()
-            .default_headers(default_headers)
-            .connect_timeout(Duration::from_secs(5))
-            .read_timeout(Duration::from_secs(600))
-            .connector_layer(timing::ConnectionTimingLayer(connections.clone()))
-            .dns_resolver(Arc::new(timing::TimedResolver));
-        let client = rua_http::build_client(builder).map_err(|e| LlmError::Config {
-            message: format!("failed to build HTTP client: {e}"),
-        })?;
+        // Fail fast on an unrepresentable key instead of at request time.
+        let _ = request_headers(&config)?;
+        let (client, connections) = shared_client(&config.base_url)?;
 
         Ok(Self {
             client,
             config,
             connections,
         })
+    }
+
+    fn headers(&self) -> Result<HeaderMap, LlmError> {
+        request_headers(&self.config)
     }
 
     pub async fn post(&self, path: &str, body: &serde_json::Value) -> Result<String, LlmError> {
@@ -152,6 +223,7 @@ impl HttpTransport {
         let response = self
             .client
             .post(&url)
+            .headers(self.headers()?)
             .json(body)
             .send()
             .await
@@ -205,7 +277,13 @@ impl HttpTransport {
         trace: &mut crate::debug_capture::CaptureTrace,
     ) -> Result<impl Stream<Item = Result<Bytes, LlmError>> + Send, LlmError> {
         let url = format!("{}{}", self.config.base_url, path);
-        let request = self.client.post(&url).json(body).build().map_err(|error| {
+        let request = self
+            .client
+            .post(&url)
+            .headers(self.headers()?)
+            .json(body)
+            .build()
+            .map_err(|error| {
             map_request_error(&self.config.provider_name, self.config.timeout, error)
         })?;
         self.send_stream_request_traced(path, request, trace).await
@@ -220,7 +298,13 @@ impl HttpTransport {
         trace: &mut crate::debug_capture::CaptureTrace,
     ) -> Result<impl Stream<Item = Result<Bytes, LlmError>> + Send, LlmError> {
         let url = format!("{}{}", self.config.base_url, path);
-        let request = self.client.post(&url).body(body).build().map_err(|error| {
+        let request = self
+            .client
+            .post(&url)
+            .headers(self.headers()?)
+            .body(body)
+            .build()
+            .map_err(|error| {
             map_request_error(&self.config.provider_name, self.config.timeout, error)
         })?;
         trace.set("request_body_pre_serialized", true);
@@ -368,7 +452,13 @@ impl HttpTransport {
         let url = format!("{}{}", self.config.base_url, path);
         debug!(provider = %self.config.provider_name, path, "GET request");
 
-        let response = self.client.get(&url).send().await.map_err(|error| {
+        let response = self
+            .client
+            .get(&url)
+            .headers(self.headers()?)
+            .send()
+            .await
+            .map_err(|error| {
             map_request_error(&self.config.provider_name, self.config.timeout, error)
         })?;
 

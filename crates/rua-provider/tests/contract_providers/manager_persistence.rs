@@ -1,7 +1,7 @@
 use rua_provider::config_loader::{
     DefaultModel, ProviderConfig, ProviderConfigLoader, ProviderModelEntry,
 };
-use rua_provider::manager::{create_provider_from_config, ProviderManager};
+use rua_provider::manager::ProviderManager;
 
 fn model(id: &str) -> ProviderModelEntry {
     ProviderModelEntry {
@@ -59,14 +59,14 @@ fn provider_config(id: &str, name: &str, models: Vec<&str>) -> ProviderConfig {
     }
 }
 
-async fn manager_with_registered_provider(
+async fn manager_with_saved_provider(
     loader: ProviderConfigLoader,
     config: &ProviderConfig,
 ) -> ProviderManager {
-    let manager = ProviderManager::with_config_loader(loader);
-    let provider = create_provider_from_config(config).expect("provider");
-    manager.register(provider);
-    manager
+    loader.save_provider(config).await.expect("save provider");
+    ProviderManager::with_config_loader(ProviderConfigLoader::new(
+        loader.secret_dir().to_path_buf(),
+    ))
 }
 
 #[tokio::test]
@@ -77,7 +77,7 @@ async fn set_default_model_persists_default_model_and_reload_restores_state() {
     loader.save_provider(&config).await.expect("save provider");
 
     let manager =
-        manager_with_registered_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
+        manager_with_saved_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
     manager
         .set_default_model(DefaultModel {
             provider_id: "custom-openai".into(),
@@ -98,7 +98,6 @@ async fn set_default_model_persists_default_model_and_reload_restores_state() {
     assert_eq!(loaded_active.extra["reason"], "qwenpaw-parity");
 
     let reloaded = ProviderManager::with_config_loader(ProviderConfigLoader::new(tmp.path()));
-    reloaded.load_from_config().await.expect("load from config");
 
     let active = reloaded.default_model().await.expect("active model");
     assert_eq!(active.provider_id, "custom-openai");
@@ -114,7 +113,7 @@ async fn set_default_model_validates_provider_and_model_before_persisting() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let config = provider_config("custom-openai", "Custom OpenAI", vec!["custom-model"]);
     let manager =
-        manager_with_registered_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
+        manager_with_saved_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
 
     let missing_provider = manager
         .set_default_model(DefaultModel {
@@ -149,19 +148,18 @@ async fn set_default_model_validates_provider_and_model_before_persisting() {
     );
     assert!(
         manager.default_model().await.is_none(),
-        "invalid activation must not update memory"
+        "invalid activation must not persist a default model"
     );
 }
 
 #[tokio::test]
-async fn reload_provider_replaces_registered_runtime_from_disk() {
+async fn saved_configuration_replaces_the_resolved_provider() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let loader = ProviderConfigLoader::new(tmp.path());
     let initial = provider_config("custom-openai", "Custom OpenAI", vec!["old-model"]);
     loader.save_provider(&initial).await.expect("save initial");
 
     let manager = ProviderManager::with_config_loader(ProviderConfigLoader::new(tmp.path()));
-    manager.load_from_config().await.expect("initial load");
 
     let provider = manager.get("custom-openai").expect("initial provider");
     assert_eq!(provider.info().name, "Custom OpenAI");
@@ -170,10 +168,6 @@ async fn reload_provider_replaces_registered_runtime_from_disk() {
 
     let updated = provider_config("custom-openai", "Updated OpenAI", vec!["new-model"]);
     loader.save_provider(&updated).await.expect("save updated");
-    manager
-        .reload_provider("custom-openai")
-        .await
-        .expect("reload provider");
 
     let provider = manager.get("custom-openai").expect("updated provider");
     assert_eq!(provider.info().name, "Updated OpenAI");
@@ -189,7 +183,7 @@ async fn clear_default_model_removes_disk_and_memory_state() {
     loader.save_provider(&config).await.expect("save provider");
 
     let manager =
-        manager_with_registered_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
+        manager_with_saved_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
     manager
         .set_default_model(DefaultModel {
             provider_id: "custom-openai".into(),

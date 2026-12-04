@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use rua_provider::manager::ProviderManager;
 use rua_sync::hlc::HlcTimestamp;
 use rua_sync::merge_store::MergeStore;
 use rua_sync::provider_adapter::{
@@ -85,24 +84,17 @@ fn provider_config_with_parity_fields(id: &str, name: &str, api_key: &str) -> se
 
 async fn registry_with_adapter(
     secret_dir: &std::path::Path,
-    manager: Option<Arc<ProviderManager>>,
 ) -> (SyncRegistry, Arc<ProviderSecretSyncAdapter>) {
-    registry_with_adapter_and_key(secret_dir, manager, None).await
+    registry_with_adapter_and_key(secret_dir, None).await
 }
 
 async fn registry_with_adapter_and_key(
     secret_dir: &std::path::Path,
-    manager: Option<Arc<ProviderManager>>,
     key: Option<[u8; 32]>,
 ) -> (SyncRegistry, Arc<ProviderSecretSyncAdapter>) {
     let adapter = ProviderSecretSyncAdapter::new(secret_dir.to_path_buf(), "device-b");
     let adapter = if let Some(key) = key {
         adapter.with_local_secret_key(key)
-    } else {
-        adapter
-    };
-    let adapter = if let Some(manager) = manager {
-        adapter.with_provider_manager(manager)
     } else {
         adapter
     };
@@ -117,7 +109,7 @@ async fn inbound_provider_config_uses_lww_and_preserves_device_local_fields() {
     let secret = tempfile::tempdir().unwrap();
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
-    let (registry, _adapter) = registry_with_adapter(secret.path(), None).await;
+    let (registry, _adapter) = registry_with_adapter(secret.path()).await;
 
     let path = provider_path(secret.path(), "openai");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -164,7 +156,7 @@ async fn unreadable_local_provider_fails_apply_and_retries_after_repair() {
     let secret = tempfile::tempdir().unwrap();
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
-    let (registry, _adapter) = registry_with_adapter(secret.path(), None).await;
+    let (registry, _adapter) = registry_with_adapter(secret.path()).await;
 
     let path = provider_path(secret.path(), "openai");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -226,7 +218,7 @@ async fn inbound_provider_config_same_field_uses_lww() {
     let secret = tempfile::tempdir().unwrap();
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
-    let (registry, _adapter) = registry_with_adapter(secret.path(), None).await;
+    let (registry, _adapter) = registry_with_adapter(secret.path()).await;
 
     let path = provider_path(secret.path(), "openai");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -253,12 +245,11 @@ async fn inbound_provider_config_same_field_uses_lww() {
 }
 
 #[tokio::test]
-async fn inbound_provider_secret_roundtrips_and_reloads_live_provider() {
+async fn inbound_provider_secret_roundtrips_into_configuration() {
     let secret = tempfile::tempdir().unwrap();
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
-    let manager = Arc::new(ProviderManager::new());
-    let (registry, _adapter) = registry_with_adapter(secret.path(), Some(manager.clone())).await;
+    let (registry, _adapter) = registry_with_adapter(secret.path()).await;
 
     let change = ProviderSecretSyncAdapter::upsert_change(
         "op-provider-secret",
@@ -276,16 +267,22 @@ async fn inbound_provider_secret_roundtrips_and_reloads_live_provider() {
     )
     .unwrap();
     assert_eq!(written["api_key"], "sk-secret");
-    assert!(manager.get("custom").is_some());
+
+    // The applied configuration is what the next execution resolves from.
+    let resolved = rua_provider::ProviderConfigLoader::new(secret.path())
+        .load_provider("custom")
+        .await
+        .expect("inbound upsert leaves a readable provider configuration");
+    assert_eq!(resolved.api_key, "sk-secret");
+    assert_eq!(resolved.name, "Custom");
 }
 
 #[tokio::test]
-async fn delete_provider_removes_file_reloads_manager_and_commits_tombstone() {
+async fn delete_provider_removes_file_and_commits_tombstone() {
     let secret = tempfile::tempdir().unwrap();
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
-    let manager = Arc::new(ProviderManager::new());
-    let (registry, _adapter) = registry_with_adapter(secret.path(), Some(manager.clone())).await;
+    let (registry, _adapter) = registry_with_adapter(secret.path()).await;
 
     let path = provider_path(secret.path(), "custom");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -294,19 +291,19 @@ async fn delete_provider_removes_file_reloads_manager_and_commits_tombstone() {
         serde_json::to_vec_pretty(&provider_config("custom", "Custom", "sk-secret")).unwrap(),
     )
     .unwrap();
-    let provider = rua_provider::manager::create_provider_from_config(
-        &serde_json::from_value(provider_config("custom", "Custom", "sk-secret")).unwrap(),
-    )
-    .unwrap();
-    manager.register(provider);
-
     let change =
         ProviderSecretSyncAdapter::delete_change("op-provider-delete", "custom", "a", hlc(200));
     let result = registry.apply_change(&change, &merge_store).await.unwrap();
 
     assert_eq!(result.status, RegistryApplyStatus::Applied);
     assert!(!path.exists());
-    assert!(manager.get("custom").is_none());
+    assert!(
+        rua_provider::ProviderConfigLoader::new(secret.path())
+            .load_provider("custom")
+            .await
+            .is_err(),
+        "a deleted provider must no longer resolve from configuration"
+    );
     let cursor = merge_store
         .get_record_cursor("provider_secret:custom")
         .unwrap()
@@ -319,8 +316,7 @@ async fn stale_provider_delete_does_not_remove_newer_provider_config() {
     let secret = tempfile::tempdir().unwrap();
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
-    let manager = Arc::new(ProviderManager::new());
-    let (registry, _adapter) = registry_with_adapter(secret.path(), Some(manager.clone())).await;
+    let (registry, _adapter) = registry_with_adapter(secret.path()).await;
 
     let path = provider_path(secret.path(), "custom");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -353,7 +349,11 @@ async fn stale_provider_delete_does_not_remove_newer_provider_config() {
     let stored: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(stored["name"], "Newer");
-    assert!(manager.get("custom").is_some());
+    let resolved = rua_provider::ProviderConfigLoader::new(secret.path())
+        .load_provider("custom")
+        .await
+        .expect("stale delete must not remove the newer configuration");
+    assert_eq!(resolved.name, "Newer");
 }
 
 #[tokio::test]
@@ -361,7 +361,7 @@ async fn duplicate_provider_delete_is_idempotent() {
     let secret = tempfile::tempdir().unwrap();
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
-    let (registry, _adapter) = registry_with_adapter(secret.path(), None).await;
+    let (registry, _adapter) = registry_with_adapter(secret.path()).await;
 
     let path = provider_path(secret.path(), "custom");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -384,7 +384,7 @@ async fn duplicate_provider_delete_is_idempotent() {
 #[tokio::test]
 async fn export_reads_local_provider_json_files() {
     let secret = tempfile::tempdir().unwrap();
-    let (_registry, adapter) = registry_with_adapter(secret.path(), None).await;
+    let (_registry, adapter) = registry_with_adapter(secret.path()).await;
     let path = provider_path(secret.path(), "openai");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(
@@ -406,7 +406,7 @@ async fn export_reads_local_provider_json_files() {
 async fn export_decrypts_local_api_key_field_before_syncing_payload() {
     let secret = tempfile::tempdir().unwrap();
     let key = [42_u8; 32];
-    let (_registry, adapter) = registry_with_adapter_and_key(secret.path(), None, Some(key)).await;
+    let (_registry, adapter) = registry_with_adapter_and_key(secret.path(), Some(key)).await;
     let config: rua_provider::ProviderConfig =
         serde_json::from_value(provider_config("openai", "OpenAI", "sk-secret")).unwrap();
     rua_provider::ProviderConfigLoader::with_key(secret.path(), key)
@@ -431,7 +431,7 @@ async fn inbound_provider_upsert_reencrypts_api_key_for_local_disk() {
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
     let key = [24_u8; 32];
-    let (registry, _adapter) = registry_with_adapter_and_key(secret.path(), None, Some(key)).await;
+    let (registry, _adapter) = registry_with_adapter_and_key(secret.path(), Some(key)).await;
     let change = ProviderSecretSyncAdapter::upsert_change(
         "op-provider-encrypted-local",
         "custom",
@@ -487,9 +487,9 @@ async fn provider_api_key_update_syncs_between_devices_with_local_reencryption()
         .unwrap();
 
     let (_registry_a, adapter_a) =
-        registry_with_adapter_and_key(secret_a.path(), None, Some(key_a)).await;
+        registry_with_adapter_and_key(secret_a.path(), Some(key_a)).await;
     let (registry_b, _adapter_b) =
-        registry_with_adapter_and_key(secret_b.path(), None, Some(key_b)).await;
+        registry_with_adapter_and_key(secret_b.path(), Some(key_b)).await;
     let exported = adapter_a.export_records().await.unwrap();
     let change = exported
         .iter()
@@ -534,10 +534,9 @@ async fn provider_parity_fields_sync_and_secret_fields_reencrypt_locally() {
         .unwrap();
 
     let (_registry_a, adapter_a) =
-        registry_with_adapter_and_key(secret_a.path(), None, Some(key_a)).await;
-    let manager_b = Arc::new(ProviderManager::new());
+        registry_with_adapter_and_key(secret_a.path(), Some(key_a)).await;
     let (registry_b, _adapter_b) =
-        registry_with_adapter_and_key(secret_b.path(), Some(manager_b.clone()), Some(key_b)).await;
+        registry_with_adapter_and_key(secret_b.path(), Some(key_b)).await;
     let exported = adapter_a.export_records().await.unwrap();
     let change = exported
         .iter()
@@ -557,11 +556,10 @@ async fn provider_parity_fields_sync_and_secret_fields_reencrypt_locally() {
         .unwrap();
 
     assert_eq!(result.status, RegistryApplyStatus::Applied);
-    assert!(manager_b.get("github-models").is_some());
     let loaded_b = rua_provider::ProviderConfigLoader::with_key(secret_b.path(), key_b)
         .load_provider("github-models")
         .await
-        .unwrap();
+        .expect("inbound sync leaves a readable provider configuration");
     assert_eq!(loaded_b.provider_group, "github");
     assert_eq!(loaded_b.provider_variant, "models");
     assert_eq!(loaded_b.api_key_prefixes, ["ghp_", "github_pat_"]);
@@ -584,7 +582,7 @@ async fn invalid_provider_id_is_rejected() {
     let secret = tempfile::tempdir().unwrap();
     let merge_dir = tempfile::tempdir().unwrap();
     let merge_store = MergeStore::open(merge_dir.path()).unwrap();
-    let (registry, _adapter) = registry_with_adapter(secret.path(), None).await;
+    let (registry, _adapter) = registry_with_adapter(secret.path()).await;
     let change = ProviderSecretSyncAdapter::upsert_change(
         "op-provider-bad",
         "../openai",

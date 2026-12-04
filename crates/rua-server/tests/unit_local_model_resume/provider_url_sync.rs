@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use cell_store::FileSystemCellStore;
 use rua_provider::manager::ProviderManager;
-use rua_provider::{ProviderCells, ProviderConfig, ProviderModelEntry};
+use rua_provider::{ProviderCells, ProviderConfig, ProviderConfigLoader, ProviderModelEntry};
 use rua_server::local_model_resume::{sync_local_provider_url, LOCAL_PROVIDER_ID};
 
 #[tokio::test]
@@ -103,8 +103,10 @@ impl Harness {
         let tmp = tempfile::tempdir().expect("tempdir");
         let base_dir = tmp.path().join("providers/providers");
         let store = Arc::new(FileSystemCellStore::new());
-        let manager = Arc::new(ProviderManager::new());
-        let cells = Arc::new(ProviderCells::new(store, Arc::clone(&manager), base_dir));
+        let manager = Arc::new(ProviderManager::with_config_loader(
+            ProviderConfigLoader::new(tmp.path()),
+        ));
+        let cells = Arc::new(ProviderCells::new(store, base_dir));
         Self {
             _tmp: tmp,
             manager,

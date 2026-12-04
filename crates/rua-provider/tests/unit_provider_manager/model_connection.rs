@@ -119,13 +119,18 @@ fn model_info(id: &str) -> ModelInfo {
     }
 }
 
+fn manager_with_provider(provider: Arc<dyn Provider>) -> ProviderManager {
+    ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(provider),
+    ))
+}
+
 #[tokio::test]
 async fn check_model_connection_rejects_blank_model_id_before_chat_probe() {
     let create_calls = Arc::new(AtomicUsize::new(0));
     let created_models = Arc::new(Mutex::new(Vec::new()));
     let chat_requests = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProviderManager::new();
-    manager.register(Arc::new(RecordingProvider {
+    let manager = manager_with_provider(Arc::new(RecordingProvider {
         create_calls: Arc::clone(&create_calls),
         created_models,
         chat_requests,
@@ -159,8 +164,7 @@ async fn check_model_connection_uses_requested_model_and_minimal_probe() {
     let create_calls = Arc::new(AtomicUsize::new(0));
     let created_models = Arc::new(Mutex::new(Vec::new()));
     let chat_requests = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProviderManager::new();
-    manager.register(Arc::new(RecordingProvider {
+    let manager = manager_with_provider(Arc::new(RecordingProvider {
         create_calls: Arc::clone(&create_calls),
         created_models: Arc::clone(&created_models),
         chat_requests: Arc::clone(&chat_requests),
@@ -204,8 +208,7 @@ async fn check_model_connection_uses_responses_api_minimum_output_limit() {
     let create_calls = Arc::new(AtomicUsize::new(0));
     let created_models = Arc::new(Mutex::new(Vec::new()));
     let chat_requests = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProviderManager::new();
-    manager.register(Arc::new(RecordingProvider {
+    let manager = manager_with_provider(Arc::new(RecordingProvider {
         create_calls,
         created_models,
         chat_requests: Arc::clone(&chat_requests),
@@ -243,8 +246,7 @@ async fn check_model_connection_uses_idealab_chat_minimum_output_limit() {
     let create_calls = Arc::new(AtomicUsize::new(0));
     let created_models = Arc::new(Mutex::new(Vec::new()));
     let chat_requests = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProviderManager::new();
-    manager.register(Arc::new(RecordingProvider {
+    let manager = manager_with_provider(Arc::new(RecordingProvider {
         create_calls,
         created_models,
         chat_requests: Arc::clone(&chat_requests),
@@ -282,8 +284,7 @@ async fn check_model_connection_returns_false_for_probe_errors() {
     let create_calls = Arc::new(AtomicUsize::new(0));
     let created_models = Arc::new(Mutex::new(Vec::new()));
     let chat_requests = Arc::new(Mutex::new(Vec::new()));
-    let manager = ProviderManager::new();
-    manager.register(Arc::new(RecordingProvider {
+    let manager = manager_with_provider(Arc::new(RecordingProvider {
         create_calls: Arc::clone(&create_calls),
         created_models: Arc::clone(&created_models),
         chat_requests: Arc::clone(&chat_requests),

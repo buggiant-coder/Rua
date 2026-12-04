@@ -510,7 +510,6 @@ impl AppState {
         );
         let provider_cells = Arc::new(rua_provider::ProviderCells::with_key(
             Arc::clone(&cell_store),
-            Arc::clone(&provider_manager),
             secret_dir.join("providers").join("providers"),
             device_key_bytes,
         ));
@@ -547,31 +546,10 @@ impl AppState {
             data_dir.join("agents"),
         ));
 
+        // Seed the zero-configuration free tiers as configuration only. Nothing
+        // is pre-built at startup: the first execution resolves each provider
+        // from the configuration it finds, so there is no hydration window.
         {
-            let pm = Arc::clone(&provider_manager);
-            let loader = Arc::clone(&providers_loader);
-            let _ = std::thread::spawn(move || {
-                let rt = tokio::runtime::Builder::new_current_thread()
-                    .enable_all()
-                    .build()
-                    .expect("failed to build bootstrap runtime");
-                rt.block_on(async move {
-                    match loader.load_default_model().await {
-                        Ok(active) => pm.store_default_model(active).await,
-                        Err(e) => {
-                            tracing::debug!(
-                                error = %e,
-                                "no default_model.json at startup (or unreadable), continuing without"
-                            );
-                        }
-                    }
-                });
-            })
-            .join();
-        }
-
-        {
-            let pm = Arc::clone(&provider_manager);
             let cells = Arc::clone(&provider_cells);
             let _ = std::thread::spawn(move || {
                 let rt = tokio::runtime::Builder::new_current_thread()
@@ -585,16 +563,7 @@ impl AppState {
                     {
                         let cell = cells.cell(template.id);
                         match cell.read().await {
-                            Ok(Some(config)) => {
-                                match rua_provider::manager::create_provider_from_config(&config) {
-                                    Ok(provider) => pm.register(provider),
-                                    Err(e) => tracing::warn!(
-                                        provider_id = %config.id,
-                                        error = %e,
-                                        "failed to create runtime instance for seeded provider"
-                                    ),
-                                }
-                            }
+                            Ok(Some(_)) => {}
                             Ok(None) => {
                                 if let Err(e) = cell.write(template.to_config()).await {
                                     tracing::warn!(
@@ -616,50 +585,21 @@ impl AppState {
             .join();
         }
 
-        {
-            let pm = Arc::clone(&provider_manager);
-            let cells = Arc::clone(&provider_cells);
-            let _ = std::thread::Builder::new()
-                .name("provider-hydration".into())
-                .spawn(move || {
-                    let rt = tokio::runtime::Builder::new_current_thread()
-                        .enable_all()
-                        .build()
-                        .expect("failed to build provider hydration runtime");
-                    rt.block_on(async move {
-                        let configs = match cells.list().await {
-                            Ok(c) => c,
-                            Err(e) => {
-                                tracing::warn!(
-                                    error = %e,
-                                    "failed to list provider configs at startup, continuing without"
-                                );
-                                return;
-                            }
-                        };
-                        for config in &configs {
-                            match rua_provider::manager::create_provider_from_config(config) {
-                                Ok(provider) => pm.register(provider),
-                                Err(e) => tracing::warn!(
-                                    provider_id = %config.id,
-                                    error = %e,
-                                    "failed to create runtime instance for provider, skipping"
-                                ),
-                            }
-                        }
-                        let working_dir = rua_config::dirs::rua_root();
-                        let resumed = rua_provider::resume_local_models(&working_dir);
-                        for entry in &resumed {
-                            tracing::info!(
-                                model_id = %entry.model_id,
-                                pid = entry.pid,
-                                status = ?entry.status,
-                                "resumed local model"
-                            );
-                        }
-                    });
-                });
-        }
+        // Local model processes are owned by their own lifecycle; resuming them
+        // is independent of provider configuration resolution.
+        let _ = std::thread::Builder::new()
+            .name("local-model-resume".into())
+            .spawn(move || {
+                let working_dir = rua_config::dirs::rua_root();
+                for entry in rua_provider::resume_local_models(&working_dir) {
+                    tracing::info!(
+                        model_id = %entry.model_id,
+                        pid = entry.pid,
+                        status = ?entry.status,
+                        "resumed local model"
+                    );
+                }
+            });
 
         crate::seed::agents::ensure_builtin_agents_seeded(&data_dir);
         crate::seed::templates::ensure_builtin_templates_seeded(&data_dir);
@@ -1453,10 +1393,9 @@ impl AppState {
 
         {
             let local = Arc::clone(&local_model);
-            let pm = Arc::clone(&provider_manager);
             let cells = Arc::clone(&provider_cells);
             tokio::spawn(async move {
-                crate::local_model_resume::resume_on_startup(local, pm, cells).await;
+                crate::local_model_resume::resume_on_startup(local, cells).await;
             });
         }
 

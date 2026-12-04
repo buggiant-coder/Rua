@@ -59,18 +59,24 @@ impl ProviderStore {
         self.providers_dir.join(format!("{provider_id}.json"))
     }
 
-    pub(crate) async fn read(&self, provider_id: &str) -> Result<Option<ProviderConfig>, LlmError> {
+    /// Synchronous read used by the execution path, which resolves a provider
+    /// from the current configuration for every call.
+    ///
+    /// No lock is taken: writes replace the file atomically, so a reader sees
+    /// either the previous or the next complete document.
+    pub(crate) fn read_sync(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<ProviderConfig>, LlmError> {
         let path = self.path_for(provider_id);
-        let lock = lock_for(&path);
-        let _guard = lock.lock().await;
         self.read_path(&path, provider_id)
     }
 
-    pub(crate) async fn list(&self) -> Result<Vec<ProviderConfig>, LlmError> {
-        let mut configs = Vec::new();
-        let mut entries = match tokio::fs::read_dir(&self.providers_dir).await {
+    /// Synchronous listing for the execution path (see [`Self::read_sync`]).
+    pub(crate) fn list_sync(&self) -> Result<Vec<ProviderConfig>, LlmError> {
+        let entries = match std::fs::read_dir(&self.providers_dir) {
             Ok(entries) => entries,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(configs),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(err) => {
                 return Err(LlmError::Config {
                     message: format!(
@@ -81,7 +87,8 @@ impl ProviderStore {
             }
         };
 
-        while let Ok(Some(entry)) = entries.next_entry().await {
+        let mut configs = Vec::new();
+        for entry in entries.flatten() {
             let path = entry.path();
             if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
                 continue;
@@ -89,13 +96,8 @@ impl ProviderStore {
             let Some(provider_id) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
-            let lock = lock_for(&path);
-            let _guard = lock.lock().await;
             match self.read_path(&path, provider_id) {
-                Ok(Some(config)) => {
-                    debug!(provider_id = %provider_id, "listed provider from disk");
-                    configs.push(config);
-                }
+                Ok(Some(config)) => configs.push(config),
                 Ok(None) => {}
                 Err(err) => {
                     warn!(
@@ -121,6 +123,7 @@ impl ProviderStore {
 
         let mut config = config.clone();
         config.apply_model_defaults();
+        validate_provider_config(&config)?;
         write_provider_config(&path, &config, self.key.as_ref())
             .map_err(|err| provider_config_error("write", provider_id, &path, err))?;
 
@@ -143,6 +146,7 @@ impl ProviderStore {
         let existing = self.read_path(&path, provider_id)?;
         let mut config = mutator(existing);
         config.apply_model_defaults();
+        validate_provider_config(&config)?;
         write_provider_config(&path, &config, self.key.as_ref())
             .map_err(|err| provider_config_error("write", provider_id, &path, err))?;
 
@@ -167,7 +171,7 @@ impl ProviderStore {
         Ok(())
     }
 
-    pub(crate) async fn load_default_model(&self) -> Result<DefaultModel, LlmError> {
+    pub(crate) fn load_default_model_sync(&self) -> Result<DefaultModel, LlmError> {
         let path = self.default_model_path()?;
         EncryptedFileIO::read_json(path, self.key.as_ref()).map_err(|err| LlmError::Config {
             message: format!(
@@ -224,6 +228,12 @@ impl ProviderStore {
                 message: "provider store was not created from a secret directory".into(),
             })
     }
+}
+
+/// Local validation before the file is replaced: URL scheme, credential
+/// format, and protocol parameters are checked without touching the network.
+fn validate_provider_config(config: &ProviderConfig) -> Result<(), LlmError> {
+    crate::manager::create_provider_from_config(config).map(|_| ())
 }
 
 fn provider_config_error(
