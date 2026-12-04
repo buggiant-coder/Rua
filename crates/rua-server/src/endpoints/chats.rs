@@ -78,7 +78,6 @@ pub struct CollaborationChatDto {
     pub source: rua_core::ChatAddress,
     pub executor: rua_session::collaboration::CollaborationExecutor,
     pub executor_agent_id: String,
-    pub configuration: rua_session::collaboration::CollaborationConfigurationState,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_available: Option<bool>,
 }
@@ -93,7 +92,6 @@ fn collaboration_from_meta(meta: &serde_json::Value) -> Option<CollaborationChat
         source: descriptor.source,
         executor: descriptor.executor,
         executor_agent_id: descriptor.executor_agent_id,
-        configuration: descriptor.configuration,
         source_available: None,
     })
 }

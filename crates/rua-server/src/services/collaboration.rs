@@ -5,9 +5,8 @@ use std::time::{Duration, Instant};
 
 use rua_core::{ChatAddress, ChatStore};
 use rua_session::collaboration::{
-    CollaborationConfigurationState, CollaborationConfigurationStatus, CollaborationDeferredClaim,
-    CollaborationDeliveryClaim, CollaborationDeliveryState, CollaborationDescriptor,
-    CollaborationOutcome, CollaborationRequest, COLLABORATION_META_KEY,
+    CollaborationDeferredClaim, CollaborationDeliveryClaim, CollaborationDeliveryState,
+    CollaborationDescriptor, CollaborationOutcome, CollaborationRequest, COLLABORATION_META_KEY,
 };
 use rua_session::{ChatMetadata, ChatSessionHeader, WorkspaceSessionStore};
 use serde::{Deserialize, Serialize};
@@ -740,183 +739,6 @@ impl CollaborationService {
             .clone()
     }
 
-    fn inherited_child_epoch(
-        source: &ChatAddress,
-        target: &ChatAddress,
-        child_epoch: &str,
-        source_epoch: &str,
-    ) -> String {
-        let digest = Sha256::digest(format!(
-            "{source}\0{target}\0{child_epoch}\0{source_epoch}\0collaboration-inheritance-v1"
-        ));
-        format!("collaboration-{}", hex::encode(&digest[..16]))
-    }
-
-    async fn save_descriptor(
-        &self,
-        target: &ChatAddress,
-        descriptor: &CollaborationDescriptor,
-    ) -> Result<(), String> {
-        let store = self.store(target);
-        let mut header = store
-            .load_chat_header(target.chat_id().as_str())
-            .await
-            .map_err(|error| error.to_string())?
-            .ok_or("Target Chat not found")?;
-        header.extra.insert(
-            COLLABORATION_META_KEY.into(),
-            serde_json::to_value(descriptor).map_err(|error| error.to_string())?,
-        );
-        store
-            .save_chat_header(&header)
-            .await
-            .map_err(|error| error.to_string())
-    }
-
-    pub async fn ensure_configuration_ready(&self, target: &ChatAddress) -> Result<(), String> {
-        let store = self.store(target);
-        let Some(header) = store
-            .load_chat_header(target.chat_id().as_str())
-            .await
-            .map_err(|error| error.to_string())?
-        else {
-            return Ok(());
-        };
-        let Some(value) = header.extra.get(COLLABORATION_META_KEY).cloned() else {
-            return Ok(());
-        };
-        let descriptor: CollaborationDescriptor =
-            serde_json::from_value(value).map_err(|error| error.to_string())?;
-        if descriptor.configuration.is_ready() {
-            Ok(())
-        } else {
-            Err(format!(
-                "Collaboration Chat configuration is not ready for source epoch {}{}",
-                descriptor.configuration.desired_source_epoch,
-                descriptor
-                    .configuration
-                    .error
-                    .as_deref()
-                    .map(|error| format!(": {error}"))
-                    .unwrap_or_default()
-            ))
-        }
-    }
-
-    pub async fn propagate_source_configuration(
-        &self,
-        source: ChatAddress,
-        source_configuration: ChatHookConfiguration,
-    ) -> Result<(), String> {
-        source_configuration.validate()?;
-        let gate = self.gate(&source).await;
-        let _guard = gate.lock().await;
-        let targets = self
-            .store(&source)
-            .load_collaboration_targets(source.chat_id().as_str())
-            .await
-            .map_err(|error| error.to_string())?;
-        let mut failures = Vec::new();
-        for target in targets {
-            let store = self.store(&target);
-            let Some(header) = store
-                .load_chat_header(target.chat_id().as_str())
-                .await
-                .map_err(|error| error.to_string())?
-            else {
-                continue;
-            };
-            let Some(value) = header.extra.get(COLLABORATION_META_KEY).cloned() else {
-                continue;
-            };
-            let mut descriptor: CollaborationDescriptor =
-                serde_json::from_value(value).map_err(|error| error.to_string())?;
-            if descriptor.source != source {
-                continue;
-            }
-            if descriptor.configuration.is_ready()
-                && descriptor.configuration.applied_source_epoch == source_configuration.epoch
-            {
-                continue;
-            }
-            descriptor.configuration = CollaborationConfigurationState {
-                desired_source_epoch: source_configuration.epoch.clone(),
-                applied_source_epoch: descriptor.configuration.applied_source_epoch.clone(),
-                status: CollaborationConfigurationStatus::Applying,
-                error: None,
-            };
-            self.save_descriptor(&target, &descriptor).await?;
-
-            let result = async {
-                let child_value = header
-                    .extra
-                    .get("hook_configuration")
-                    .cloned()
-                    .ok_or("Child configuration is unavailable")?;
-                let mut child = ChatHookConfiguration::from_persisted(child_value)?;
-                if child
-                    .extra
-                    .get("collaboration_source_epoch")
-                    .and_then(serde_json::Value::as_str)
-                    == Some(source_configuration.epoch.as_str())
-                {
-                    self.intake.set_chat_configuration(&target, child).await;
-                    return Ok(());
-                }
-                let previous_epoch = child.epoch.clone();
-                child.security_config = source_configuration.security_config.clone();
-                child.collaboration_mode = source_configuration.collaboration_mode.clone();
-                child.extra.insert(
-                    "collaboration_configuration_source".into(),
-                    serde_json::to_value(&source).map_err(|error| error.to_string())?,
-                );
-                child.extra.insert(
-                    "collaboration_source_epoch".into(),
-                    serde_json::json!(source_configuration.epoch),
-                );
-                child.epoch = Self::inherited_child_epoch(
-                    &source,
-                    &target,
-                    &previous_epoch,
-                    &source_configuration.epoch,
-                );
-                child.validate()?;
-                store
-                    .replace_chat_configuration(
-                        target.chat_id().as_str(),
-                        &previous_epoch,
-                        serde_json::to_value(&child).map_err(|error| error.to_string())?,
-                    )
-                    .await
-                    .map_err(|error| error.to_string())?;
-                self.intake.set_chat_configuration(&target, child).await;
-                Ok::<(), String>(())
-            }
-            .await;
-            match result {
-                Ok(()) => {
-                    descriptor.configuration =
-                        CollaborationConfigurationState::ready(source_configuration.epoch.clone());
-                    self.save_descriptor(&target, &descriptor).await?;
-                }
-                Err(error) => {
-                    descriptor.configuration.status = CollaborationConfigurationStatus::Failed;
-                    descriptor.configuration.error = Some(error.clone());
-                    self.save_descriptor(&target, &descriptor).await?;
-                    failures.push(format!("{target}: {error}"));
-                }
-            }
-        }
-        if failures.is_empty() {
-            Ok(())
-        } else {
-            Err(format!(
-                "Collaboration configuration propagation failed: {}",
-                failures.join("; ")
-            ))
-        }
-    }
-
     pub async fn create(
         &self,
         caller: CollaborationCaller,
@@ -1199,7 +1021,6 @@ impl CollaborationService {
                     authority_device_id: self.current_device_id(),
                     working_dir: caller.working_dir.clone(),
                     creation_id: id.clone(),
-                    configuration: CollaborationConfigurationState::ready(source.epoch.clone()),
                     extra: Default::default(),
                 })
                 .map_err(|e| e.to_string())?,
@@ -1355,7 +1176,6 @@ impl CollaborationService {
         if descriptor.source != caller.address {
             return Err("Target collaboration belongs to another source Chat".into());
         }
-        self.ensure_configuration_ready(&target).await?;
         if descriptor.authority_device_id != self.current_device_id() {
             return Err("Target collaboration requires another Authority Device".into());
         }

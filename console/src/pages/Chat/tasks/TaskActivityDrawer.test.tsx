@@ -275,11 +275,6 @@ describe("TaskActivityDrawer", () => {
       source,
       executor: { kind: "agent" },
       executor_agent_id: "agent-b",
-      configuration: {
-        desired_source_epoch: "1",
-        applied_source_epoch: "1",
-        status: "ready",
-      },
     },
   });
 

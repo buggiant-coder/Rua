@@ -292,8 +292,6 @@ pub struct ChatConfigurationPreview {
     pub current: ChatHookConfiguration,
     pub candidate: ChatHookConfiguration,
     pub applied: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub collaboration: Option<rua_session::collaboration::CollaborationConfigurationView>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

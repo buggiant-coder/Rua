@@ -36,7 +36,7 @@ pub(super) struct ChatConfigurationUpdate<'a> {
 enum Publication<'a> {
     Model(&'a Value),
     RunningConfig(&'a ChatRunningConfig),
-    Complete(&'a ChatHookConfiguration),
+    Complete,
     Handoff,
 }
 
@@ -139,7 +139,7 @@ impl<'a> ChatConfigurationUpdate<'a> {
                 header,
             }
         };
-        self.publish(Publication::Complete(&committed.config), &committed)
+        self.publish(Publication::Complete, &committed)
             .await
             .map_err(|error| error.to_string())?;
         Ok(committed)
@@ -175,20 +175,6 @@ impl<'a> ChatConfigurationUpdate<'a> {
             .await;
         {
             let authority = &self.intake.conversation_authority;
-            if let Publication::Complete(candidate) = &publication {
-                if let Some(service) = self
-                    .intake
-                    .collaboration
-                    .as_ref()
-                    .and_then(|binding| binding.get())
-                    .and_then(std::sync::Weak::upgrade)
-                {
-                    service
-                        .propagate_source_configuration(self.address.clone(), (*candidate).clone())
-                        .await
-                        .map_err(|message| RuaError::Runtime { message })?;
-                }
-            }
             let mut meta = chat_control_meta_from_header(&committed.header);
             match publication {
                 Publication::Model(model) => {
@@ -211,7 +197,7 @@ impl<'a> ChatConfigurationUpdate<'a> {
                         .publish_running_config_snapshot(self.address, &meta, running)
                         .await;
                 }
-                Publication::Complete(_) | Publication::Handoff => {
+                Publication::Complete | Publication::Handoff => {
                     authority
                         .publish_control_snapshot(self.address, "configuration_updated", &meta)
                         .await;

@@ -5952,14 +5952,6 @@ impl ConversationInputIntake {
         agent_id: &str,
         pending: &mut ConversationInputPayload,
     ) -> Result<(), String> {
-        if let Some(service) = self
-            .collaboration
-            .as_ref()
-            .and_then(|binding| binding.get())
-            .and_then(std::sync::Weak::upgrade)
-        {
-            service.ensure_configuration_ready(address).await?;
-        }
         let key = crate::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY;
         pending.extra.remove(key);
         if let Some(configuration) = self
@@ -6116,34 +6108,13 @@ impl ConversationInputIntake {
                 .await?
             }
         };
-        let committed_header = if update.is_some() {
-            Some(operation.replace(&candidate).await?.header)
-        } else {
-            None
-        };
-        let persisted = match committed_header {
-            Some(header) => Some(header),
-            None => store
-                .load_chat_header(address.chat_id().as_str())
-                .await
-                .map_err(|error| error.to_string())?,
-        };
-        let collaboration = persisted
-            .and_then(|header| {
-                header
-                    .extra
-                    .get(rua_session::collaboration::COLLABORATION_META_KEY)
-                    .cloned()
-            })
-            .map(serde_json::from_value::<rua_session::collaboration::CollaborationDescriptor>)
-            .transpose()
-            .map_err(|error| format!("Invalid collaboration configuration state: {error}"))?
-            .map(|descriptor| descriptor.configuration_view());
+        if update.is_some() {
+            operation.replace(&candidate).await?;
+        }
         serde_json::to_value(ChatConfigurationPreview {
             current,
             candidate,
             applied: update.is_some(),
-            collaboration,
         })
         .map_err(|error| error.to_string())
     }

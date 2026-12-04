@@ -293,13 +293,6 @@ async fn retry_task(
         Ok(guard) => guard,
         Err(error) => return ApiError::Conflict(error).into_response(),
     };
-    if let Err(error) = state
-        .collaboration
-        .ensure_configuration_ready(&owner.chat_address)
-        .await
-    {
-        return ApiError::Conflict(error).into_response();
-    }
     let scope = rua_core::ChatStore::resolve(&state.rua_root, owner.chat_address.clone());
     let header = match rua_session::WorkspaceSessionStore::new(scope.root())
         .load_chat_header(owner.chat_id())

@@ -95,20 +95,6 @@ impl TaskAuthorityResolver for ServerTaskAuthorityResolver {
                 "Task owning Chat or selected Agent changed".into(),
             ));
         }
-        if let Some(value) = header
-            .extra
-            .get(rua_session::collaboration::COLLABORATION_META_KEY)
-        {
-            let descriptor: rua_session::collaboration::CollaborationDescriptor =
-                serde_json::from_value(value.clone()).map_err(|error| {
-                    TaskAuthorityError::Rejected(format!("Invalid collaboration state: {error}"))
-                })?;
-            if !descriptor.configuration.is_ready() {
-                return Err(TaskAuthorityError::Rejected(
-                    "Collaboration configuration is not ready".into(),
-                ));
-            }
-        }
         let configuration = header.extra.get("hook_configuration").ok_or_else(|| {
             TaskAuthorityError::Unavailable("Task Chat configuration is unavailable".into())
         })?;

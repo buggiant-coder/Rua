@@ -859,10 +859,7 @@ export default function OwnedConversationSurface({
       ? (value as CollaborationChatRelation)
       : undefined;
   })();
-  const collaborationNeedsAttention =
-    collaboration?.source_available === false ||
-    (collaboration !== undefined &&
-      collaboration.configuration.status !== "ready");
+  const collaborationNeedsAttention = collaboration?.source_available === false;
   const sourceChatId = collaboration?.source.chat_id;
   const sourcePath =
     typeof sourceChatId === "string"
@@ -911,12 +908,6 @@ export default function OwnedConversationSurface({
           ) : null}
           {collaboration.source_available === false ? (
             <span>{tx("chat.sourceUnavailable", "Source unavailable")}</span>
-          ) : null}
-          {collaboration.configuration.status !== "ready" ? (
-            <span>
-              {tx("chat.collaborationConfiguration", "Inherited configuration")}
-              : {collaboration.configuration.status}
-            </span>
           ) : null}
         </aside>
       ) : null}
