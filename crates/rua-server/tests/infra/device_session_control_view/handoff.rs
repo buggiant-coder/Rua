@@ -747,9 +747,24 @@ async fn target_model_unavailability_aborts_handoff_without_releasing_the_source
             entered.expect("target receives preparation after normal settings sync");
         },
     }
-    // The normal settings transfer has completed. Simulate only the target's
-    // live provider becoming unavailable; preserve its persisted definitions.
-    let provider = target.state.provider_manager.remove("fixture").unwrap();
+    // The normal settings transfer has completed. Simulate the target's
+    // provider becoming unavailable by withdrawing the configuration that
+    // every execution resolves from.
+    let withdrawn = target
+        .state
+        .provider_cells
+        .cell("fixture")
+        .read()
+        .await
+        .unwrap()
+        .expect("fixture provider is seeded");
+    target
+        .state
+        .provider_cells
+        .cell("fixture")
+        .delete()
+        .await
+        .unwrap();
     barrier.release.notify_one();
     let (status, body) = request.await;
     assert_ne!(status, StatusCode::OK, "{body}");
@@ -769,7 +784,13 @@ async fn target_model_unavailability_aborts_handoff_without_releasing_the_source
             .phase,
         rua_session::chat_handoff::ChatHandoffPhase::Aborted
     );
-    target.state.provider_manager.register(provider);
+    target
+        .state
+        .provider_cells
+        .cell("fixture")
+        .write(withdrawn)
+        .await
+        .unwrap();
     source
         .submit(&chat, "source can continue after target failure")
         .await;

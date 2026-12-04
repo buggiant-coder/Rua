@@ -320,6 +320,17 @@ fn state_template(provider_id: &str) -> Option<&'static rua_provider::manager::P
         .find(|template| template.id == provider_id)
 }
 
+/// A provider exists exactly when its configuration exists. Nothing is
+/// recovered from a previously registered runtime instance.
+async fn provider_config_exists(state: &AppState, provider_id: &str) -> Result<bool, ApiError> {
+    Ok(state
+        .provider_cells
+        .cell(provider_id)
+        .read()
+        .await?
+        .is_some())
+}
+
 async fn list_effective_provider_configs(
     state: &AppState,
 ) -> Result<Vec<ProviderConfig>, ApiError> {
@@ -342,16 +353,7 @@ async fn ensure_zero_config_free_provider(
     state: &AppState,
     provider_id: &str,
 ) -> Result<(), ApiError> {
-    if state.provider_manager.get(provider_id).is_some() {
-        return Ok(());
-    }
-    if state
-        .provider_cells
-        .cell(provider_id)
-        .read()
-        .await?
-        .is_some()
-    {
+    if provider_config_exists(state, provider_id).await? {
         return Ok(());
     }
     let Some(template) = state
@@ -368,8 +370,6 @@ async fn ensure_zero_config_free_provider(
         .cell(&config.id)
         .write(config.clone())
         .await?;
-    let provider = rua_provider::manager::create_provider_from_config(&config)?;
-    state.provider_manager.register(provider);
     publish_provider_config_committed(state, config.id.clone(), &config).await;
     Ok(())
 }
@@ -914,13 +914,6 @@ async fn delete_provider(
         Err(e) => return ApiError::from(e).into_response(),
     }
 
-    if state.provider_manager.get(&id).is_none() {
-        tracing::debug!(
-            provider_id = %id,
-            "deleting provider config that is not registered in runtime manager"
-        );
-    }
-
     if let Err(e) = state.provider_cells.cell(&id).delete().await {
         return ApiError::from(e).into_response();
     }
@@ -1004,8 +997,12 @@ async fn test_provider(
     Path(id): Path<String>,
     body: Option<Json<TestProviderBody>>,
 ) -> Response {
-    if state.provider_manager.get(&id).is_none() {
-        return ApiError::NotFound(format!("Provider '{id}' not found")).into_response();
+    match provider_config_exists(&state, &id).await {
+        Ok(true) => {}
+        Ok(false) => {
+            return ApiError::NotFound(format!("Provider '{id}' not found")).into_response();
+        }
+        Err(e) => return e.into_response(),
     }
 
     let body = body.map(|Json(b)| b).unwrap_or_default();
@@ -1080,9 +1077,13 @@ async fn add_custom_provider(
     if body.id.is_empty() {
         return ApiError::BadRequest("id is required".into()).into_response();
     }
-    if state.provider_manager.get(&body.id).is_some() {
-        return ApiError::Conflict(format!("provider '{}' already exists", body.id))
-            .into_response();
+    match provider_config_exists(&state, &body.id).await {
+        Ok(true) => {
+            return ApiError::Conflict(format!("provider '{}' already exists", body.id))
+                .into_response();
+        }
+        Ok(false) => {}
+        Err(e) => return e.into_response(),
     }
 
     let mut chat_model = body

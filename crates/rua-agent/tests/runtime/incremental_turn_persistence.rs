@@ -473,8 +473,8 @@ async fn complete_tool_messages_are_durable_before_next_model_call() {
             serde_json::json!({"value": "second"}),
         ),
     ];
-    let provider_manager = ProviderManager::new();
-    provider_manager.register(Arc::new(BoundaryProbeProvider {
+    let provider_manager = ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(Arc::new(BoundaryProbeProvider {
         info: ProviderInfo {
             id: "boundary-provider".to_string(),
             name: "Boundary Provider".to_string(),
@@ -487,17 +487,11 @@ async fn complete_tool_messages_are_durable_before_next_model_call() {
         requests,
         second_call_started: Arc::clone(&second_call_started),
         release_second_call: Arc::clone(&release_second_call),
-        first_tool_calls,
-        context_window: 4096,
-    }));
-    provider_manager
-        .store_default_model(rua_provider::config_loader::DefaultModel {
-            provider_id: "boundary-provider".to_string(),
-            model: "boundary-probe".to_string(),
-            source: None,
-            extra: Default::default(),
-        })
-        .await;
+            first_tool_calls,
+            context_window: 4096,
+        }))
+        .with_default_model("boundary-provider", "boundary-probe"),
+    ));
 
     let mut toolkit = AgentToolkit::new();
     toolkit.register(
@@ -1193,35 +1187,29 @@ async fn large_tool_result_blocks_next_model_call_until_checkpoint_is_published(
     let summary_started = Arc::new(Notify::new());
     let release_summary = Arc::new(Notify::new());
     let summary_calls = Arc::new(AtomicUsize::new(0));
-    let provider_manager = ProviderManager::new();
-    provider_manager.register(Arc::new(BoundaryProbeProvider {
-        info: ProviderInfo {
-            id: "boundary-provider".to_string(),
-            name: "Boundary Provider".to_string(),
-            provider_type: Some("mock".to_string()),
-            is_local: false,
-            support_model_discovery: false,
-            support_connection_check: false,
-        },
-        calls: Arc::clone(&calls),
-        requests: Arc::clone(&requests),
-        second_call_started: Arc::clone(&second_call_started),
-        release_second_call: Arc::clone(&release_second_call),
-        first_tool_calls: vec![ToolCall::new(
-            "call-large",
-            "large_tool",
-            serde_json::json!({}),
-        )],
-        context_window: 4096,
-    }));
-    provider_manager
-        .store_default_model(rua_provider::config_loader::DefaultModel {
-            provider_id: "boundary-provider".to_string(),
-            model: "boundary-probe".to_string(),
-            source: None,
-            extra: Default::default(),
-        })
-        .await;
+    let provider_manager = ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(Arc::new(BoundaryProbeProvider {
+            info: ProviderInfo {
+                id: "boundary-provider".to_string(),
+                name: "Boundary Provider".to_string(),
+                provider_type: Some("mock".to_string()),
+                is_local: false,
+                support_model_discovery: false,
+                support_connection_check: false,
+            },
+            calls: Arc::clone(&calls),
+            requests: Arc::clone(&requests),
+            second_call_started: Arc::clone(&second_call_started),
+            release_second_call: Arc::clone(&release_second_call),
+            first_tool_calls: vec![ToolCall::new(
+                "call-large",
+                "large_tool",
+                serde_json::json!({}),
+            )],
+            context_window: 4096,
+        }))
+        .with_default_model("boundary-provider", "boundary-probe"),
+    ));
 
     let mut toolkit = AgentToolkit::new();
     toolkit.register(

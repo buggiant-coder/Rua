@@ -12,6 +12,19 @@ pub fn agent_workspace(root: &RuaRoot, agent_id: &str) -> WorkspaceRoot {
 }
 
 pub fn test_context(working_dir: PathBuf) -> Arc<WorkspaceContext> {
+    test_context_with_provider(working_dir, None)
+}
+
+pub fn test_context_with_provider(
+    working_dir: PathBuf,
+    provider: Option<Arc<dyn llm_multiplex::Provider>>,
+) -> Arc<WorkspaceContext> {
+    let provider_manager = match provider {
+        Some(provider) => rua_provider::ProviderManager::with_injected_source(Arc::new(
+            rua_provider::InMemoryProviderSource::from_provider(provider),
+        )),
+        None => rua_provider::ProviderManager::new(),
+    };
     let secret_dir = working_dir.join("secret");
     let cache_dir = working_dir.with_extension("cache");
     let _ = std::fs::create_dir_all(&secret_dir);
@@ -22,7 +35,7 @@ pub fn test_context(working_dir: PathBuf) -> Arc<WorkspaceContext> {
             working_dir.join("agents"),
         )),
         agent_profile_store: Arc::new(rua_agent::AgentProfileStore::new(working_dir.clone())),
-        provider_manager: Arc::new(rua_provider::manager::ProviderManager::new()),
+        provider_manager: Arc::new(provider_manager),
         plugin_registry: Arc::new(rua_plugin_runtime::PluginRegistry::new()),
         active_plugin_registry: Arc::new(rua_plugin_runtime::ActivePluginRegistry::new()),
         security: Arc::new(rua_security::SecurityModule::new(

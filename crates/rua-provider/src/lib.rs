@@ -21,7 +21,6 @@ pub mod openrouter_extended;
 pub mod redaction;
 pub mod resolver;
 pub mod retry;
-pub mod router;
 mod secret_field_io;
 pub mod usage_recording;
 
@@ -34,10 +33,11 @@ pub use error::ErrorKind;
 pub use input_guard::InputLimitChatModel;
 pub use llm_multiplex::ProbeResult;
 pub use local_model_resume::{resume_local_models, LocalModelStatus, ResumedLocalModel};
-pub use manager::{infer_context_window, ProviderManager};
+pub use manager::{
+    infer_context_window, InMemoryProviderSource, ProviderManager, ProviderSource,
+};
 pub use model_factory::ModelFactory;
 pub use redaction::redact_provider_secret;
 pub use resolver::{resolve_default_model, ResolvedModel, Unavailable};
 pub use retry::{RetryChatModel, RetryPolicy};
-pub use router::{RouteRequest, Router};
 pub use usage_recording::UsageRecordingChatModel;

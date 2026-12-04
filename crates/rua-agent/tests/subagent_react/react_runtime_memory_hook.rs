@@ -104,16 +104,10 @@ impl Provider for MockProvider {
 }
 
 async fn make_provider_manager() -> Arc<ProviderManager> {
-    let pm = ProviderManager::new();
-    pm.register(Arc::new(MockProvider::new()));
-    pm.store_default_model(rua_provider::config_loader::DefaultModel {
-        provider_id: "mock-provider".to_string(),
-        model: "mock-model".to_string(),
-        source: None,
-        extra: Default::default(),
-    })
-    .await;
-    Arc::new(pm)
+    Arc::new(ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(Arc::new(MockProvider::new()))
+            .with_default_model("mock-provider", "mock-model"),
+    )))
 }
 
 #[tokio::test]

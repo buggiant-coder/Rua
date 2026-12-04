@@ -123,7 +123,6 @@ async fn load_models_through_manager(config: ProviderConfig) -> Vec<ModelInfo> {
     loader.save_provider(&config).await.unwrap();
 
     let manager = ProviderManager::with_config_loader(ProviderConfigLoader::new(tmp.path()));
-    manager.load_from_config().await.unwrap();
     let provider = manager.get(&config.id).unwrap();
     provider.fetch_models().await.unwrap()
 }
@@ -520,8 +519,10 @@ fn config_deserialization_new_schema_api_keys_present() {
 }
 
 #[tokio::test]
-async fn register_plugin_provider_creates_and_registers() {
-    let manager = ProviderManager::new();
+async fn register_plugin_provider_persists_callable_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager =
+        ProviderManager::with_config_loader(rua_provider::ProviderConfigLoader::new(dir.path()));
     let spec = PluginProviderSpec {
         id: "plugin-llm".into(),
         label: "Plugin LLM".into(),
@@ -541,8 +542,10 @@ async fn register_plugin_provider_creates_and_registers() {
 }
 
 #[tokio::test]
-async fn unregister_plugin_provider_removes_from_memory() {
-    let manager = ProviderManager::new();
+async fn unregister_plugin_provider_preserves_persisted_configuration() {
+    let dir = tempfile::tempdir().unwrap();
+    let manager =
+        ProviderManager::with_config_loader(rua_provider::ProviderConfigLoader::new(dir.path()));
     let spec = PluginProviderSpec {
         id: "plugin-llm".into(),
         label: "Plugin LLM".into(),
@@ -556,12 +559,17 @@ async fn unregister_plugin_provider_removes_from_memory() {
     assert!(manager.get("plugin-llm").is_some());
 
     manager.unregister_plugin_provider("plugin-llm");
-    assert!(manager.get("plugin-llm").is_none());
+    assert!(
+        manager.get("plugin-llm").is_some(),
+        "plugin uninstall keeps the persisted provider configuration"
+    );
 }
 
 #[tokio::test]
 async fn register_plugin_provider_uses_id_when_label_is_empty() {
-    let manager = ProviderManager::new();
+    let dir = tempfile::tempdir().unwrap();
+    let manager =
+        ProviderManager::with_config_loader(rua_provider::ProviderConfigLoader::new(dir.path()));
     let spec = PluginProviderSpec {
         id: "no-label".into(),
         label: String::new(),

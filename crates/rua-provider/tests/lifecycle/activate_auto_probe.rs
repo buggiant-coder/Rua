@@ -80,10 +80,7 @@ async fn setup_manager(
     let loader = ProviderConfigLoader::new(secret_dir);
     loader.save_provider(&config).await.unwrap();
 
-    let provider = rua_provider::manager::create_provider_from_config(&config).unwrap();
-    let mgr = ProviderManager::with_config_loader(loader);
-    mgr.register(provider);
-    mgr
+    ProviderManager::with_config_loader(loader)
 }
 
 async fn load_model_field(
@@ -271,9 +268,9 @@ async fn setup_manager_with_mock_provider(
         model_id: model_id.into(),
     });
 
-    let mgr = ProviderManager::with_config_loader(loader);
-    mgr.register(mock_provider);
-    mgr
+    ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(mock_provider),
+    ))
 }
 
 #[tokio::test]

@@ -272,7 +272,7 @@ impl ProviderConfigLoader {
     }
 
     pub async fn load_default_model(&self) -> Result<DefaultModel, LlmError> {
-        let active = self.store.load_default_model().await?;
+        let active = self.store.load_default_model_sync()?;
         debug!(
             provider_id = %active.provider_id,
             model = %active.model,
@@ -282,7 +282,7 @@ impl ProviderConfigLoader {
     }
 
     pub async fn load_provider(&self, provider_id: &str) -> Result<ProviderConfig, LlmError> {
-        let Some(config) = self.store.read(provider_id).await? else {
+        let Some(config) = self.store.read_sync(provider_id)? else {
             return Err(LlmError::Config {
                 message: format!(
                     "provider '{provider_id}' not found at {}",
@@ -295,8 +295,37 @@ impl ProviderConfigLoader {
         Ok(config)
     }
 
+    /// Synchronous variant used by the execution path. Provider configuration
+    /// is read from the store for every execution, so no in-memory copy exists.
+    pub fn load_provider_opt_sync(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<ProviderConfig>, LlmError> {
+        self.store.read_sync(provider_id)
+    }
+
+    pub fn load_provider_sync(&self, provider_id: &str) -> Result<ProviderConfig, LlmError> {
+        let Some(config) = self.store.read_sync(provider_id)? else {
+            return Err(LlmError::Config {
+                message: format!(
+                    "provider '{provider_id}' not found at {}",
+                    self.store.path_for(provider_id).display()
+                ),
+            });
+        };
+        Ok(config)
+    }
+
+    pub fn load_all_providers_sync(&self) -> Result<Vec<ProviderConfig>, LlmError> {
+        self.store.list_sync()
+    }
+
+    pub fn load_default_model_sync(&self) -> Result<DefaultModel, LlmError> {
+        self.store.load_default_model_sync()
+    }
+
     pub async fn load_all_providers(&self) -> Result<Vec<ProviderConfig>, LlmError> {
-        let configs = self.store.list().await?;
+        let configs = self.store.list_sync()?;
         for config in &configs {
             debug!(summary = %config.redacted_summary(), "loaded provider");
         }

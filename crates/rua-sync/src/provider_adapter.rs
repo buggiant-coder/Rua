@@ -22,7 +22,6 @@ const DEVICE_LOCAL_FIELDS: &[&str] = &["workspace_dir"];
 pub struct ProviderSecretSyncAdapter {
     secret_dir: PathBuf,
     device_id: String,
-    provider_manager: Option<Arc<rua_provider::manager::ProviderManager>>,
     local_secret_key: Option<[u8; 32]>,
 }
 
@@ -31,16 +30,20 @@ impl ProviderSecretSyncAdapter {
         Self {
             secret_dir,
             device_id: device_id.into(),
-            provider_manager: None,
             local_secret_key: None,
         }
     }
 
+    /// Transitional no-op kept only so `sync_domain_catalog.rs` keeps compiling
+    /// in this change. It registers nothing and triggers no reload: an inbound
+    /// change writes configuration, and the next execution resolves from it.
+    ///
+    /// The call sites in `crates/rua-server/src/sync_domain_catalog.rs` and this
+    /// method itself must be removed by `feat-50-provider-sync-ordering`.
     pub fn with_provider_manager(
-        mut self,
-        provider_manager: Arc<rua_provider::manager::ProviderManager>,
+        self,
+        _provider_manager: Arc<rua_provider::manager::ProviderManager>,
     ) -> Self {
-        self.provider_manager = Some(provider_manager);
         self
     }
 
@@ -160,38 +163,6 @@ impl ProviderSecretSyncAdapter {
         Ok(config)
     }
 
-    fn reload_provider(&self, provider_id: &str, config: &serde_json::Value) {
-        let Some(manager) = &self.provider_manager else {
-            return;
-        };
-        let parsed = match serde_json::from_value::<rua_provider::ProviderConfig>(config.clone()) {
-            Ok(config) => config,
-            Err(e) => {
-                tracing::warn!(
-                    provider_id,
-                    error = %e,
-                    "[sync-v4] provider reload skipped: invalid provider config"
-                );
-                return;
-            }
-        };
-        match rua_provider::manager::create_provider_from_config(&parsed) {
-            Ok(provider) => manager.register(provider),
-            Err(e) => {
-                tracing::warn!(
-                    provider_id,
-                    error = %e,
-                    "[sync-v4] provider reload skipped: create provider failed"
-                );
-            }
-        }
-    }
-
-    fn remove_provider(&self, provider_id: &str) {
-        if let Some(manager) = &self.provider_manager {
-            manager.remove(provider_id);
-        }
-    }
 }
 
 #[async_trait]
@@ -251,7 +222,6 @@ impl DomainSyncAdapter for ProviderSecretSyncAdapter {
                         if path.exists() {
                             std::fs::remove_file(&path)?;
                         }
-                        self.remove_provider(&change.record_id);
                         return Ok(());
                     }
 
@@ -269,7 +239,6 @@ impl DomainSyncAdapter for ProviderSecretSyncAdapter {
 
                     self.write_local_provider_value(&change.record_id, &localized)
                         .await?;
-                    self.reload_provider(&change.record_id, &localized);
                     Ok(())
                 })
             },

@@ -466,7 +466,7 @@ async fn make_runtime_with_model_info(
     model_info: ModelInfo,
 ) -> (ReactAgentRuntime, Arc<Mutex<Vec<ChatRequest>>>) {
     let captured: Arc<Mutex<Vec<ChatRequest>>> = Arc::new(Mutex::new(Vec::new()));
-    let pm = ProviderManager::new();
+    let mut providers: Vec<Arc<dyn llm_multiplex::Provider>> = Vec::new();
     for provider_id in [
         "mock-provider",
         "dashscope",
@@ -477,7 +477,7 @@ async fn make_runtime_with_model_info(
         "anthropic",
         "ollama",
     ] {
-        pm.register(Arc::new(MockProvider {
+        providers.push(Arc::new(MockProvider {
             info: ProviderInfo {
                 id: provider_id.to_string(),
                 name: provider_id.to_string(),
@@ -491,33 +491,31 @@ async fn make_runtime_with_model_info(
             model_info: model_info.clone(),
         }));
     }
-    pm.store_default_model(rua_provider::config_loader::DefaultModel {
-        provider_id: "mock-provider".to_string(),
-        model: "mock".to_string(),
-        source: None,
-        extra: Default::default(),
-    })
-    .await;
+    let pm = ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::new(providers)
+            .with_default_model("mock-provider", "mock"),
+    ));
     let runtime = ReactAgentRuntime::new(Arc::new(pm));
     (runtime, captured)
 }
 
 async fn make_runtime_without_default_model() -> (ReactAgentRuntime, Arc<Mutex<Vec<ChatRequest>>>) {
     let captured: Arc<Mutex<Vec<ChatRequest>>> = Arc::new(Mutex::new(Vec::new()));
-    let pm = ProviderManager::new();
-    pm.register(Arc::new(MockProvider {
-        info: ProviderInfo {
-            id: "slot-provider".to_string(),
-            name: "Slot Provider".to_string(),
-            provider_type: Some("mock".to_string()),
-            is_local: false,
-            support_model_discovery: false,
-            support_connection_check: false,
-        },
-        captured: captured.clone(),
-        tool_on_first: None,
-        model_info: mock_model_info(),
-    }));
+    let pm = ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(Arc::new(MockProvider {
+            info: ProviderInfo {
+                id: "slot-provider".to_string(),
+                name: "Slot Provider".to_string(),
+                provider_type: Some("mock".to_string()),
+                is_local: false,
+                support_model_discovery: false,
+                support_connection_check: false,
+            },
+            captured: captured.clone(),
+            tool_on_first: None,
+            model_info: mock_model_info(),
+        })),
+    ));
     let runtime = ReactAgentRuntime::new(Arc::new(pm));
     (runtime, captured)
 }
@@ -527,27 +525,22 @@ async fn make_availability_flip_runtime(
 ) -> (ReactAgentRuntime, Arc<Mutex<Vec<ChatRequest>>>) {
     let captured = Arc::new(Mutex::new(Vec::new()));
     let calls = Arc::new(AtomicUsize::new(0));
-    let pm = ProviderManager::new();
-    pm.register(Arc::new(AvailabilityFlipProvider {
-        info: ProviderInfo {
-            id: "availability-flip".to_string(),
-            name: "Availability Flip".to_string(),
-            provider_type: Some("mock".to_string()),
-            is_local: false,
-            support_model_discovery: false,
-            support_connection_check: false,
-        },
-        captured: Arc::clone(&captured),
-        manager: Arc::clone(&manager),
-        calls,
-    }));
-    pm.store_default_model(rua_provider::config_loader::DefaultModel {
-        provider_id: "availability-flip".to_string(),
-        model: "availability-flip".to_string(),
-        source: None,
-        extra: Default::default(),
-    })
-    .await;
+    let pm = ProviderManager::with_injected_source(Arc::new(
+        rua_provider::InMemoryProviderSource::from_provider(Arc::new(AvailabilityFlipProvider {
+            info: ProviderInfo {
+                id: "availability-flip".to_string(),
+                name: "Availability Flip".to_string(),
+                provider_type: Some("mock".to_string()),
+                is_local: false,
+                support_model_discovery: false,
+                support_connection_check: false,
+            },
+            captured: Arc::clone(&captured),
+            manager: Arc::clone(&manager),
+            calls,
+        }))
+        .with_default_model("availability-flip", "availability-flip"),
+    ));
     (
         ReactAgentRuntime::new(Arc::new(pm)).with_mcp_manager(manager),
         captured,
