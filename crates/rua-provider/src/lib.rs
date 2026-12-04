@@ -1,13 +1,11 @@
 #![forbid(unsafe_code)]
 
-pub mod capability_cache;
 mod catalog;
 pub mod cells;
 pub mod config_loader;
 mod configured;
 pub mod dashscope;
 pub mod error;
-pub mod fallback;
 pub mod idealab;
 #[cfg(feature = "anthropic")]
 pub mod idealab_anthropic;
@@ -33,7 +31,6 @@ pub use config_loader::{
     ProviderConfigLoader, ProviderModelEntry,
 };
 pub use error::ErrorKind;
-pub use fallback::{FallbackChatModel, FallbackMode, FallbackPolicy, FallbackResolver};
 pub use input_guard::InputLimitChatModel;
 pub use llm_multiplex::ProbeResult;
 pub use local_model_resume::{resume_local_models, LocalModelStatus, ResumedLocalModel};

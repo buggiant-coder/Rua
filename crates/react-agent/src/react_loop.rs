@@ -271,17 +271,7 @@ pub async fn run_react_loop(
             return Ok(());
         }
 
-        let model_rejects_media = ctx.model.model_info().supports_multimodal == Some(false)
-            || ctx
-                .provider_id
-                .as_ref()
-                .map(|pid| {
-                    let key =
-                        rua_provider::capability_cache::cache_key(pid, &ctx.model.model_info().id);
-                    rua_provider::capability_cache::rejects_media(&key)
-                })
-                .unwrap_or(false);
-        if model_rejects_media {
+        if ctx.model.model_info().supports_multimodal == Some(false) {
             let count = strip_media_blocks_from_memory(&mut messages);
             if count > 0 {
                 warn!(
@@ -366,13 +356,6 @@ pub async fn run_react_loop(
                 {
                     multimodal_retry_done = true;
 
-                    if let Some(ref pid) = ctx.provider_id {
-                        let key = rua_provider::capability_cache::cache_key(
-                            pid,
-                            &ctx.model.model_info().id,
-                        );
-                        rua_provider::capability_cache::learn_rejects_media(&key);
-                    }
                     let count = strip_media_blocks_from_memory(&mut messages);
                     warn!(
                         stripped_count = count,

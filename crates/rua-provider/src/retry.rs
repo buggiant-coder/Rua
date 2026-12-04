@@ -7,13 +7,12 @@ use std::time::Duration;
 use async_trait::async_trait;
 use futures::Stream;
 use tokio::time::{Instant, Sleep};
-use tracing::{debug, info, warn};
+use tracing::{debug, warn};
 
-use agent_types::{AgentEvent, ChatRequest, ChatResponse, ContentPart, Role};
+use agent_types::{AgentEvent, ChatRequest, ChatResponse};
 use llm_multiplex::rate_limiter::LlmRateLimiter;
 use llm_multiplex::{ChatModel, EventStream, LlmError, ModelInfo};
 
-use crate::capability_cache;
 use crate::error::ErrorKind;
 
 fn jitter_nanos() -> u64 {
@@ -80,7 +79,6 @@ impl RetryPolicy {
 pub struct RetryChatModel {
     inner: Arc<dyn ChatModel>,
     policy: RetryPolicy,
-    cache_key: std::sync::OnceLock<String>,
 }
 
 impl RetryChatModel {
@@ -88,31 +86,11 @@ impl RetryChatModel {
         Self {
             inner: Arc::from(inner),
             policy,
-            cache_key: std::sync::OnceLock::new(),
         }
     }
 
     pub fn with_defaults(inner: Box<dyn ChatModel>) -> Self {
         Self::new(inner, RetryPolicy::default())
-    }
-
-    fn set_cache_key_from_error(&self, err: &LlmError) {
-        if self.cache_key.get().is_some() {
-            return;
-        }
-        if let Some(provider) = extract_provider(err) {
-            let model_id = &self.inner.model_info().id;
-            let key = capability_cache::cache_key(provider, model_id);
-            let _ = self.cache_key.set(key);
-        }
-    }
-
-    fn apply_cached_capabilities(&self, request: &mut ChatRequest) {
-        if let Some(key) = self.cache_key.get() {
-            if capability_cache::needs_reasoning_content(key) {
-                inject_reasoning_content(request);
-            }
-        }
     }
 }
 
@@ -141,56 +119,6 @@ fn retry_budget_remaining(policy: &RetryPolicy, started_at: Instant) -> bool {
     match policy.max_total_time {
         Some(max_total) => started_at.elapsed() < max_total,
         None => true,
-    }
-}
-
-fn http_status_from_message(message: &str) -> Option<u16> {
-    message
-        .strip_prefix("HTTP ")
-        .and_then(|rest| rest.split(':').next())
-        .and_then(|code| code.trim().parse::<u16>().ok())
-}
-
-fn is_missing_reasoning_content_error(err: &LlmError) -> bool {
-    let message = match err {
-        LlmError::Unknown { message, .. } => message.as_str(),
-        LlmError::InvalidResponse { message, .. } => message.as_str(),
-        _ => return false,
-    };
-
-    http_status_from_message(message) == Some(400) && message.contains("reasoning_content")
-}
-
-fn inject_reasoning_content(request: &mut ChatRequest) -> bool {
-    let mut modified = false;
-    for msg in &mut request.messages {
-        if msg.role != Role::Assistant {
-            continue;
-        }
-        let has_thinking = msg.content.iter().any(|p| p.is_thinking());
-        if !has_thinking {
-            msg.content.push(ContentPart::Thinking {
-                text: " ".into(),
-                signature: None,
-            });
-            modified = true;
-        }
-    }
-    modified
-}
-
-fn extract_provider(err: &LlmError) -> Option<&str> {
-    match err {
-        LlmError::Auth { provider, .. }
-        | LlmError::RateLimit { provider, .. }
-        | LlmError::Server { provider, .. }
-        | LlmError::Timeout { provider, .. }
-        | LlmError::RetryDeadlineExceeded { provider, .. }
-        | LlmError::Connection { provider, .. }
-        | LlmError::InvalidResponse { provider, .. }
-        | LlmError::ModelNotFound { provider, .. }
-        | LlmError::Unknown { provider, .. } => Some(provider),
-        LlmError::Cancelled | LlmError::Config { .. } => None,
     }
 }
 
@@ -431,9 +359,6 @@ impl Stream for RetryStream {
 #[async_trait]
 impl ChatModel for RetryChatModel {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, LlmError> {
-        let mut request = request;
-        self.apply_cached_capabilities(&mut request);
-
         let start = std::time::Instant::now();
         let mut last_error = None;
 
@@ -470,21 +395,6 @@ impl ChatModel for RetryChatModel {
             match self.inner.chat(request.clone()).await {
                 Ok(response) => return Ok(response),
                 Err(e) => {
-                    self.set_cache_key_from_error(&e);
-
-                    if is_missing_reasoning_content_error(&e)
-                        && inject_reasoning_content(&mut request)
-                    {
-                        if let Some(key) = self.cache_key.get() {
-                            capability_cache::learn_needs_reasoning_content(key);
-                        }
-                        info!("injected empty reasoning_content, retrying");
-                        match self.inner.chat(request.clone()).await {
-                            Ok(response) => return Ok(response),
-                            Err(retry_err) => return Err(retry_err),
-                        }
-                    }
-
                     let kind = ErrorKind::classify(&e);
                     if !kind.is_retryable() {
                         return Err(e);
@@ -520,9 +430,6 @@ impl ChatModel for RetryChatModel {
         request: ChatRequest,
         idle_timeout: Duration,
     ) -> EventStream {
-        let mut request = request;
-        self.apply_cached_capabilities(&mut request);
-
         let stream = self
             .inner
             .chat_stream_with_idle_timeout(request.clone(), idle_timeout);

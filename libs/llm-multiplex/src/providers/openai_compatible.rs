@@ -538,13 +538,6 @@ impl OpenAiCompatibleProvider {
                     m["reasoning_content"] = serde_json::json!(reasoning_content);
                 }
 
-                if !responses_format && msg.role == Role::Assistant
-                    && m.get("content").is_none()
-                    && m.get("tool_calls").is_none()
-                    && m.get("reasoning_content").is_some()
-                {
-                    m["content"] = serde_json::json!("");
-                }
 
                 let mut out = vec![m];
                 out.extend(extra_msgs);
