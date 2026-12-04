@@ -357,7 +357,7 @@ async fn task_retains_original_executor_and_cwd_while_result_and_approval_follow
 async fn watch_arriving_during_switch_uses_the_committed_agent(
     state: &rua_server::AppState,
     address: &ChatAddress,
-    mut next_config: rua_server::services::product_hooks::ChatHookConfiguration,
+    next_config: rua_server::services::product_hooks::ChatHookConfiguration,
 ) {
     let root = state.chat_workspace();
     let change = rua_server::services::project_chat::ChatAgentSwitch::begin(
@@ -397,7 +397,6 @@ async fn watch_arriving_during_switch_uses_the_committed_agent(
         !delivery.is_finished(),
         "the Watch delivery must wait for the in-progress Agent switch"
     );
-    next_config.epoch = uuid::Uuid::new_v4().to_string();
     change
         .commit(&next_config, &local_device_id(state))
         .await

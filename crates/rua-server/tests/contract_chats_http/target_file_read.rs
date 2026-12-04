@@ -41,7 +41,6 @@ struct Fixture {
     address: ChatAddress,
     device: String,
     epoch: ConversationAuthorityEpoch,
-    config_epoch: String,
 }
 
 impl Fixture {
@@ -64,10 +63,6 @@ impl Fixture {
             .extra
             .insert("authority_placement".into(), json!(placement));
         store.save_chat_header(&header).await.unwrap();
-        let config_epoch = chat["meta"]["hook_configuration"]["epoch"]
-            .as_str()
-            .unwrap()
-            .to_owned();
         let state = &app.state;
         let context = TargetFileReadContext::new(
             state.rua_root.clone(),
@@ -84,7 +79,6 @@ impl Fixture {
             address,
             device,
             epoch,
-            config_epoch,
         }
     }
 
@@ -526,11 +520,9 @@ async fn disabling_the_agent_or_a_captured_assignment_disables_its_target_read()
     let id = f.address.chat_id().as_str();
     let mut header = store.load_chat_header(id).await.unwrap().unwrap();
     let mut captured = header.extra.remove("hook_configuration").unwrap();
-    let epoch = "disabled-assignment";
-    captured["epoch"] = json!(epoch);
     captured["agent_assignment"]["disabled_tools"] = json!(["read"]);
     store
-        .replace_chat_configuration(id, &f.config_epoch, captured)
+        .replace_chat_configuration(id, captured)
         .await
         .unwrap();
     let updated = TargetChatRead { ..f.request(&args) };

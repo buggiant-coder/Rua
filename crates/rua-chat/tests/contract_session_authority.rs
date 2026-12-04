@@ -306,11 +306,10 @@ async fn model_selection_uses_current_configuration_for_both_chat_scopes() {
         assert_eq!(chat.thinking(), Some(&original_configuration["thinking"]));
 
         let mut current = original_configuration.clone();
-        current["epoch"] = serde_json::json!("configuration-current");
         current["model"]["model"] = serde_json::json!("current");
         current.as_object_mut().unwrap().remove("thinking");
         store
-            .replace_chat_configuration(chat_id, "configuration-original", current)
+            .replace_chat_configuration(chat_id, current)
             .await
             .unwrap();
         // An ordinary header save — the shape a late history writer takes — keeps
@@ -336,7 +335,7 @@ async fn model_selection_uses_current_configuration_for_both_chat_scopes() {
         assert_eq!(
             persisted.extra["hook_configuration"],
             serde_json::json!({
-                "epoch": "configuration-current",
+                "config_revision": 1,
                 "running_config": {},
                 "model": {"provider_id": "fixture", "model": "current", "thinking_strength": "medium"},
             })
@@ -1314,9 +1313,9 @@ async fn switch_to_agent_b(
     address: &ChatAddress,
 ) -> rua_core::Result<()> {
     store.commit_chat_agent_switch(
-        address.chat_id().as_str(), "agent-a", Some("initial"), "agent-b",
+        address.chat_id().as_str(), "agent-a", "agent-b",
         serde_json::json!({"previous_agent_id":"agent-a","selected_agent_id":"agent-b","revision":2}),
-        &serde_json::json!({"epoch":"switched", "selected_agent_id":"agent-b","running_config":{}}),
+        &serde_json::json!({"selected_agent_id":"agent-b","running_config":{}}),
     ).await
 }
 
@@ -1390,10 +1389,10 @@ async fn selection_audit_configuration_and_discovery_recover_together_after_inte
         .unwrap()
         .extra["hook_configuration"]
         .clone();
-    assert_eq!(config["epoch"], "switched");
-    config["epoch"] = serde_json::json!("refreshed");
+    assert_eq!(config["config_revision"], 1);
+    config.as_object_mut().unwrap().remove("config_revision");
     reopened_store
-        .replace_chat_configuration(id, "switched", config)
+        .replace_chat_configuration(id, config)
         .await
         .unwrap();
     let header = reopened_store.load_chat_header(id).await.unwrap().unwrap();

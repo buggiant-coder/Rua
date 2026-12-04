@@ -749,6 +749,7 @@ fn v8_chat_command_variants_round_trip() {
     let control = rua_server::services::conversation_authority::ConversationControlView {
         background_work: Default::default(),
         revision: 3,
+        config_revision: 1,
         authority_device_id: Some("target-device".to_string()),
         placement: ConversationAuthorityPlacementView {
             authority_device_id: Some("target-device".to_string()),
@@ -1321,7 +1322,7 @@ fn managed_chat_directory(
 
 fn seed_configuration(header: &mut ChatSessionHeader, device_id: &str) {
     let configuration = rua_server::services::product_hooks::ChatHookConfiguration {
-        epoch: format!("configuration-{}", uuid::Uuid::new_v4()),
+        config_revision: 1,
         selected_agent_id: "default".into(),
         running_config: Default::default(),
         security_config: Default::default(),
@@ -1523,13 +1524,14 @@ async fn seed_adoptable_empty_chat(
         }),
     );
     let mut configuration = header.extra["hook_configuration"].clone();
-    let old_epoch = configuration["epoch"].as_str().unwrap().to_string();
-    configuration["epoch"] = serde_json::json!(format!("configuration-{}", uuid::Uuid::new_v4()));
     configuration["model"] = header.extra["model"].clone();
     store
-        .replace_chat_configuration(chat_id, &old_epoch, configuration)
+        .replace_chat_configuration(chat_id, configuration.clone())
         .await
         .unwrap();
+    header
+        .extra
+        .insert("hook_configuration".into(), configuration);
     store
         .save_chat_header_with_configuration(&header)
         .await
@@ -2415,11 +2417,9 @@ async fn remote_project_model_reasoning_and_options_use_resource_authority() {
     let store = WorkspaceSessionStore::new(target_scope.root());
     let header = store.load_chat_header(chat_id).await.unwrap().unwrap();
     let mut configuration = header.extra["hook_configuration"].clone();
-    let old_epoch = configuration["epoch"].as_str().unwrap().to_string();
-    configuration["epoch"] = serde_json::json!(format!("configuration-{}", uuid::Uuid::new_v4()));
     configuration["running_config"]["max_iters"] = serde_json::json!(17);
     store
-        .replace_chat_configuration(chat_id, &old_epoch, configuration)
+        .replace_chat_configuration(chat_id, configuration)
         .await
         .unwrap();
     let mut first_viewer = target_state
@@ -3429,7 +3429,7 @@ async fn collaboration_device_command_is_idempotent_epoch_gated_and_rebuilds_pro
     install_controller_identity(&source_state, 118);
     seed_synced_chat_index(&source_state, target_scope.root(), chat_id).await;
     let configuration = rua_server::services::product_hooks::ChatHookConfiguration {
-        epoch: "project-source-configuration".into(),
+        config_revision: 1,
         running_config: rua_config::ChatRunningConfig::default(),
         security_config: rua_config::types::security::SecurityConfig::default(),
         agent_assignment: None,
@@ -3454,15 +3454,8 @@ async fn collaboration_device_command_is_idempotent_epoch_gated_and_rebuilds_pro
         .await
         .unwrap()
         .unwrap();
-    let old_epoch = header.extra["hook_configuration"]["epoch"]
-        .as_str()
-        .unwrap();
     WorkspaceSessionStore::new(target_scope.root())
-        .replace_chat_configuration(
-            chat_id,
-            old_epoch,
-            serde_json::to_value(&configuration).unwrap(),
-        )
+        .replace_chat_configuration(chat_id, serde_json::to_value(&configuration).unwrap())
         .await
         .unwrap();
     header.extra.insert(
@@ -11386,8 +11379,8 @@ async fn prepare_running_file_calls(
         .clone();
     assert_eq!(original_configuration, replicated_configuration);
     assert_eq!(
-        original_configuration["epoch"],
-        header.extra["hook_configuration"]["epoch"]
+        original_configuration["config_revision"],
+        header.extra["hook_configuration"]["config_revision"]
     );
     install_connectable_peer(&fixture.target, &fixture.source);
     *replica.sync_transfer_session_manager.write().unwrap() =

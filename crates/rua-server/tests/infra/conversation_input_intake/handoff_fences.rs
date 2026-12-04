@@ -101,7 +101,7 @@ async fn prepared_rejects_new_input_configuration_and_direct_turn_start_but_abor
     assert!(matches!(result, Err(message) if message.contains("handoff")));
     let scope = ChatStore::resolve(&state.rua_root, chat_address());
     assert!(intake(&state)
-        .chat_configuration_control(&chat_address(), "default", scope.root(), None)
+        .update_chat_configuration(&chat_address(), "default", scope.root())
         .await
         .unwrap_err()
         .contains("handoff"));

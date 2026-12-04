@@ -120,6 +120,8 @@ export interface ChatAgentState {
 
 export interface ConversationControlView {
   revision: number;
+  /** Revision of the committed Chat configuration this view was built from. */
+  config_revision?: number;
   authority_device_id?: string | null;
   placement: ConversationAuthorityPlacementView;
   active_turn?: ConversationActiveTurn | null;

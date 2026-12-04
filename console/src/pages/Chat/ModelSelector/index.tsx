@@ -388,12 +388,9 @@ export default function ModelSelector({
           provider_id: provider.id,
           model: model.id,
         });
-        onChatModelChange?.(
-          updated.model ?? {
-            provider_id: provider.id,
-            model: model.id,
-          },
-        );
+        // Render only the committed model the Authority returns. A missing value
+        // means the result is unknown; the next history read restores it.
+        if (updated.model) onChatModelChange?.(updated.model);
       } else {
         await providerApi.setActiveLlm({
           provider_id: provider.id,
@@ -437,7 +434,7 @@ export default function ModelSelector({
         onChatModelChange?.(nextModel);
       } else if (chatId) {
         const updated = await conversationApi.updateModel(chatId, nextModel);
-        onChatModelChange?.(updated.model ?? nextModel);
+        if (updated.model) onChatModelChange?.(updated.model);
       }
     } catch (error) {
       toast.error(

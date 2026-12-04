@@ -310,7 +310,7 @@ fn continuation_request_reenters_the_same_turn_without_user_input_or_new_epoch()
         .insert("turn_id".to_string(), serde_json::json!("turn-a"));
     original.extra.insert(
         rua_server::services::product_hooks::CHAT_HOOK_CONFIGURATION_META_KEY.to_string(),
-        serde_json::json!({"epoch": "hook-config-a"}),
+        serde_json::json!({"config_revision": 1}),
     );
 
     let continuation = candidate_continuation_request(&original, vec![context.clone()]);

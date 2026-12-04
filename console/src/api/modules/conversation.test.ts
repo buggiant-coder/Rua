@@ -26,12 +26,7 @@ describe("conversationApi", () => {
     const sendNow = { command_id: "command-1", authority_epoch: "epoch-1" };
 
     await conversationApi.getHistory(id, { turnLimit: 20 });
-    await conversationApi.previewConfiguration(id);
-    await conversationApi.applyConfiguration(id, {
-      current: { epoch: "old" },
-      candidate: { epoch: "new" },
-      applied: false,
-    });
+    await conversationApi.updateConfiguration(id);
     await conversationApi.updateModel(id, model);
     await conversationApi.getRunningConfig(id);
     await conversationApi.stopChat(id, stop);
@@ -44,17 +39,7 @@ describe("conversationApi", () => {
 
     expect(vi.mocked(request).mock.calls).toEqual([
       [`${path}?turn_limit=20`],
-      [`${path}/configuration`],
-      [
-        `${path}/configuration`,
-        {
-          method: "PUT",
-          body: JSON.stringify({
-            expected_epoch: "old",
-            candidate_epoch: "new",
-          }),
-        },
-      ],
+      [`${path}/configuration`, { method: "PUT" }],
       [path, { method: "PUT", body: JSON.stringify({ model }) }],
       [`${path}/running-config`],
       [`${path}/console/stop`, { method: "POST", body: JSON.stringify(stop) }],

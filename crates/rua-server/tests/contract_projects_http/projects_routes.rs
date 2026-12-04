@@ -1925,13 +1925,12 @@ async fn project_chat_control_routes_share_chat_authority() {
     assert_eq!(unchanged.status(), StatusCode::OK);
     assert!(response_json(unchanged).await["policy"].is_null());
     let configuration_path = format!("/api/chats/{chat_id}/configuration");
-    let preview = request(&test.app, Method::GET, &configuration_path, None).await;
-    assert_eq!(preview.status(), StatusCode::OK);
-    let preview = response_json(preview).await;
-    let updated = request(&test.app, Method::PUT, &configuration_path, Some(json!({
-        "expected_epoch": preview["current"]["epoch"], "candidate_epoch": preview["candidate"]["epoch"],
-    }))).await;
+    // Saving is one PUT: the server resolves the complete configuration and
+    // returns the committed value, with no preview round-trip.
+    let updated = request(&test.app, Method::PUT, &configuration_path, None).await;
     assert_eq!(updated.status(), StatusCode::OK);
+    let committed = response_json(updated).await;
+    assert!(committed["config_revision"].is_u64());
     let workspace = request(
         &test.app,
         Method::GET,
@@ -1954,12 +1953,10 @@ async fn project_chat_control_routes_share_chat_authority() {
         .security
         .save_and_invalidate("default", &security_config)
         .unwrap();
-    let preview =
-        response_json(request(&test.app, Method::GET, &configuration_path, None).await).await;
-    let apply = request(&test.app, Method::PUT, &configuration_path, Some(json!({
-        "expected_epoch":preview["current"]["epoch"], "candidate_epoch":preview["candidate"]["epoch"],
-    }))).await;
+    let apply = request(&test.app, Method::PUT, &configuration_path, None).await;
     assert_eq!(apply.status(), StatusCode::OK);
+    let committed = response_json(apply).await;
+    assert!(committed["config_revision"].is_u64());
     let new_cwd = test._temp.path().join("external-work");
     std::fs::create_dir(&new_cwd).unwrap();
     let changed = request(

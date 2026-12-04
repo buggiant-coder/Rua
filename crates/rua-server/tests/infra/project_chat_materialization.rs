@@ -26,7 +26,7 @@ use rua_session::WorkspaceSessionStore;
 
 fn configuration(running_config: rua_config::ChatRunningConfig) -> ChatHookConfiguration {
     ChatHookConfiguration {
-        epoch: format!("config-{}", uuid::Uuid::new_v4()),
+        config_revision: 1,
         running_config,
         security_config: Default::default(),
         agent_assignment: None,
@@ -718,7 +718,7 @@ async fn failed_project_staging_cleans_draft_and_first_turn_without_publishing()
         let scope = ChatStore::resolve(temp.path(), address.clone());
         let placement = placement("resource-device");
         let mut invalid = configuration(Default::default());
-        invalid.epoch.clear();
+        invalid.running_config.max_input_length = 0;
         let snapshot = ProjectChatMaterializationSnapshot {
             project_id: "project-a".into(),
             initial_model: None,

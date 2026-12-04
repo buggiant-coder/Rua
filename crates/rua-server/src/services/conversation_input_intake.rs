@@ -1872,21 +1872,12 @@ impl ConversationInputIntake {
                         .map_err(|error| reject("chat_protocol_error", error.to_string()))?,
                 })
             }
-            ConversationControlDeviceAction::ViewConfiguration
-            | ConversationControlDeviceAction::UpdateConfiguration { .. } => {
-                let update = match &command.action {
-                    ConversationControlDeviceAction::UpdateConfiguration {
-                        expected_epoch,
-                        candidate_epoch,
-                    } => Some((expected_epoch.as_str(), candidate_epoch.as_str())),
-                    _ => None,
-                };
+            ConversationControlDeviceAction::UpdateConfiguration => {
                 let configuration = self
-                    .chat_configuration_control(
+                    .update_chat_configuration(
                         &target.address,
                         &target.execution_agent_id,
                         &target.scope_root,
-                        update,
                     )
                     .await
                     .map_err(|detail| reject("chat_configuration_invalid", detail))?;
@@ -3039,7 +3030,6 @@ impl ConversationInputIntake {
             capabilities
                 .extra
                 .insert(rua_session::EXECUTION_DIRECTORY_KEY.into(), value);
-            next.epoch = rua_session::store::next_chat_configuration_epoch();
             next.validate()?;
         }
         let created = crate::services::chat_context::create_managed_directory(&directory).await?;
@@ -6049,15 +6039,16 @@ impl ConversationInputIntake {
         .await
     }
 
-    pub async fn chat_configuration_control(
+    /// Saves the complete Chat configuration in one step. There is no preview
+    /// fingerprint and no second confirmation: the resolved configuration is
+    /// committed under the next monotonic revision and the committed value is
+    /// returned for rendering.
+    pub async fn update_chat_configuration(
         &self,
         address: &ChatAddress,
         agent_id: &str,
         scope_root: &Path,
-        update: Option<(&str, &str)>,
     ) -> Result<serde_json::Value, String> {
-        use crate::services::product_hooks::ChatConfigurationPreview;
-
         let operation = ChatConfigurationUpdate::begin(self, address, agent_id, scope_root).await?;
         let current = operation.current().cloned().ok_or("Chat not found")?;
         let store = rua_session::WorkspaceSessionStore::new(scope_root);
@@ -6069,57 +6060,20 @@ impl ConversationInputIntake {
         let is_collaboration_child = header
             .extra
             .contains_key(rua_session::collaboration::COLLABORATION_META_KEY);
-        let already_applied_retry = update
-            .map(|(_, candidate_epoch)| current.epoch == candidate_epoch)
-            .unwrap_or(false);
-        let candidate = if already_applied_retry {
-            current.clone()
-        } else {
-            if let Some((expected_epoch, candidate_epoch)) = update {
-                if current.epoch != expected_epoch {
-                    return Err(
-                        "Chat configuration changed; reload the preview before updating"
-                            .to_string(),
-                    );
-                }
-                let candidate = self
-                    .configuration_preview_candidate(
-                        address,
-                        agent_id,
-                        &header,
-                        &current,
-                        is_collaboration_child,
-                    )
-                    .await?;
-                if candidate.epoch != candidate_epoch {
-                    return Err(
-                        "Configuration preview expired; preview again before updating".to_string(),
-                    );
-                }
-                candidate
-            } else {
-                self.configuration_preview_candidate(
-                    address,
-                    agent_id,
-                    &header,
-                    &current,
-                    is_collaboration_child,
-                )
-                .await?
-            }
-        };
-        if update.is_some() {
-            operation.replace(&candidate).await?;
-        }
-        serde_json::to_value(ChatConfigurationPreview {
-            current,
-            candidate,
-            applied: update.is_some(),
-        })
-        .map_err(|error| error.to_string())
+        let candidate = self
+            .configuration_candidate(
+                address,
+                agent_id,
+                &header,
+                &current,
+                is_collaboration_child,
+            )
+            .await?;
+        let committed = operation.replace(&candidate).await?;
+        serde_json::to_value(committed.config).map_err(|error| error.to_string())
     }
 
-    async fn configuration_preview_candidate(
+    async fn configuration_candidate(
         &self,
         address: &ChatAddress,
         agent_id: &str,
@@ -6153,7 +6107,8 @@ impl ConversationInputIntake {
             candidate.security_config = current.security_config.clone();
             candidate.collaboration_mode = current.collaboration_mode.clone();
         }
-        candidate.epoch = configuration_preview_epoch(current, &candidate)?;
+        // The store assigns the revision at commit time.
+        candidate.config_revision = 0;
         candidate.validate()?;
         Ok(candidate)
     }
@@ -8357,17 +8312,3 @@ async fn device_delivery_acceptance_locally(
     Ok(None)
 }
 
-fn configuration_preview_epoch(
-    current: &crate::services::product_hooks::ChatHookConfiguration,
-    candidate: &crate::services::product_hooks::ChatHookConfiguration,
-) -> Result<String, String> {
-    let mut candidate = serde_json::to_value(candidate).map_err(|error| error.to_string())?;
-    candidate["epoch"] = serde_json::Value::String(String::new());
-    let material = serde_json::json!({
-        "current_epoch": current.epoch,
-        "candidate": candidate,
-    });
-    let encoded = serde_json::to_vec(&material).map_err(|error| error.to_string())?;
-    use sha2::{Digest, Sha256};
-    Ok(format!("hook-config-preview-{:x}", Sha256::digest(encoded)))
-}
