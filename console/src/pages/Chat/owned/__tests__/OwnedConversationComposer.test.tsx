@@ -422,7 +422,7 @@ describe("OwnedConversationComposer", () => {
     );
   });
 
-  it("moves submitted text out of the editor while retaining a recoverable draft until acceptance", async () => {
+  it("keeps submitted text read-only until acceptance and restores it after rejection", async () => {
     let resolveSubmit: ((accepted: boolean) => void) | undefined;
     const onSubmit = vi.fn(
       () =>
@@ -432,7 +432,7 @@ describe("OwnedConversationComposer", () => {
     );
     drafts.save("chat-1", "saved draft");
 
-    render(
+    const { container } = render(
       <OwnedConversationComposer
         draftKey="chat-1"
         onSubmit={onSubmit}
@@ -445,12 +445,51 @@ describe("OwnedConversationComposer", () => {
     fireEvent.click(screen.getByLabelText("Send message"));
 
     expect(onSubmit).toHaveBeenCalledWith("choose a model first", []);
-    expect(input).toHaveValue("");
+    // Waiting for acceptance keeps the same input visible and read-only; no
+    // optimistic user message and no draft release happen before the receipt.
+    expect(input).toHaveValue("  choose a model first  ");
+    expect(input).toHaveAttribute("readonly");
+    expect(container.firstElementChild).toHaveAttribute("aria-busy", "true");
+    expect(screen.getByRole("status")).toHaveTextContent("Sending…");
     expect(drafts.load("chat-1")).toBe("  choose a model first  ");
 
     resolveSubmit?.(false);
-    await waitFor(() => expect(input).toHaveValue("  choose a model first  "));
+    await waitFor(() =>
+      expect(input).not.toHaveAttribute("readonly"),
+    );
+    expect(input).toHaveValue("  choose a model first  ");
+    expect(container.firstElementChild).toHaveAttribute("aria-busy", "false");
     expect(drafts.load("chat-1")).toBe("  choose a model first  ");
+  });
+
+  it("clears the submitted input and draft only after acceptance", async () => {
+    let resolveSubmit: ((accepted: boolean) => void) | undefined;
+    const onSubmit = vi.fn(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSubmit = resolve;
+        }),
+    );
+    drafts.save("chat-1", "accepted draft");
+
+    render(
+      <OwnedConversationComposer
+        draftKey="chat-1"
+        onSubmit={onSubmit}
+        onStop={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText("Message");
+    fireEvent.change(input, { target: { value: "accepted input" } });
+    fireEvent.click(screen.getByLabelText("Send message"));
+
+    expect(input).toHaveValue("accepted input");
+    expect(drafts.load("chat-1")).toBe("accepted input");
+
+    resolveSubmit?.(true);
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(drafts.load("chat-1")).toBe("");
   });
 
   it("keeps the textarea editable while only Submit is disabled", () => {

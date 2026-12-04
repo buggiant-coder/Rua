@@ -3933,9 +3933,31 @@ pub async fn deliver_remote_conversation_input_via_session(
     )
     .await?
     {
-        DeviceCommandResponse::Accepted(ack) => Ok(ack),
+        DeviceCommandResponse::Accepted(ack) => {
+            validate_remote_conversation_input_ack(request, &ack)?;
+            Ok(ack)
+        }
         response => unexpected_response(response, "remote conversation input"),
     }
+}
+
+/// A remote receipt is only evidence for the submission that was sent: it must
+/// echo the submission id, the target Device and the delivery attempt identity.
+/// A mismatch is treated like an unreadable receipt (unknown), never accepted.
+pub fn validate_remote_conversation_input_ack(
+    request: &RemoteConversationInputRequest,
+    ack: &RemoteConversationInputAck,
+) -> Result<(), DeviceCommandDeliveryError> {
+    if ack.submission_id == request.submission_id
+        && ack.target_device_id == request.target_device_id
+        && ack.device_delivery_id == request.device_delivery_id
+    {
+        return Ok(());
+    }
+    Err(DeviceCommandDeliveryError::Rejected {
+        reason: "unexpected_response".to_string(),
+        detail: "Remote conversation input acknowledgement did not match its request".to_string(),
+    })
 }
 
 pub async fn deliver_remote_chat_control_via_session(

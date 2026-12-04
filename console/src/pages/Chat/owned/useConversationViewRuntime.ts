@@ -859,12 +859,13 @@ function mergeControlQueueSubmissions(
       .map((item) => item.submissionId)
       .filter((id): id is string => Boolean(id)),
   );
-  const optimistic = current.filter(
+  // Items accepted locally but not yet echoed by the authority queue.
+  const pendingLocal = current.filter(
     (item) =>
       !item.serverQueued &&
       (!item.submissionId || !authoritySubmissionIds.has(item.submissionId)),
   );
-  return [...authorityQueue, ...optimistic];
+  return [...authorityQueue, ...pendingLocal];
 }
 
 function authorityPlacementDeviceIdFromControl(
@@ -1407,11 +1408,6 @@ export function useConversationViewRuntime({
     initialCachedViewRef.current?.activeUser ?? null,
   );
   const pendingSubmittedUserRef = useRef<Message | null>(null);
-  const [sendingSubmission, setSendingSubmission] = useState<{
-    owner: string;
-    chatId: string;
-    message: Message;
-  } | null>(null);
   const streamFoldRef = useRef<ConversationStreamFold | null>(
     initialCachedViewRef.current?.streamFold ?? null,
   );
@@ -1796,7 +1792,6 @@ export function useConversationViewRuntime({
       chatViewCache.delete(chatViewCacheKey(runtimeOwnerKey, conversationId));
       retainedCompletedLiveRunsRef.current = [];
       pendingSubmittedUserRef.current = null;
-      setSendingSubmission(null);
       activeUserRef.current = null;
       streamFoldRef.current = null;
       activeRegenerationRef.current = null;
@@ -2956,24 +2951,6 @@ export function useConversationViewRuntime({
       }
       setContextCompactionStatus(null);
       setError(null);
-      const localDeviceAtSubmit = currentDeviceIdRef.current;
-      const deliveringToRemoteDevice =
-        targetAtSubmit &&
-        localDeviceAtSubmit &&
-        targetAtSubmit !== localDeviceAtSubmit;
-      const optimisticUser = deliveringToRemoteDevice
-        ? { ...message, remote_delivery_state: "sending" as const }
-        : message;
-      setSendingSubmission({
-        owner: runtimeOwnerKey,
-        chatId: chatAtCall,
-        message: optimisticUser,
-      });
-      const clearSendingSubmission = () => {
-        setSendingSubmission((current) =>
-          current?.message === optimisticUser ? null : current,
-        );
-      };
       const clearSubmittedVariant = () => {
         if (!selectedVariant) return;
         clearPendingSelectedVariant(identity.viewKey);
@@ -2983,7 +2960,8 @@ export function useConversationViewRuntime({
       const submittedDraftKey = `${runtimeOwnerKey}:${conversationId}`;
       try {
         if (!isCurrentView()) return false;
-        setStatus("streaming");
+        // Stay idle until the receipt confirms acceptance; the Composer shows
+        // the waiting state instead of faking a streaming turn.
         const submitRequest = buildSubmitRequest(
           conversationId,
           message,
@@ -3055,7 +3033,6 @@ export function useConversationViewRuntime({
             );
           }
           clearSubmitted(submittedDraftKey, submissionId);
-          clearSendingSubmission();
           if (targetAtSubmit) {
             const reason = remoteDeliveryErrorText(result);
             if (
@@ -3089,7 +3066,6 @@ export function useConversationViewRuntime({
         dispatchChatSubmitted(agentAtCall, conversationId, trimmed);
         clearSubmittedVariant();
         setContextCompactionStatus(null);
-        clearSendingSubmission();
         updateQueuedSubmissions((current) =>
           current.filter((item) => item.id !== submissionId),
         );
@@ -3160,7 +3136,6 @@ export function useConversationViewRuntime({
         return true;
       } catch (err) {
         if (!isCurrentView()) return false;
-        clearSendingSubmission();
         if (
           submittedToTransport &&
           loadSubmitted(submittedDraftKey, submissionId)
@@ -3470,17 +3445,6 @@ export function useConversationViewRuntime({
       projectionState.history,
       activeRegeneration,
     );
-    if (
-      sendingSubmission?.owner === runtimeOwnerKey &&
-      sendingSubmission.chatId === conversationId
-    ) {
-      return {
-        ...(rendered ?? { status: "idle" as const }),
-        messages: mergeLiveMessagesIntoHistory(rendered?.messages ?? [], [
-          sendingSubmission.message,
-        ]),
-      };
-    }
     return rendered;
   }, [
     convergence,
@@ -3490,7 +3454,6 @@ export function useConversationViewRuntime({
     streamFold,
     activeAcpRunner,
     activeRegeneration,
-    sendingSubmission,
     runtimeOwnerKey,
     conversationId,
   ]);
