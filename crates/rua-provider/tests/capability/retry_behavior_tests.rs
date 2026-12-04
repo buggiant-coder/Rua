@@ -2,12 +2,12 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use agent_types::{
+    AgentEvent, ChatRequest, ChatResponse, ContentPart, FinishReason, ModelDialogueItem, Role,
+};
 use async_trait::async_trait;
 use futures::StreamExt;
-
-use agent_types::{AgentEvent, ChatRequest, ChatResponse, ContentPart, ModelDialogueItem, Role};
 use llm_multiplex::{ChatModel, EventStream, LlmError, ModelInfo};
-use rua_provider::capability_cache;
 use rua_provider::{RetryChatModel, RetryPolicy};
 
 fn make_model_info(model_id: &str) -> ModelInfo {
@@ -45,47 +45,232 @@ fn make_request_with_assistant_history(model_id: &str) -> ChatRequest {
     }
 }
 
-struct ReasoningContentErrorModel {
+fn clone_error(error: &LlmError) -> LlmError {
+    match error {
+        LlmError::Auth {
+            provider,
+            status,
+            message,
+        } => LlmError::Auth {
+            provider: provider.clone(),
+            status: *status,
+            message: message.clone(),
+        },
+        LlmError::RateLimit {
+            provider,
+            retry_after,
+            message,
+        } => LlmError::RateLimit {
+            provider: provider.clone(),
+            retry_after: *retry_after,
+            message: message.clone(),
+        },
+        LlmError::Server {
+            provider,
+            status,
+            message,
+        } => LlmError::Server {
+            provider: provider.clone(),
+            status: *status,
+            message: message.clone(),
+        },
+        LlmError::Timeout { provider, timeout } => LlmError::Timeout {
+            provider: provider.clone(),
+            timeout: *timeout,
+        },
+        LlmError::RetryDeadlineExceeded { provider, timeout } => LlmError::RetryDeadlineExceeded {
+            provider: provider.clone(),
+            timeout: *timeout,
+        },
+        LlmError::Connection { provider, message } => LlmError::Connection {
+            provider: provider.clone(),
+            message: message.clone(),
+        },
+        LlmError::InvalidResponse { provider, message } => LlmError::InvalidResponse {
+            provider: provider.clone(),
+            message: message.clone(),
+        },
+        LlmError::ModelNotFound { provider, model } => LlmError::ModelNotFound {
+            provider: provider.clone(),
+            model: model.clone(),
+        },
+        LlmError::Cancelled => LlmError::Cancelled,
+        LlmError::Config { message } => LlmError::Config {
+            message: message.clone(),
+        },
+        LlmError::Unknown { provider, message } => LlmError::Unknown {
+            provider: provider.clone(),
+            message: message.clone(),
+        },
+    }
+}
+
+struct ScriptedNonStreamModel {
     call_count: Arc<AtomicU32>,
-    fail_first: bool,
+    requests: Arc<Mutex<Vec<ChatRequest>>>,
+    failures: u32,
+    error: LlmError,
     info: ModelInfo,
 }
 
-impl ReasoningContentErrorModel {
-    fn new(fail_first: bool, model_id: &str) -> Self {
+impl ScriptedNonStreamModel {
+    fn new(error: LlmError, failures: u32, model_id: &str) -> Self {
         Self {
             call_count: Arc::new(AtomicU32::new(0)),
-            fail_first,
+            requests: Arc::new(Mutex::new(Vec::new())),
+            failures,
+            error,
             info: make_model_info(model_id),
         }
     }
 }
 
 #[async_trait]
-impl ChatModel for ReasoningContentErrorModel {
-    async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
+impl ChatModel for ScriptedNonStreamModel {
+    async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, LlmError> {
+        self.requests
+            .lock()
+            .expect("requests mutex")
+            .push(request.clone());
         let n = self.call_count.fetch_add(1, Ordering::SeqCst);
-        if self.fail_first && n == 0 {
-            return Err(LlmError::Unknown {
-                provider: "deepseek".into(),
-                message: "HTTP 400: Each assistant message must include reasoning_content when using thinking mode".into(),
-            });
+        if n < self.failures {
+            return Err(clone_error(&self.error));
         }
         Ok(ChatResponse {
             message: ModelDialogueItem::text(Role::Assistant, "ok"),
             usage: None,
             model: Some(self.info.id.clone()),
-            finish_reason: agent_types::FinishReason::Stop,
+            finish_reason: FinishReason::Stop,
             metadata: Default::default(),
             extra: Default::default(),
         })
     }
 
     fn chat_stream(&self, _request: ChatRequest) -> EventStream {
+        unreachable!("ScriptedNonStreamModel is a non-stream test double")
+    }
+
+    fn model_info(&self) -> &ModelInfo {
+        &self.info
+    }
+}
+
+fn has_synthetic_thinking(request: &ChatRequest) -> bool {
+    request.messages.iter().any(|message| {
+        message
+            .content
+            .iter()
+            .any(|part| matches!(part, ContentPart::Thinking { .. }))
+    })
+}
+
+#[tokio::test]
+async fn unknown_parameter_error_surfaces_without_rewriting_the_request() {
+    let model_id = "unknown-param-passthrough";
+    let model = ScriptedNonStreamModel::new(
+        LlmError::Unknown {
+            provider: "deepseek".into(),
+            message:
+                "HTTP 400: Each assistant message must include reasoning_content when using thinking mode"
+                    .into(),
+        },
+        1,
+        model_id,
+    );
+    let call_count = Arc::clone(&model.call_count);
+    let requests = Arc::clone(&model.requests);
+    let retry = RetryChatModel::new(
+        Box::new(model),
+        RetryPolicy {
+            max_retries: 3,
+            initial_delay: Duration::from_millis(10),
+            ..RetryPolicy::default()
+        },
+    );
+
+    let result = retry
+        .chat(make_request_with_assistant_history(model_id))
+        .await;
+
+    let error = result.expect_err("unknown parameter errors must reach the caller");
+    assert!(
+        matches!(&error, LlmError::Unknown { message, .. } if message.contains("reasoning_content")),
+        "the original provider error must surface unchanged, got {error}"
+    );
+    assert_eq!(
+        call_count.load(Ordering::SeqCst),
+        1,
+        "a 400 parameter error must not be retried with a patched request"
+    );
+    let requests = requests.lock().expect("requests mutex");
+    assert_eq!(requests.len(), 1);
+    assert!(
+        !has_synthetic_thinking(&requests[0]),
+        "the retry layer must not inject synthetic reasoning_content"
+    );
+}
+
+#[tokio::test]
+async fn unknown_parameter_error_is_not_learned_across_calls() {
+    let model_id = "unknown-param-not-learned";
+    let model = ScriptedNonStreamModel::new(
+        LlmError::Unknown {
+            provider: "deepseek".into(),
+            message:
+                "HTTP 400: Each assistant message must include reasoning_content when using thinking mode"
+                    .into(),
+        },
+        u32::MAX,
+        model_id,
+    );
+    let call_count = Arc::clone(&model.call_count);
+    let requests = Arc::clone(&model.requests);
+    let retry = RetryChatModel::new(Box::new(model), RetryPolicy::default());
+
+    let first = retry
+        .chat(make_request_with_assistant_history(model_id))
+        .await;
+    let second = retry
+        .chat(make_request_with_assistant_history(model_id))
+        .await;
+
+    assert!(first.is_err(), "first call must surface the provider error");
+    assert!(
+        second.is_err(),
+        "a later call must not be served by a learned patch"
+    );
+    assert_eq!(
+        call_count.load(Ordering::SeqCst),
+        2,
+        "each call reaches the provider exactly once"
+    );
+    let requests = requests.lock().expect("requests mutex");
+    assert_eq!(requests.len(), 2);
+    assert!(
+        requests
+            .iter()
+            .all(|request| !has_synthetic_thinking(request)),
+        "no call may be rewritten with synthetic reasoning_content"
+    );
+}
+
+struct UnknownErrorStreamModel {
+    info: ModelInfo,
+}
+
+#[async_trait]
+impl ChatModel for UnknownErrorStreamModel {
+    async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
+        unreachable!("stream-only test double")
+    }
+
+    fn chat_stream(&self, _request: ChatRequest) -> EventStream {
         Box::pin(futures::stream::once(async {
-            Ok(AgentEvent::TextDelta {
-                delta: "ok".into(),
-                metadata: serde_json::Value::Null,
+            Err(LlmError::Unknown {
+                provider: "deepseek".into(),
+                message:
+                    "HTTP 400: Each assistant message must include reasoning_content when using thinking mode"
+                        .into(),
             })
         }))
     }
@@ -96,258 +281,28 @@ impl ChatModel for ReasoningContentErrorModel {
 }
 
 #[tokio::test]
-async fn selfheal_reasoning_content_400_injects_and_retries() {
-    let model_id = "selfheal-inject-test";
-    let model = ReasoningContentErrorModel::new(true, model_id);
-    let call_count = model.call_count.clone();
-    let policy = RetryPolicy {
-        max_retries: 3,
-        initial_delay: Duration::from_millis(10),
-        ..RetryPolicy::default()
-    };
-    let retry = RetryChatModel::new(Box::new(model), policy);
-    let request = make_request_with_assistant_history(model_id);
-
-    let result = retry.chat(request).await;
-    assert!(result.is_ok(), "should succeed after self-heal retry");
-    assert_eq!(
-        call_count.load(Ordering::SeqCst),
-        2,
-        "first call fails, second succeeds"
+async fn stream_unknown_parameter_error_surfaces_unchanged() {
+    let model_id = "stream-unknown-param";
+    let retry = RetryChatModel::new(
+        Box::new(UnknownErrorStreamModel {
+            info: make_model_info(model_id),
+        }),
+        RetryPolicy::default(),
     );
 
-    let key = capability_cache::cache_key("deepseek", model_id);
-    assert!(
-        capability_cache::needs_reasoning_content(&key),
-        "cache should learn needs_reasoning_content"
-    );
-}
-
-#[tokio::test]
-async fn selfheal_uses_cache_on_subsequent_calls() {
-    let model_id = "selfheal-cache-test";
-    let key = capability_cache::cache_key("deepseek", model_id);
-    capability_cache::learn_needs_reasoning_content(&key);
-
-    let model = ReasoningContentErrorModel::new(false, model_id);
-    let call_count = model.call_count.clone();
-    let policy = RetryPolicy::default();
-    let retry = RetryChatModel::new(Box::new(model), policy);
-
-    let request = make_request_with_assistant_history(model_id);
-    let result = retry.chat(request).await;
-    assert!(result.is_ok());
-    assert_eq!(call_count.load(Ordering::SeqCst), 1);
-}
-
-#[tokio::test]
-async fn cached_selfheal_preserves_existing_thinking_content() {
-    let model_id = "selfheal-existing-thinking-test";
-    let key = capability_cache::cache_key("deepseek", model_id);
-    capability_cache::learn_needs_reasoning_content(&key);
-
-    struct CaptureRequestModel {
-        captured: Arc<Mutex<Option<ChatRequest>>>,
-        info: ModelInfo,
-    }
-
-    #[async_trait]
-    impl ChatModel for CaptureRequestModel {
-        async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, LlmError> {
-            *self.captured.lock().expect("captured mutex") = Some(request);
-            Ok(ChatResponse {
-                message: ModelDialogueItem::text(Role::Assistant, "ok"),
-                usage: None,
-                model: Some(self.info.id.clone()),
-                finish_reason: agent_types::FinishReason::Stop,
-                metadata: Default::default(),
-                extra: Default::default(),
-            })
-        }
-
-        fn chat_stream(&self, _request: ChatRequest) -> EventStream {
-            unreachable!("CaptureRequestModel is a non-stream test double")
-        }
-
-        fn model_info(&self) -> &ModelInfo {
-            &self.info
-        }
-    }
-
-    let captured = Arc::new(Mutex::new(None));
-    let model = CaptureRequestModel {
-        captured: captured.clone(),
-        info: make_model_info(model_id),
-    };
-    let retry = RetryChatModel::new(Box::new(model), RetryPolicy::default());
-    let mut assistant = ModelDialogueItem::text(Role::Assistant, "hi there");
-    assistant.content.push(ContentPart::Thinking {
-        text: "already present".into(),
-        signature: None,
-    });
-    let request = ChatRequest {
-        messages: vec![ModelDialogueItem::text(Role::User, "hello"), assistant],
-        model: Some(model_id.into()),
-        temperature: None,
-        max_tokens: None,
-        stream: false,
-        tools: vec![],
-        tool_choice: None,
-        structured_output: None,
-        reasoning: None,
-        metadata: Default::default(),
-        provider_options: Default::default(),
-        extra: Default::default(),
-    };
-
-    retry.chat(request).await.expect("cached self-heal call");
-
-    let captured = captured
-        .lock()
-        .expect("captured mutex")
-        .clone()
-        .expect("request should be captured");
-    let thinking: Vec<_> = captured.messages[1]
-        .content
-        .iter()
-        .filter_map(|part| match part {
-            ContentPart::Thinking { text, .. } => Some(text.as_str()),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(thinking, vec!["already present"]);
-}
-
-#[tokio::test]
-async fn non_reasoning_400_not_intercepted() {
-    let model_id = "non-reasoning-test";
-
-    struct OtherErrorModel {
-        info: ModelInfo,
-    }
-
-    #[async_trait]
-    impl ChatModel for OtherErrorModel {
-        async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
-            Err(LlmError::Unknown {
-                provider: "openai".into(),
-                message: "HTTP 400: Invalid request: max_tokens exceeded".into(),
-            })
-        }
-
-        fn chat_stream(&self, _request: ChatRequest) -> EventStream {
-            Box::pin(futures::stream::once(async {
-                Err(LlmError::Unknown {
-                    provider: "openai".into(),
-                    message: "error".into(),
-                })
-            }))
-        }
-
-        fn model_info(&self) -> &ModelInfo {
-            &self.info
-        }
-    }
-
-    let model = OtherErrorModel {
-        info: make_model_info(model_id),
-    };
-    let policy = RetryPolicy {
-        max_retries: 0,
-        ..RetryPolicy::default()
-    };
-    let retry = RetryChatModel::new(Box::new(model), policy);
-    let request = make_request_with_assistant_history(model_id);
-
-    let result = retry.chat(request).await;
-    assert!(
-        result.is_err(),
-        "non-reasoning 400 should not be self-healed"
-    );
-}
-
-#[tokio::test]
-async fn selfheal_learns_then_cache_populated() {
-    let model_id = "selfheal-learn-test";
-
-    let model1 = ReasoningContentErrorModel::new(true, model_id);
-    let policy = RetryPolicy {
-        max_retries: 3,
-        initial_delay: Duration::from_millis(10),
-        ..RetryPolicy::default()
-    };
-    let retry1 = RetryChatModel::new(Box::new(model1), policy.clone());
-    let result = retry1
-        .chat(make_request_with_assistant_history(model_id))
+    let events = retry
+        .chat_stream(make_request_with_assistant_history(model_id))
+        .collect::<Vec<_>>()
         .await;
-    assert!(result.is_ok());
 
-    let key = capability_cache::cache_key("deepseek", model_id);
-    assert!(capability_cache::needs_reasoning_content(&key));
-}
-
-#[tokio::test]
-async fn non_400_reasoning_content_not_intercepted() {
-    let model_id = "non-400-reasoning-test";
-
-    struct NonHttp400ReasoningModel {
-        call_count: Arc<AtomicU32>,
-        info: ModelInfo,
-    }
-
-    #[async_trait]
-    impl ChatModel for NonHttp400ReasoningModel {
-        async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
-            self.call_count.fetch_add(1, Ordering::SeqCst);
-
-            Err(LlmError::Unknown {
-                provider: "deepseek".into(),
-                message: "stream error: reasoning_content channel closed".into(),
-            })
-        }
-
-        fn chat_stream(&self, _request: ChatRequest) -> EventStream {
-            Box::pin(futures::stream::once(async {
-                Err(LlmError::Unknown {
-                    provider: "deepseek".into(),
-                    message: "reasoning_content".into(),
-                })
-            }))
-        }
-
-        fn model_info(&self) -> &ModelInfo {
-            &self.info
-        }
-    }
-
-    let call_count = Arc::new(AtomicU32::new(0));
-    let model = NonHttp400ReasoningModel {
-        call_count: call_count.clone(),
-        info: make_model_info(model_id),
-    };
-    let policy = RetryPolicy {
-        max_retries: 0,
-        ..RetryPolicy::default()
-    };
-    let retry = RetryChatModel::new(Box::new(model), policy);
-
-    let result = retry
-        .chat(make_request_with_assistant_history(model_id))
-        .await;
+    assert_eq!(events.len(), 1, "no second attempt may be started");
+    let error = events
+        .into_iter()
+        .next()
+        .expect("one stream item")
+        .expect_err("stream error must surface");
     assert!(
-        result.is_err(),
-        "non-400 reasoning_content error must surface"
-    );
-    assert_eq!(
-        call_count.load(Ordering::SeqCst),
-        1,
-        "must not inject + retry when the error is not an HTTP 400"
-    );
-
-    let key = capability_cache::cache_key("deepseek", model_id);
-    assert!(
-        !capability_cache::needs_reasoning_content(&key),
-        "must not learn reasoning_content for a non-400 error"
+        matches!(&error, LlmError::Unknown { message, .. } if message.contains("reasoning_content"))
     );
 }
 
@@ -369,9 +324,8 @@ impl ChatModel for AlwaysRateLimitedModel {
     }
 
     fn chat_stream(&self, _request: ChatRequest) -> EventStream {
-        let n = self.call_count.fetch_add(1, Ordering::SeqCst);
+        self.call_count.fetch_add(1, Ordering::SeqCst);
         let retry_after = self.retry_after;
-        let _ = n;
         Box::pin(futures::stream::once(async move {
             Err(LlmError::RateLimit {
                 provider: "anthropic".into(),

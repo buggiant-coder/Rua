@@ -4,7 +4,6 @@ use llm_multiplex::rate_limiter::{LlmRateLimiterRegistry, RateLimitChatModel, Ra
 use llm_multiplex::traits::ChatModel;
 use rua_contract::UsageRecorder;
 
-use crate::fallback::{FallbackChatModel, FallbackMode, FallbackPolicy, FallbackResolver};
 use crate::input_guard::InputLimitChatModel;
 use crate::retry::{RetryChatModel, RetryPolicy};
 use crate::usage_recording::UsageRecordingChatModel;
@@ -15,8 +14,6 @@ pub struct ModelFactory {
     rate_limit_config: Option<RateLimitConfig>,
     rate_limiter_registry: Arc<LlmRateLimiterRegistry>,
     usage_recorder: Option<Arc<dyn UsageRecorder>>,
-    fallback_policy: Option<FallbackPolicy>,
-    fallback_resolver: Option<Arc<dyn FallbackResolver>>,
     max_input_tokens: Option<u64>,
 }
 
@@ -27,8 +24,6 @@ impl ModelFactory {
             rate_limit_config: Some(RateLimitConfig::default()),
             rate_limiter_registry: Arc::new(LlmRateLimiterRegistry::new()),
             usage_recorder: None,
-            fallback_policy: None,
-            fallback_resolver: None,
             max_input_tokens: None,
         }
     }
@@ -54,16 +49,6 @@ impl ModelFactory {
 
     pub fn with_usage_recorder(mut self, recorder: Arc<dyn UsageRecorder>) -> Self {
         self.usage_recorder = Some(recorder);
-        self
-    }
-
-    pub fn with_fallback(
-        mut self,
-        policy: FallbackPolicy,
-        resolver: Arc<dyn FallbackResolver>,
-    ) -> Self {
-        self.fallback_policy = Some(policy);
-        self.fallback_resolver = Some(resolver);
         self
     }
 
@@ -108,18 +93,6 @@ impl ModelFactory {
         } else {
             retried
         };
-
-        if let (Some(ref policy), Some(ref resolver)) =
-            (&self.fallback_policy, &self.fallback_resolver)
-        {
-            if policy.mode != FallbackMode::Disabled {
-                return Box::new(FallbackChatModel::new(
-                    usage_wrapped,
-                    policy.clone(),
-                    Arc::clone(resolver),
-                ));
-            }
-        }
 
         usage_wrapped
     }

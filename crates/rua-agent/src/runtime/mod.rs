@@ -40,7 +40,7 @@ use react_agent::{
     ModelCallProjector, ModelCallSection, ModelCallSectionKind, ReactAgent, ReactConfig, SkillInfo,
 };
 use rua_provider::manager::ProviderManager;
-use rua_provider::{FallbackPolicy, FallbackResolver, ModelFactory};
+use rua_provider::ModelFactory;
 
 pub mod agents_instructions;
 mod command_dispatch;
@@ -111,20 +111,6 @@ impl AgentHook for PhoneSessionHook<'_> {
 #[cfg(test)]
 #[path = "../../tests/runtime_phone_session.rs"]
 mod phone_session_tests;
-
-struct ProviderFallbackResolver {
-    provider_manager: Arc<ProviderManager>,
-}
-
-impl FallbackResolver for ProviderFallbackResolver {
-    fn resolve(
-        &self,
-        target: &str,
-        model_hint: &str,
-    ) -> std::result::Result<Box<dyn llm_multiplex::ChatModel>, llm_multiplex::LlmError> {
-        self.provider_manager.chat_model(target, model_hint)
-    }
-}
 
 fn apply_chat_model_reasoning_config(
     config: &mut ReactConfig,
@@ -682,14 +668,11 @@ async fn append_capability_state_runtime_note(
 
 impl ReactAgentRuntime {
     pub fn new(provider_manager: Arc<ProviderManager>) -> Self {
-        let resolver: Arc<dyn FallbackResolver> = Arc::new(ProviderFallbackResolver {
-            provider_manager: Arc::clone(&provider_manager),
-        });
         Self {
             provider_manager,
             rua_root: None,
             agent_tool_configuration: None,
-            model_factory: ModelFactory::new().with_fallback(FallbackPolicy::default(), resolver),
+            model_factory: ModelFactory::new(),
             usage_recorder: None,
             toolkit: None,
             task_runtime: None,
@@ -1588,7 +1571,6 @@ fn project_capability_context(
 
 struct CapabilityContextProjector {
     model_rejects_multimodal: bool,
-    model_capability_key: String,
     chat_media_loader: Option<Arc<dyn rua_core::ChatMediaLoader>>,
     source: rua_core::ChatAddress,
     collaboration: Option<Arc<dyn rua_tool::extended::collaboration::CollaborationRuntime>>,
@@ -1679,9 +1661,7 @@ impl ModelCallProjector for CapabilityContextProjector {
             Some(history) => history.project(request, event_tx).await?,
             None => request,
         };
-        if self.model_rejects_multimodal
-            || rua_provider::capability_cache::rejects_media(&self.model_capability_key)
-        {
+        if self.model_rejects_multimodal {
             react_agent::strip_media_blocks_from_memory(&mut request.messages);
         }
         crate::media::resolve_model_media(
@@ -1818,13 +1798,9 @@ impl ReactAgentRuntime {
             backoff_factor: 2.0,
             max_total_time: None,
         };
-        let resolver: Arc<dyn FallbackResolver> = Arc::new(ProviderFallbackResolver {
-            provider_manager: Arc::clone(&self.provider_manager),
-        });
         let mut factory = ModelFactory::new()
             .with_rate_limit_config(rate_cfg)
-            .with_retry_policy(retry)
-            .with_fallback(FallbackPolicy::default(), resolver);
+            .with_retry_policy(retry);
         if let Some(ref recorder) = self.usage_recorder {
             factory = factory.with_usage_recorder(Arc::clone(recorder));
         }
@@ -3043,7 +3019,6 @@ impl AgentRuntime for ReactAgentRuntime {
                 .context_window
                 .map(|tokens| tokens as usize),
             model_rejects_multimodal: model_info.supports_multimodal == Some(false),
-            model_capability_key: rua_provider::capability_cache::cache_key(&provider_id, &model_name),
             chat_media_loader: self.chat_media_loader.clone(),
             history: history_projector.map(|history| history.with_media_loader(self.chat_media_loader.clone())),
         }));
