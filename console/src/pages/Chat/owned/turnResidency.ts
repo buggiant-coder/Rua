@@ -1,3 +1,18 @@
+import type { Message } from "@/api/types";
+import type { ConversationActivityCursor } from "./conversationStateConvergence";
+import type { ConversationStreamFold } from "./stream";
+
+// One Chat's in-flight Turn state; a switch re-attaches from current Authority
+// state instead of restoring a stale cursor or half answer.
+
+export function detachedTransientConversationView(): {
+  activeUser: Message | null;
+  streamFold: ConversationStreamFold | null;
+  activityCursor: ConversationActivityCursor | null;
+} {
+  return { activeUser: null, streamFold: null, activityCursor: null };
+}
+
 export function retainConversationTurns({
   keys,
   previous,

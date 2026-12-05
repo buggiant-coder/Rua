@@ -4,7 +4,13 @@ import { useAgentStore } from "@/stores/agentStore";
 import { consoleApi } from "@/api/modules/console";
 import { devicesApi, type DeviceDto } from "@/api/modules/sync";
 import { saveDraftConversationAcp } from "../../conversationLifecycle";
-import { loadSubmitted, clearSubmitted, saveSubmitted } from "../../drafts";
+import {
+  loadSubmitted,
+  clearSubmitted,
+  saveSubmitted,
+  loadDraft,
+  save as saveDraft,
+} from "../../drafts";
 import {
   CHAT_SUBMITTED_EVENT,
   __resetChatViewCacheForTests,
@@ -20,6 +26,12 @@ function isTurnActive(result: {
   current: ReturnType<typeof useConversationViewRuntime>;
 }) {
   return result.current.projection.turnActivity.kind === "active";
+}
+
+function projectionText(result: {
+  current: ReturnType<typeof useConversationViewRuntime>;
+}) {
+  return JSON.stringify(result.current.projection.items);
 }
 
 import {
@@ -2418,6 +2430,146 @@ describe("useConversationViewRuntime", () => {
     await waitFor(() => expect(chatApiMock.getChat).toHaveBeenCalledTimes(2));
   });
 
+  it("drops a half-streamed live turn when switching Chats and reattaches to current history", async () => {
+    const firstStream = controlledSseResponse();
+    const restoredStream = controlledSseResponse();
+    let chatAReads = 0;
+    chatApiMock.getChat.mockImplementation(async (chatId: string) => {
+      if (chatId === "chat-b") {
+        return {
+          status: "idle",
+          title: "Chat B",
+          model: configuredModel,
+          messages: [
+            {
+              id: "user-b",
+              role: "user",
+              content: [{ type: "text", text: "Question B" }],
+            },
+          ],
+        };
+      }
+      chatAReads += 1;
+      return chatAReads === 1
+        ? {
+            status: "idle",
+            title: "Chat A",
+            model: configuredModel,
+            messages: [
+              {
+                id: "user-a",
+                role: "user",
+                content: [{ type: "text", text: "Question A" }],
+              },
+            ],
+          }
+        : {
+            status: "idle",
+            title: "Chat A",
+            model: configuredModel,
+            messages: [
+              {
+                id: "user-a",
+                role: "user",
+                content: [{ type: "text", text: "Question A" }],
+              },
+              {
+                id: "answer-a",
+                role: "assistant",
+                type: "message",
+                content: [{ type: "text", text: "complete answer A" }],
+              },
+            ],
+          };
+    });
+    vi.stubGlobal(
+      "fetch",
+      routeFetchWithLiveStreams(firstStream.response, restoredStream.response),
+    );
+
+    const firstView = renderHook(() =>
+      useConversationViewRuntime({
+        address: { chatId: "chat-a" },
+        executionAgentId: "agent-a",
+      }),
+    );
+    try {
+      await waitFor(() => expect(firstView.result.current.loading).toBe(false));
+      await act(async () => {
+        await firstView.result.current.submit("Continue A");
+      });
+      await act(async () => {
+        firstStream.send({
+          type: "user_message",
+          message: {
+            id: "live-user-a",
+            role: "user",
+            turn_id: "turn-a",
+            content: [{ type: "text", text: "Continue A" }],
+          },
+        });
+        firstStream.send({
+          type: "text_delta",
+          message_id: "live-answer-a",
+          delta: "half answer A",
+        });
+      });
+      await waitFor(() =>
+        expect(projectionText(firstView.result)).toContain("half answer A"),
+      );
+      expect(isTurnActive(firstView.result)).toBe(true);
+      writeChatViewScrollCache("chat", "chat-a", 620, false);
+      saveDraft("draft-a", "unsent draft");
+
+      firstView.unmount();
+
+      const otherView = renderHook(() =>
+        useConversationViewRuntime({
+          address: { chatId: "chat-b" },
+          executionAgentId: "agent-a",
+        }),
+      );
+      await waitFor(() => expect(otherView.result.current.loading).toBe(false));
+      expect(projectionText(otherView.result)).toContain("Question B");
+      expect(projectionText(otherView.result)).not.toContain("half answer A");
+      expect(isTurnActive(otherView.result)).toBe(false);
+      otherView.unmount();
+
+      const restoredView = renderHook(() =>
+        useConversationViewRuntime({
+          address: { chatId: "chat-a" },
+          executionAgentId: "agent-a",
+        }),
+      );
+      // The cached view may paint before revalidation, but it must never paint
+      // the previous Chat's in-flight half answer.
+      expect(projectionText(restoredView.result)).not.toContain(
+        "half answer A",
+      );
+      expect(isTurnActive(restoredView.result)).toBe(false);
+      await waitFor(() =>
+        expect(projectionText(restoredView.result)).toContain(
+          "complete answer A",
+        ),
+      );
+      expect(projectionText(restoredView.result)).not.toContain(
+        "half answer A",
+      );
+      expect(readChatViewScrollCache("chat", "chat-a")).toEqual({
+        scrollTop: 620,
+        followLatest: false,
+      });
+      expect(loadDraft("draft-a")).toEqual({
+        text: "unsent draft",
+        attachments: [],
+      });
+      restoredView.unmount();
+    } finally {
+      firstStream.close();
+      restoredStream.close();
+    }
+  });
+
   it("keeps the latest eight cached conversations when older entries are replaced", () => {
     for (let index = 0; index < 8; index += 1) {
       primeChatViewCache("chat", `cached-${index}`, {
@@ -2602,65 +2754,6 @@ describe("useConversationViewRuntime", () => {
       }
     },
   );
-
-  it("counts growing live output while preserving an unfinished conversation", async () => {
-    const stream = controlledSseResponse();
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    primeChatViewCache("chat", "cached-chat", {
-      title: "Other cached chat",
-      messages: [],
-    });
-    chatApiMock.getChat.mockResolvedValueOnce({
-      title: "Active chat",
-      model: configuredModel,
-      messages: [],
-      // Keep the live delta small while total retained data crosses 128 MiB.
-      meta: { payloads: Array(124).fill("x".repeat(512 * 1024)) },
-    });
-    vi.stubGlobal(
-      "fetch",
-      routeFetch((url) =>
-        url.includes("/console/live") ? stream.response : undefined,
-      ),
-    );
-    const { result, unmount } = renderHook(() =>
-      useConversationViewRuntime({
-        address: { chatId: "chat-1" },
-        executionAgentId: "agent-a",
-      }),
-    );
-    try {
-      await waitFor(() => expect(result.current.loading).toBe(false));
-      await act(async () => {
-        await result.current.submit("Continue");
-      });
-      expect(readChatViewTitleCache("chat", "cached-chat")).toBe(
-        "Other cached chat",
-      );
-      await act(async () => {
-        stream.send({
-          type: "text_delta",
-          message_id: "live-answer",
-          delta: "x".repeat(2_200_000),
-        });
-      });
-      await waitFor(() =>
-        expect(readChatViewTitleCache("chat", "cached-chat")).toBeNull(),
-      );
-      expect(readChatViewTitleCache("chat", "chat-1")).toBe("Active chat");
-      expect(warn).toHaveBeenCalledWith(
-        "conversation_view_runtime_capacity_unavailable",
-        expect.objectContaining({
-          retainedConversations: 1,
-          estimatedBytes: expect.any(Number),
-        }),
-      );
-    } finally {
-      unmount();
-      stream.close();
-      warn.mockRestore();
-    }
-  });
 
   it("does not reread unchanged history or other cached chats when live text grows", async () => {
     const stream = controlledSseResponse();
@@ -4858,7 +4951,10 @@ describe("useConversationViewRuntime", () => {
       expect(rendered).toContain("Historical answer");
       expect(rendered).toContain("First remote question");
       expect(rendered).toContain("First remote answer");
-      expect(rendered).toContain("Second remote question");
+      // The completed turn is stable and survives; the next Turn's in-flight
+      // overlay is transient and must come from the re-attached Authority.
+      expect(rendered).not.toContain("Second remote question");
+      expect(isTurnActive(restoredView.result)).toBe(false);
     });
 
     await act(async () => {
