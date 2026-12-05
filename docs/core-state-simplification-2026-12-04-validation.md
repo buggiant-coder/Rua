@@ -4,7 +4,7 @@
 - featId：`feat-61-combined-acceptance`（R18）
 - 分支：`worktree-feat-61-combined-acceptance`
 - 实施基线：`3fa58dcdca51d639533795e95ff771cfd6074c58`（`docs(core-state): record Chat config, authority adoption and provider simplification decisions`）
-- 实现范围：`3fa58dc..main` 的 18 个 first-parent 合并（R01–R17 的 17 个实施票 + 中途新增的 `feat-63-console-test-matchers`）
+- 实现范围：`3fa58dc..main` 的 **19** 个 first-parent 合并（R01–R17 的 17 个实施票 + 中途新增的 `feat-63-console-test-matchers` + 验收修复 `feat-65-batch-acceptance-fixes`）
 - 计量工具：`.scratch/code-simplification-2026-12-02/measurements/count_loc.py`（上一批冻结口径，从 git revision 读取，测试路径与 Rust `#[cfg(test)]` 单列）
 - 本报告提交：以 `git log -1 -- docs/core-state-simplification-2026-12-04-validation.md` 为准
 - feat-65 修复实现：`9867d7dd66db97744592fa4b522fb24b24cc99a9`（已确认是 main 祖先）
@@ -18,7 +18,7 @@
 
 1. **用户故事覆盖**：US01–US44、US46、US48 有自动化测试证据；**US45 未完成**（桌面 draft E2E 已由 feat-65 修复为 4/4，但仍有 3 个基线既有 e2e 失败与 1 个既有抖动，Android 未执行）；**US47 未达成**（整批生产 SLOC 实测为净增，见 §4）。
 2. **删除清单**：17 个实施切片均记录了实际退出项，逐项对应 commit，见 §3。
-3. **净减**：生产 SLOC `458,428 → 458,783`，**净增 +355**；测试 SLOC `425,472 → 427,184`，+1,712。结构删除票合计 **−1,417**，正确性/能力切片合计 **+1,772**（其中用户逐条批准的例外为 feat-44/52/56/62，合计 +747；feat-53 在 R10 预算内 +34；feat-51/54/55 合计 +991 不在已列例外或预算清单内）。**按 BRIEF 的“整批生产必须净减少”，本批未达成。**
+3. **净减**：生产 SLOC `458,428 → 458,833`，**净增 +405**；测试 SLOC `425,472 → 427,279`，+1,807。结构删除票合计 **−1,417**，正确性/能力切片合计 **+1,822**（其中用户逐条批准的例外为 feat-44/52/56/62 +747、feat-65 +50；feat-53 在 R10 预算内 +34；feat-51/54/55 合计 +991 不在已列例外或预算清单内）。**按 BRIEF 的“整批生产必须净减少”，本批未达成。**
 4. **最终门禁**：`release-gate.sh --ref 3fa58dc` 结果 6/10 通过；`touched-clippy-and-tests` 因离线 registry 缺包、`desktop-release-contract`/`android-release-contract` 为本机环境/脚本既有问题。`cargo fmt` 在本批修复后仍有 16 个失败文件，**全部是基线既有**；本批新增（含 feat-65 与 D4-1 授权变更）已清零（见 §5.7）。
 5. **本票发现的问题与处理（feat-65 修复后）**：
    - **D1（已修复）**：`console/e2e/agent-draft-lifecycle.spec.ts` 4 个场景在 feat-46 后失败；feat-65 改为受理后经 live 推送 canonical `user_message`。修复前 4 failed → 修复后 **4 passed**。
@@ -37,7 +37,7 @@ git log --oneline --merges 3fa58dc..HEAD | wc -l
 # 18
 ```
 
-18 个合并（按时间顺序）：
+19 个合并（按时间顺序）：
 
 | # | commit | 分支/切片 |
 |---:|---|---|
@@ -59,6 +59,7 @@ git log --oneline --merges 3fa58dc..HEAD | wc -l
 | 16 | `f0224b1` | feat-64-approval-receipts-v2（R15，替代 feat-58） |
 | 17 | `c1ef7eb` | feat-59-search-history-window（R16） |
 | 18 | `fd53fc6` | feat-60-chat-storage-fields（R17） |
+| 19 | `00b3d8f` | feat-65-batch-acceptance-fixes（验收修复） |
 
 ### 1.2 口径
 
@@ -68,6 +69,7 @@ git log --oneline --merges 3fa58dc..HEAD | wc -l
 - 文件移动/重命名按删除 + 新增；本批没有用移动制造净减。
 - **重要口径说明**：历史上引用的 `feat-45 ≈ −1208` 等数字是 `git diff --numstat` 的物理行（含注释/空行/测试），**不是 SLOC**，勿与本报告表格混用。本报告统一使用 `count_loc.py`。
 - **另一条方法学说明**：判断“折行是否纯格式”不能用 `git diff -w` 为空——`-w` 逐行忽略空白，行合并会改变行边界。应使用“剔除全部空白后的内容哈希一致”（见 §5.7 的 D4-1）。
+- **净减快照硬规则（下一批复用）**：净减快照必须取**最终交付 HEAD**；若中途合并了修复票，必须把修复票计入逐 feat 分项，否则分项之和与快照差必然不匹配。
 
 ### 1.3 基线/最终快照
 
@@ -77,18 +79,22 @@ python3 .scratch/code-simplification-2026-12-02/measurements/count_loc.py --repo
 ```
 
 ```text
-baseline 3fa58dc: production_sloc 458,428  test_sloc 425,472  target_files 3,350
-HEAD:             production_sloc 458,783  test_sloc 427,184  target_files 3,343
-变化:             production +355            test +1,712
+baseline 3fa58dc:      production_sloc 458,428  test_sloc 425,472  target_files 3,350
+merge tip 00b3d8f:     production_sloc 458,833  test_sloc 427,280  target_files 3,343
+delivered HEAD d888e24: production_sloc 458,833  test_sloc 427,279  target_files 3,343
+变化（3fa58dc→d888e24）: production +405            test +1,807
 ```
+
+> 交付 HEAD 是 `d888e24`（`00b3d8f` + 本票 docs/commit）。`d888e24` 的 D4-1 fmt-only 变更把两行合并为一行，使测试 SLOC 相对 `00b3d8f` 再 **−1**；生产不变。
 
 ### 1.4 逐票差值方法
 
 对每个合并 `M`，取 first-parent `P`，分别统计 `P` 与 `M` 的生产/测试 SLOC，差值为该切片的变化：
 
 ```text
-Σ per-merge production = +355 = 458,783 − 458,428
-Σ per-merge test       = +1,712 = 427,184 − 425,472
+Σ per-merge production = +405 = 458,833 − 458,428
+Σ per-merge test       = +1,808 = 427,280 − 425,472   （19 个 merge 到 00b3d8f）
+交付 HEAD d888e24 测试 = 427,279 = 427,280 − 1（D4-1 fmt-only 合并两行）
 ```
 
 两条等式精确相等，说明逐票分项与整批快照没有漏算、重复或跨切片重叠加总。
@@ -145,7 +151,7 @@ HEAD:             production_sloc 458,783  test_sloc 427,184  target_files 3,343
 | US44 保留 `turn_index` 权威/水位/Agent 切换历史 | R17 feat-60 | `crates/rua-session/tests/all/message_log_turn_index.rs`、`saved_conversation_search.rs`、`session_store_resilience.rs` | PASS |
 | US45 桌面 + Android 实际组合验证 | R18 feat-61（本票） | 桌面 Playwright：10 passed / 7 failed（4 例本批引入 D1，3 例基线既有）；Android：未执行（无设备，见 §6） | FAIL |
 | US46 只维护当前格式/协议，不迁移旧数据 | R05 feat-48；R06 feat-49；R07 feat-62；R17 feat-60 | 删除预览协议、Provider 注册/实例表、旧本地读改写、旧投影字段；`git diff 3fa58dc..HEAD` 无迁移/双读双写代码 | PASS |
-| US47 每切片说明删除项，整批生产实测净减少 | R18 feat-61 | 删除清单见 §3；生产 SLOC **+355**，未净减少（§4） | FAIL |
+| US47 每切片说明删除项，整批生产实测净减少 | R18 feat-61 | 删除清单见 §3；交付 HEAD 生产 SLOC **+405**，未净减少（§4） | FAIL |
 | US48 调用方经少量明确入口，旧旁路退出 | R04/R05/R06；R08 | 删除 `propagate_source_configuration`、预览/应用双入口、Provider `register`/`router`；`adopt_authority_at_target` 单一接管入口 | PASS |
 
 ### 2.1 引用自查记录（2026-12-05）
@@ -194,14 +200,14 @@ HEAD:             production_sloc 458,783  test_sloc 427,184  target_files 3,343
 
 ### 4.1 快照对照
 
-| 指标 | 基线 `3fa58dc` | 最终 HEAD | 变化 |
+| 指标 | 基线 `3fa58dc` | 交付 HEAD `d888e24` | 变化 |
 |---|---:|---:|---:|
-| 生产 SLOC | 458,428 | 458,783 | **+355** |
-| 测试 SLOC | 425,472 | 427,184 | +1,712 |
-| 总 SLOC | 883,900 | 885,967 | +2,067 |
+| 生产 SLOC | 458,428 | 458,833 | **+405** |
+| 测试 SLOC | 425,472 | 427,279 | +1,807 |
+| 总 SLOC | 883,900 | 886,112 | +2,212 |
 | 目标源文件数 | 3,350 | 3,343 | −7 |
 
-> 结论：**整批生产 SLOC 未净减少（+355）**。按 BRIEF/EVL 原条件，US47 与“整批生产必须净减少”未达成；本报告如实记录，不通过调整口径凑数。
+> 结论：**整批生产 SLOC 未净减少（+405）**。按 BRIEF/EVL 原条件，US47 与“整批生产必须净减少”未达成；本报告如实记录，不通过调整口径凑数。
 
 ### 4.2 逐 feat 分项（first-parent parent→merge，SLOC）
 
@@ -225,14 +231,19 @@ HEAD:             production_sloc 458,783  test_sloc 427,184  target_files 3,343
 | `f0224b1` | feat-64 approval-receipts-v2 | −12 | +323 |
 | `c1ef7eb` | feat-59 search-history-window | −25 | +113 |
 | `fd53fc6` | feat-60 chat-storage-fields | −116 | +77 |
-| **合计** | | **+355** | **+1,712** |
+| `00b3d8f` | feat-65 batch-acceptance-fixes（验收修复） | **+50** | **+96** |
+| **19 个 merge 合计** | | **+405** | **+1,808** |
+| 交付 HEAD `d888e24` | `00b3d8f` + D4-1 fmt-only | 0 | −1 |
+| **最终合计** | | **+405** | **+1,807** |
+
+> 校验：`Σ merge 生产 +405 = 458,833 − 458,428`；`Σ merge 测试 +1,808 = 427,280 − 425,472`；交付 HEAD 测试 `427,279 = 427,280 − 1`（D4-1 合并两行）。**19 项分项之和与快照差一致。**
 
 ### 4.3 结构分类（必须分开看）
 
 **A. 删除收益（8 个结构删除票）**：feat-45 −502、feat-47 −322、feat-48 −313、feat-49 −100、feat-57 −11、feat-59 −25、feat-60 −116、feat-64 −12 = **−1,401**。
-另 feat-46（受理语义整改）生产 −16。全部负向合计 **−1,417**。
+另 feat-46（受理语义整改）生产 −16。全部负向合计 **−1,417**（feat-65 的 fmt-only 变更不影响生产 SLOC，故该合计不变）。
 
-**B. 正确性/能力切片的新增**：feat-44 +11、feat-51 +511、feat-52 +293、feat-53 +34、feat-54 +418、feat-55 +62、feat-56 +203、feat-62 +240 = **+1,772**；feat-63 生产 0。
+**B. 正确性/能力切片的新增**：feat-44 +11、feat-51 +511、feat-52 +293、feat-53 +34、feat-54 +418、feat-55 +62、feat-56 +203、feat-62 +240、**feat-65 +50** = **+1,822**；feat-63 生产 0。
 
 其中：
 
@@ -243,26 +254,37 @@ HEAD:             production_sloc 458,783  test_sloc 427,184  target_files 3,343
 | 预算内正常 | feat-62 | +240 | R07 预算 ≤300 |
 | 用户批准例外 | feat-52 | +293 | 超出 R09 预算 200 共 +93；已批准为例外 |
 | 用户批准例外 | feat-56 | +203 | 原要求净减，已批准为例外 |
+| **PM 授权的验收修复** | feat-65 | **+50** | local-conflict-first precheck + e2e fixture；计入正确性成本，不是删除收益 |
 | **未列入已批准例外/预算** | feat-51 / feat-54 / feat-55 | **+511 / +418 / +62（合计 +991）** | 需 PM/用户确认其“局部净增说明与预算” |
 
-> 一句话结论：本批 = **删除收益 1,401 + feat-46 受理整改 16 + 正确性/能力新增 1,772 → 净 +355**。这是“删减 + 为 Authority/Provider 正确性投入”的结构，不是单纯的缩减失败，但**不是 BRIEF 要求的整批生产净减少**。PM 要求先按 A 的诚实口径呈现，最终由用户裁决。
+> 一句话结论：本批 = **删除收益 1,401 + feat-46 受理整改 16 + 正确性/能力新增 1,822 → 净 +405**。这是“删减 + 为 Authority/Provider 正确性投入”的结构，不是单纯的缩减失败，但**不是 BRIEF 要求的整批生产净减少**。PM 要求按诚实口径呈现，最终由用户裁决。
 
-### 4.4 测试 SLOC +1,712 的构成（不是把生产搬进测试）
+### 4.4 测试 SLOC +1,807 的构成（不是把生产搬进测试）
 
-按 `git diff --name-status 3fa58dc..HEAD` 分类，逐个文件统计测试 SLOC：
+按 `git diff --name-status 3fa58dc..d888e24` 分类，逐个文件统计测试 SLOC：
 
 | 类型 | 文件数 | 基线测试 SLOC | HEAD 测试 SLOC | 变化 |
 |---|---:|---:|---:|---:|
-| 新增测试路径文件（A） | 5 | 0 | 1,420 | +1,420 |
-| 修改测试路径文件（M） | 72 | 92,240 | 93,859 | +1,619 |
+| 新增测试路径文件（A） | 5 | 0 | 1,411 | +1,411 |
+| 修改测试路径文件（M） | 74 | 92,503 | 94,226 | +1,723 |
 | 删除测试路径文件（D） | 6 | 1,342 | 0 | −1,342 |
 | Rust `src/` 内联 `#[cfg(test)]`（仅 `crates/rua-agent/src/runtime/mod.rs`） | 1 | 19 | 34 | +15 |
-| **合计** | | | | **+1,712** |
+| **合计** | | | | **+1,807** |
 
-- 5 个新增测试文件：`retry_behavior_tests.rs`（+525）、`contract_providers/config_call_data.rs`（+352）、`conversationActivityConvergence.test.ts`（+330）、`consoleSubscription.test.ts`（+117）、`unit_server/adopt_receipt_epoch.rs`（+96）。
+- 5 个新增测试文件：`retry_behavior_tests.rs`（+525）、`contract_providers/config_call_data.rs`（+343）、`conversationActivityConvergence.test.ts`（+330）、`consoleSubscription.test.ts`（+117）、`unit_server/adopt_receipt_epoch.rs`（+96）。
 - 最大改写：`useConversationViewRuntime.test.ts` +472、`provider_adapter.rs` +418、`OwnedChatPage.test.tsx` +293。
+- feat-65 的 e2e fixture/断言改动计入 M 类（合计 +96 测试行），不是生产代码搬移。
 - 生产代碼进入测试目录的唯一可见项是 `rua-agent/src/runtime/mod.rs` 的内联测试 +15；其余生产文件没有“生产减少、测试等额增加”的搬移迹象。
 - 删除测试主要是旧机制测试：`retry_selfheal_tests.rs` −552、`fallback_chat_model.rs` −338、`conversationConvergence.test.ts` −330、`configurationDiff.test.ts` −61。均对应 §3 的退出机制，不是删有效行为测试。
+
+### 4.5 净减数字更正记录（保留痕迹）
+
+- **早期版本（feat-65 合并前）**曾以 `fd53fc6` 为“最终 HEAD”，得到生产 `458,783`、测试 `427,184`、**+355**。该数字已被本版取代。
+- 交付 HEAD 为 `d888e24`（= `00b3d8f` + docs/fmt-only 提交）。EVL 指出早期快照漏掉 feat-65 的合并与 +50 生产增量；更正后：
+  - 生产 `458,833`（+405）
+  - 测试 `427,279`（+1,807；merge tip `00b3d8f` 为 `427,280`，D4-1 再 −1）
+  - 合并数 19（含 feat-65）
+- 原因：早期快照取在修复票合并之前，且逐 feat 分项只覆盖 18 次合并。**净减快照必须取最终交付 HEAD；中途合并修复票必须计入逐 feat 分项。**
 
 ### 4.5 feat-63 核实
 
