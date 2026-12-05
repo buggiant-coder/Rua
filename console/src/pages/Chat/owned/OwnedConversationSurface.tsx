@@ -113,6 +113,7 @@ type OwnedConversationSurfaceProps = {
   onSubmitAccepted?: () => void;
   onHistoryChange?: (history: ChatHistory | null) => void;
   authorityPlacementDeviceId?: string | null;
+  authorityPlacementUnknown?: boolean;
   committedAuthorityPlacement?: ChatSpec["meta"] | null;
   draftExecutionPosition?: ExecutionPosition | null;
   currentDeviceId?: string | null;
@@ -611,6 +612,7 @@ export default function OwnedConversationSurface({
   onSubmitAccepted,
   onHistoryChange,
   authorityPlacementDeviceId,
+  authorityPlacementUnknown = false,
   committedAuthorityPlacement,
   draftExecutionPosition,
   currentDeviceId,
@@ -923,8 +925,6 @@ export default function OwnedConversationSurface({
             onScrollState={handleScrollState}
             onTop={loadOlderAtTop}
             onLocateTurn={runtime.locateTurn}
-            historyGap={runtime.historyGap}
-            onLoadHistoryGap={runtime.loadHistoryGap}
             initialScroll={readChatViewScrollCache(
               runtimeOwnerKey,
               conversationId,
@@ -945,6 +945,17 @@ export default function OwnedConversationSurface({
           />
         )}
       </div>
+      {runtime.located && !authorityPlacementUnknown && (
+        <button
+          type="button"
+          className="rua-history-range-gap"
+          onClick={runtime.returnToLatest}
+        >
+          {runtime.locatedHasNewerMessages
+            ? tx("chat.returnToLatestWithNew", "有新消息 · 返回最新")
+            : tx("chat.returnToLatest", "返回最新")}
+        </button>
+      )}
       {contextEditorOpen && (
         <div
           className="rua-owned-context-editor"

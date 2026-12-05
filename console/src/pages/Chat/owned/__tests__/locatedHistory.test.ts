@@ -1,5 +1,5 @@
 import { expect, it } from "vitest";
-import { historyWindowGap, joinHistoryWindow } from "../locatedHistory";
+import { joinHistoryWindow, newestMessageId } from "../locatedHistory";
 import type { ChatHistory } from "@/api/types";
 function page(start: number, end: number): ChatHistory {
   return {
@@ -25,21 +25,14 @@ it("joins overlapping windows in order while current messages remain authoritati
     page(5, 15).messages.map((m) => m.id),
   );
 });
-it("represents unloaded ranges in either direction", () => {
-  expect(historyWindowGap(page(21, 40), page(1, 10))).toMatchObject({
-    beforeMessageId: "m21",
-    count: 10,
-    beforeTurnOrdinal: 21,
-  });
-  expect(historyWindowGap(page(1, 10), page(21, 40))).toMatchObject({
-    beforeMessageId: "m21",
-    count: 10,
-    beforeTurnOrdinal: 21,
-  });
-  expect(historyWindowGap(page(11, 20), page(1, 10))).toBeNull();
-});
 it("joins a window enclosing the current range without reordering its newer suffix", () => {
   expect(
     joinHistoryWindow(page(5, 10), page(1, 15)).messages.map((m) => m.id),
   ).toEqual(page(1, 15).messages.map((m) => m.id));
+});
+it("tracks the newest message of the latest window, not the located window", () => {
+  expect(newestMessageId(page(1, 10))).toBe("m10");
+  expect(newestMessageId(page(21, 41))).toBe("m41");
+  expect(newestMessageId(null)).toBeNull();
+  expect(newestMessageId({ messages: [] })).toBeNull();
 });

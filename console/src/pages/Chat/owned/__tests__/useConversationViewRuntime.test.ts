@@ -2220,7 +2220,74 @@ describe("useConversationViewRuntime", () => {
     expect(result.current.error).toBeNull();
   });
 
-  it("locates an old turn without discarding current history and fills the intervening gap", async () => {
+  it("locates an old turn as one contiguous window without merging the latest page", async () => {
+    const page = (first: number, last: number) => ({
+      status: "idle",
+      model: configuredModel,
+      oldest_turn_ordinal: first,
+      newest_turn_ordinal: last,
+      has_more_before: first > 1,
+      messages: Array.from({ length: last - first + 1 }, (_, index) => [
+        {
+          id: "u" + (first + index),
+          turn_id: "t" + (first + index),
+          role: "user",
+          content: "Question " + (first + index),
+        },
+        {
+          id: "a" + (first + index),
+          turn_id: "t" + (first + index),
+          role: "assistant",
+          content: "Answer " + (first + index),
+        },
+      ]).flat(),
+    });
+    chatApiMock.getChat.mockResolvedValue(page(21, 40));
+    const { result } = renderHook(() =>
+      useConversationViewRuntime({
+        address: { chatId: "chat-1" },
+        executionAgentId: "agent-a",
+      }),
+    );
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    chatApiMock.getChat.mockResolvedValueOnce(page(1, 10));
+    await act(async () => {
+      await result.current.locateTurn("t5");
+    });
+    expect(chatApiMock.getChat).toHaveBeenLastCalledWith("chat-1", {
+      aroundTurnId: "t5",
+      turnLimit: 20,
+    });
+    const ids = () => result.current.projection.items.map((item) => item.id);
+    expect(ids()).toContain("u5");
+    expect(projectionText(result)).toContain("Answer 10");
+    expect(projectionText(result)).not.toContain("Answer 21");
+    expect(ids()).not.toContain("u21");
+    expect(ids()).not.toContain("u40");
+    expect(result.current.located).toBe(true);
+    expect(result.current.locatedHasNewerMessages).toBe(false);
+    // The latest page stays in its own cache instead of being merged on screen.
+    expect(
+      result.current.authoritativeHistory?.messages.filter(
+        (item) => item.role === "user",
+      ),
+    ).toHaveLength(20);
+    await act(async () => {
+      result.current.returnToLatest();
+    });
+    expect(result.current.located).toBe(false);
+    expect(ids()).toContain("u40");
+    expect(ids()).not.toContain("u5");
+  });
+
+  it("keeps live messages out of the located window and flags them as newer", async () => {
+    const live = controlledSseResponse();
+    vi.stubGlobal(
+      "fetch",
+      routeFetch((url) =>
+        url.includes("/console/live") ? live.response : undefined,
+      ),
+    );
     const page = (first: number, last: number) => ({
       status: "idle",
       model: configuredModel,
@@ -2254,28 +2321,28 @@ describe("useConversationViewRuntime", () => {
     await act(async () => {
       await result.current.locateTurn("t5");
     });
-    expect(chatApiMock.getChat).toHaveBeenLastCalledWith("chat-1", {
-      aroundTurnId: "t5",
-      turnLimit: 20,
-    });
-    expect(
-      result.current.projection.items.some((item) => item.id === "u5"),
-    ).toBe(true);
-    expect(
-      result.current.projection.items.some((item) => item.id === "u40"),
-    ).toBe(true);
-    expect(result.current.historyGap).toMatchObject({
-      beforeMessageId: "u21",
-      count: 10,
-    });
-    chatApiMock.getChat.mockResolvedValueOnce(page(1, 20));
+    const ids = () => result.current.projection.items.map((item) => item.id);
+    chatApiMock.getChat.mockResolvedValue(page(21, 41));
     await act(async () => {
-      await result.current.loadHistoryGap();
+      live.send({
+        type: "history_watermark_reached",
+        durable_sequence: 41,
+        manifest_hash: "manifest-41",
+        chat_id: "chat-1",
+      });
     });
-    expect(result.current.historyGap).toBeNull();
-    expect(
-      result.current.history?.messages.filter((item) => item.role === "user"),
-    ).toHaveLength(40);
+    await waitFor(() =>
+      expect(result.current.locatedHasNewerMessages).toBe(true),
+    );
+    expect(ids()).toContain("u5");
+    expect(ids()).not.toContain("u41");
+    await act(async () => {
+      result.current.returnToLatest();
+    });
+    await waitFor(() => expect(ids()).toContain("u41"));
+    expect(result.current.located).toBe(false);
+    expect(result.current.locatedHasNewerMessages).toBe(false);
+    live.close();
   });
 
   it("keeps already loaded older turns when a latest-page refresh arrives", async () => {
@@ -9769,6 +9836,9 @@ describe("useConversationViewRuntime", () => {
         await result.current.locateTurn("t5");
       });
       expect(JSON.stringify(result.current.projection.items)).toContain(
+        "Answer 4",
+      );
+      expect(JSON.stringify(result.current.projection.items)).not.toContain(
         "Answer 40",
       );
       chatApiMock.getChat.mockResolvedValue(page(1, 4, "after"));

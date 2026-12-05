@@ -2332,6 +2332,7 @@ export function AgentChatPage({
             onSubmitAccepted={handleSubmitAccepted}
             onHistoryChange={handleConversationHistoryChange}
             authorityPlacementDeviceId={authorityPlacementDeviceId}
+            authorityPlacementUnknown={authorityPlacementUnknown !== null}
             committedAuthorityPlacement={committedAuthorityPlacement}
             draftExecutionPosition={draftPosition}
             currentDeviceId={currentDeviceId}
