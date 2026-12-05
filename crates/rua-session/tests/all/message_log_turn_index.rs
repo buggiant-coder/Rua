@@ -207,10 +207,6 @@ async fn workspace_store_appends_complete_turn_and_reads_by_sequence_and_turn() 
     assert_eq!(loaded.message_log.latest_sequence, 2);
     assert_eq!(loaded.turn_index.latest_turn, 1);
     assert_eq!(loaded.metadata.preview.as_ref().unwrap().text, "hi");
-    assert_eq!(
-        loaded.metadata.preview.unwrap().last_message_sequence,
-        Some(2)
-    );
 
     let by_sequence = store.read_message_range("chat-1", 1, 10).await.unwrap();
     assert_messages(&by_sequence);
@@ -650,7 +646,6 @@ async fn workspace_store_does_not_reuse_sequence_when_header_watermark_lags_log(
 
     let mut stale_header = store.load_chat_header("chat-1").await.unwrap().unwrap();
     stale_header.message_log.latest_sequence = 1;
-    stale_header.message_log.allocated_sequence = 1;
     store.save_chat_header(&stale_header).await.unwrap();
     let turn_index_path = dir.path().join("chat-1/turn_index.json");
     let mut stale_index: serde_json::Value =
@@ -708,7 +703,6 @@ async fn workspace_store_repairs_legacy_reserved_sequence_gap() {
 
     let mut reserved_header = store.load_chat_header("chat-1").await.unwrap().unwrap();
     reserved_header.message_log.latest_sequence = 2;
-    reserved_header.message_log.allocated_sequence = 2;
     store.save_chat_header(&reserved_header).await.unwrap();
 
     let latest = store
@@ -735,7 +729,6 @@ async fn workspace_store_repairs_legacy_reserved_sequence_gap() {
     assert_eq!(appended.last_sequence, 2);
     let loaded = store.load_chat_header("chat-1").await.unwrap().unwrap();
     assert_eq!(loaded.message_log.latest_sequence, 2);
-    assert_eq!(loaded.message_log.allocated_sequence, 2);
     let messages = store.read_message_range("chat-1", 1, 10).await.unwrap();
     assert_eq!(
         messages
@@ -1091,4 +1084,54 @@ async fn turn_without_output_keeps_an_empty_variant_model() {
     let turn = &raw["turns"][0];
     assert_eq!(turn["assistant_response_variants"], json!([]));
     assert!(turn["selected_variant_id"].is_null());
+}
+
+#[tokio::test]
+async fn workspace_store_persists_only_consumed_header_and_turn_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkspaceSessionStore::new(dir.path());
+    store.save_chat_header(&header("chat-1")).await.unwrap();
+    store
+        .append_conversation_turn(
+            "chat-1",
+            NewConversationTurn {
+                turn_id: "turn-1".to_string(),
+                lifecycle: TurnLifecycle {
+                    user_submitted_at: "2026-06-19T00:00:01Z".to_string(),
+                    assistant_started_at: Some("2026-06-19T00:00:02Z".to_string()),
+                    assistant_completed_at: Some("2026-06-19T00:00:03Z".to_string()),
+                    status: "completed".to_string(),
+                },
+                selected_variant_id: Some("variant-1".to_string()),
+                messages: vec![
+                    message("user-1", "user", "hello"),
+                    message("assistant-1", "assistant", "hi"),
+                ],
+            },
+        )
+        .await
+        .unwrap();
+
+    let session: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("chat-1/session.json")).unwrap())
+            .unwrap();
+    assert_eq!(session["message_log"]["latest_sequence"], 2);
+    assert!(
+        session["message_log"].get("allocated_sequence").is_none(),
+        "sequence allocation has no reader; only the latest watermark is consumed: {session}"
+    );
+    assert!(
+        session["metadata"]["preview"]
+            .get("last_message_sequence")
+            .is_none(),
+        "preview sequence duplicates the message log watermark: {session}"
+    );
+
+    let turn_index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.path().join("chat-1/turn_index.json")).unwrap())
+            .unwrap();
+    assert!(
+        turn_index["turns"][0].get("token_estimate").is_none(),
+        "the persisted per-turn token estimate has no reader: {turn_index}"
+    );
 }

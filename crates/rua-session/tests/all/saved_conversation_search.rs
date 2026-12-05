@@ -24,7 +24,6 @@ fn header_for_agent(
         pinned: false,
         archived: false,
         preview: Some(ChatPreview {
-            last_message_sequence: Some(2),
             text: format!("preview for {title}"),
         }),
     });

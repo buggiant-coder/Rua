@@ -9,7 +9,6 @@ use chrono::Utc;
 use futures::stream::StreamExt;
 use rua_core::{AgentCollaborationMode, ChatAddress};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use tracing::{debug, error, warn};
 
 use rua_agent::context_manager::ContextManager;
@@ -951,46 +950,11 @@ pub async fn reconcile_orphan_in_progress_turns(
 
 #[derive(Debug, Clone, Default)]
 pub struct SessionContextSnapshot {
-    pub sys_prompt: Option<String>,
-    pub active_prompt_files: Vec<rua_config::SessionPromptFileSnapshot>,
     pub pending_action: Option<rua_config::SessionPendingActionSnapshot>,
-}
-
-pub fn build_prompt_file_snapshots(
-    workspace_dir: &Path,
-    active_prompt_files: &[String],
-) -> Vec<rua_config::SessionPromptFileSnapshot> {
-    let prompt_dir = workspace_dir.join("prompts");
-    active_prompt_files
-        .iter()
-        .map(|id| {
-            let path = prompt_dir.join(id);
-            let content_hash = std::fs::read(&path).ok().map(|bytes| {
-                let digest = Sha256::digest(&bytes);
-                hex::encode(digest)
-            });
-            rua_config::SessionPromptFileSnapshot {
-                id: id.clone(),
-                name: Path::new(id)
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(str::to_string),
-                included: content_hash.is_some(),
-                content_hash,
-                extra: serde_json::Map::new(),
-            }
-        })
-        .collect()
 }
 
 fn chat_context_snapshot_from_session(snapshot: &SessionContextSnapshot) -> ChatContextSnapshot {
     ChatContextSnapshot {
-        sys_prompt: snapshot.sys_prompt.clone(),
-        active_prompt_files: snapshot
-            .active_prompt_files
-            .iter()
-            .map(|item| serde_json::to_value(item).unwrap_or_default())
-            .collect(),
         pending_action: snapshot
             .pending_action
             .as_ref()
@@ -3895,11 +3859,7 @@ impl ConsoleChatService {
                     return;
                 }
                 };
-            let active_prompt_file_snapshots =
-                build_prompt_file_snapshots(&agent_workspace_dir, &active_prompt_files);
             let session_context_snapshot = SessionContextSnapshot {
-                sys_prompt: persisted_sys_prompt.clone(),
-                active_prompt_files: active_prompt_file_snapshots,
                 pending_action: None,
             };
             let mut submitted_user_turn: Option<AppendedSubmittedUserTurn> = None;

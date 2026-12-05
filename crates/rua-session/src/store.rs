@@ -70,8 +70,6 @@ use rua_text_search::{TextMatcher, TextSearchQuery};
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChatPreview {
     #[serde(default)]
-    pub last_message_sequence: Option<u64>,
-    #[serde(default)]
     pub text: String,
 }
 
@@ -96,8 +94,6 @@ pub struct MessageLogHeader {
     pub chunk_size: u64,
     #[serde(default)]
     pub latest_sequence: u64,
-    #[serde(default)]
-    pub allocated_sequence: u64,
 }
 
 impl Default for MessageLogHeader {
@@ -105,7 +101,6 @@ impl Default for MessageLogHeader {
         Self {
             chunk_size: default_message_chunk_size(),
             latest_sequence: 0,
-            allocated_sequence: 0,
         }
     }
 }
@@ -292,8 +287,6 @@ pub struct TurnIndexRecord {
     pub user_message_sequence: u64,
     pub first_sequence: u64,
     pub last_sequence: u64,
-    #[serde(default)]
-    pub token_estimate: u64,
     pub lifecycle: TurnLifecycle,
     #[serde(default)]
     pub selected_variant_id: Option<String>,
@@ -689,10 +682,6 @@ pub struct SavedConversationSearchHit {
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
 pub struct ChatContextSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub sys_prompt: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub active_prompt_files: Vec<Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pending_action: Option<Value>,
 }
 
@@ -701,7 +690,6 @@ pub struct ProjectionBoundary {
     pub kind: String,
     pub sequence_start: u64,
     pub turn_start_ordinal: u64,
-    pub created_at: String,
 }
 
 use crate::AGENT_SWITCH_EVENTS_KEY;
@@ -1629,7 +1617,6 @@ impl WorkspaceSessionStore {
             kind: "clear".to_string(),
             sequence_start: active_latest_sequence.saturating_add(1).max(1),
             turn_start_ordinal: active_latest_turn.saturating_add(1).max(1),
-            created_at: chrono::Utc::now().to_rfc3339(),
         });
         self.save_chat_header(&header).await?;
         Ok(true)
@@ -4361,7 +4348,6 @@ impl WorkspaceSessionStore {
             user_message_sequence,
             first_sequence,
             last_sequence,
-            token_estimate: estimate_message_tokens(&entries).max(1),
             lifecycle: turn.lifecycle,
             selected_variant_id: assistant_response_variants
                 .last()
@@ -4375,13 +4361,9 @@ impl WorkspaceSessionStore {
         self.save_turn_index(chat_id, &index).await?;
 
         header.message_log.latest_sequence = last_sequence;
-        header.message_log.allocated_sequence = last_sequence;
         header.turn_index.latest_turn = record.ordinal;
         if let Some(preview) = entries.iter().rev().find_map(message_preview_text) {
-            header.metadata.preview = Some(ChatPreview {
-                last_message_sequence: Some(last_sequence),
-                text: preview,
-            });
+            header.metadata.preview = Some(ChatPreview { text: preview });
         }
         if let Some(last_activity_at) = entries.last().map(|entry| entry.created_at.clone()) {
             header.metadata.last_activity_at = last_activity_at;
@@ -4863,10 +4845,6 @@ impl WorkspaceSessionStore {
             .await?;
         let turn = &mut index.turns[turn_position];
         turn.last_sequence = last_sequence;
-        turn.token_estimate = turn
-            .token_estimate
-            .saturating_add(estimate_message_tokens(&entries))
-            .max(1);
         if !options.preserve_lifecycle {
             let lifecycle = lifecycle.ok_or_else(|| rua_core::RuaError::Io {
                 message: format!(
@@ -4924,12 +4902,8 @@ impl WorkspaceSessionStore {
         self.save_turn_index(chat_id, &index).await?;
 
         header.message_log.latest_sequence = last_sequence;
-        header.message_log.allocated_sequence = last_sequence;
         if let Some(preview) = entries.iter().rev().find_map(message_preview_text) {
-            header.metadata.preview = Some(ChatPreview {
-                last_message_sequence: Some(last_sequence),
-                text: preview,
-            });
+            header.metadata.preview = Some(ChatPreview { text: preview });
         }
         if let Some(last_activity_at) = entries.last().map(|entry| entry.created_at.clone()) {
             header.metadata.last_activity_at = last_activity_at;
@@ -5200,10 +5174,8 @@ impl WorkspaceSessionStore {
             .into_iter()
             .next()
         {
-            header.metadata.preview = message_preview_text(&message).map(|text| ChatPreview {
-                last_message_sequence: Some(active.last_sequence),
-                text,
-            });
+            header.metadata.preview =
+                message_preview_text(&message).map(|text| ChatPreview { text });
             header.metadata.last_activity_at = message.created_at;
         }
         self.save_chat_header(&header).await?;
