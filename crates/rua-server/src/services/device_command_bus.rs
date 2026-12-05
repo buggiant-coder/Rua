@@ -4413,9 +4413,34 @@ pub async fn deliver_conversation_authority_adopt_via_session(
     )
     .await?
     {
-        DeviceCommandResponse::ConversationAuthorityAdopt { response } => Ok(response),
+        DeviceCommandResponse::ConversationAuthorityAdopt { response } => {
+            validate_conversation_authority_adopt_receipt(command, &response)?;
+            Ok(response)
+        }
         response => unexpected_response(response, "Conversation Authority adoption"),
     }
+}
+
+/// An adoption receipt is evidence only for the adoption that was sent. It must
+/// echo the command, land on the selected target and carry the Epoch the target
+/// minted *above* the Epoch this controller observed. A replayed or late receipt
+/// for an older Epoch leaves the outcome unconfirmed instead of being applied.
+pub fn validate_conversation_authority_adopt_receipt(
+    command: &ConversationAuthorityAdoptDeviceCommand,
+    response: &ConversationAuthorityAdoptDeviceResponse,
+) -> Result<(), DeviceCommandDeliveryError> {
+    if response.command_id == command.command_id
+        && response.target_device_id == command.target_device_id
+        && response.address == command.address
+        && response.placement.device_id == command.target_device_id
+        && response.placement.authority_epoch > command.expected_authority_epoch
+    {
+        return Ok(());
+    }
+    Err(DeviceCommandDeliveryError::OutcomeUnconfirmed(format!(
+        "Conversation Authority adoption receipt did not confirm the requested Epoch (expected > {}, got {} on {})",
+        command.expected_authority_epoch, response.placement.authority_epoch, response.placement.device_id
+    )))
 }
 
 pub fn spawn_conversation_authority_supersession(
