@@ -1478,4 +1478,40 @@ describe("owned conversation stream adapter", () => {
 
     expect(chunks).toEqual([]);
   });
+
+  it("keeps a session-level acceptance identity empty, not a fake delivery id", () => {
+    const event = parseConversationStreamChunk(
+      JSON.stringify({
+        type: "device_delivery_accepted",
+        chat_id: "chat-1",
+        target_device_id: "phone",
+        device_delivery_sequence: 1,
+      }),
+    );
+
+    expect(event.kind).toBe("device_delivery_accepted");
+    if (event.kind !== "device_delivery_accepted") return;
+    expect(event.deviceDeliveryId).toBeNull();
+    expect(event.chatId).toBe("chat-1");
+  });
+
+  it("carries the authority epoch of a live activity gap", () => {
+    const event = parseConversationStreamChunk(
+      JSON.stringify({
+        type: "history_refresh_required",
+        reason: "live_activity_gap",
+        chat_id: "chat-1",
+        authority_epoch: "0000000000000000000000000000000000000002",
+        requested_after_sequence: 3,
+        first_available_sequence: 12,
+      }),
+    );
+
+    expect(event.kind).toBe("history_refresh_required");
+    if (event.kind !== "history_refresh_required") return;
+    expect(event.chatId).toBe("chat-1");
+    expect(event.authorityEpoch).toBe(
+      "0000000000000000000000000000000000000002",
+    );
+  });
 });

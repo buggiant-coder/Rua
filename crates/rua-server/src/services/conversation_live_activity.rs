@@ -221,16 +221,25 @@ impl ConversationLiveActivity {
     }
 
     async fn local_is_current_authority(&self, address: &ChatAddress) -> bool {
+        self.local_authority_epoch(address).await.is_some()
+    }
+
+    /// Epoch of the placement this device currently holds for the Chat. `None`
+    /// means this process is not the local authority and must not emit gaps.
+    async fn local_authority_epoch(
+        &self,
+        address: &ChatAddress,
+    ) -> Option<ConversationAuthorityEpoch> {
         let scope = rua_core::ChatStore::resolve(&self.data_dir, address.clone());
-        let Some(local_device_id) = current_sync_device_id(&self.sync_device) else {
-            return false;
-        };
+        let local_device_id = current_sync_device_id(&self.sync_device)?;
         crate::services::conversation_authority_target::load_chat_authority_placement_target(
             scope.root(),
             address.chat_id().as_str(),
         )
         .await
-        .is_ok_and(|placement| placement.device_id == local_device_id)
+        .ok()
+        .filter(|placement| placement.device_id == local_device_id)
+        .map(|placement| placement.authority_epoch)
     }
 
     async fn remote_discovery_stream(
@@ -607,6 +616,9 @@ async fn active_stream_broadcast_live_stream(
                                         ..
                                     } = &frame
                                     {
+                                        // A conversation-level gap carries no
+                                        // delivery id; it still falls through to
+                                        // the shared history catch-up below.
                                         if !device_delivery_id.is_empty() {
                                             recover_terminal_after_replay_gap(
                                                 Arc::clone(&sync_node_for_terminal),
@@ -932,7 +944,17 @@ async fn forward_live_activity_frame(
                 first_available_seq,
                 "active stream broadcast replay gap; falling back to final snapshot sync"
             );
-            true
+            send_live_payload(
+                out_tx,
+                gap_history_refresh_payload(
+                    context.address,
+                    Some(context.expected_authority_epoch),
+                    requested_after_seq,
+                    first_available_seq,
+                )
+                .to_string(),
+            )
+            .await
         }
         ActiveStreamBroadcastFrame::Done { .. } => {
             clear_live_activity_authority(
@@ -1233,9 +1255,9 @@ async fn forward_local_broadcast_frame(
     frame: ActiveStreamBroadcastFrame,
     out_tx: &tokio::sync::mpsc::Sender<std::result::Result<String, Infallible>>,
 ) -> bool {
-    if !activity.local_is_current_authority(address).await {
+    let Some(authority_epoch) = activity.local_authority_epoch(address).await else {
         return true;
-    }
+    };
     match frame {
         ActiveStreamBroadcastFrame::Event { payload, .. } => {
             send_live_payload(out_tx, payload).await
@@ -1247,8 +1269,13 @@ async fn forward_local_broadcast_frame(
         } => {
             send_live_payload(
                 out_tx,
-                history_refresh_required_payload(address, requested_after_seq, first_available_seq)
-                    .to_string(),
+                gap_history_refresh_payload(
+                    address,
+                    Some(authority_epoch),
+                    requested_after_seq,
+                    first_available_seq,
+                )
+                .to_string(),
             )
             .await
         }
@@ -1271,6 +1298,29 @@ pub fn history_refresh_required_payload(
         "requested_after_sequence": requested_after_sequence,
         "first_available_sequence": first_available_sequence,
     })
+}
+
+/// One history catch-up payload for every replay gap. The authority Epoch is
+/// bound here so the viewer can discard a catch-up that no longer matches the
+/// placement the gap was raised under.
+fn gap_history_refresh_payload(
+    address: &ChatAddress,
+    authority_epoch: Option<ConversationAuthorityEpoch>,
+    requested_after_sequence: u64,
+    first_available_sequence: u64,
+) -> serde_json::Value {
+    let mut payload = history_refresh_required_payload(
+        address,
+        requested_after_sequence,
+        first_available_sequence,
+    );
+    if let (Some(epoch), Some(object)) = (authority_epoch, payload.as_object_mut()) {
+        object.insert(
+            "authority_epoch".to_string(),
+            serde_json::Value::String(epoch.to_string()),
+        );
+    }
+    payload
 }
 
 fn spawn_control_forwarder(

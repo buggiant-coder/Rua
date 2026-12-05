@@ -6,9 +6,15 @@ import type {
   Message,
 } from "@/api/types";
 import {
+  ConversationConvergence,
   deriveTurnActivity,
+  gapResultIsStale,
   reconcileStableConversationHistory,
 } from "../conversationStateConvergence";
+import {
+  initialConversationStreamFold,
+  type ConversationStreamEvent,
+} from "../stream";
 
 const authorityEpoch = "0000019fb6ed2d0100000000df92900d9e76431f";
 
@@ -395,5 +401,127 @@ describe("conversationStateConvergence", () => {
       },
     );
     expect(deriveTurnActivity(merged).kind).toBe("active");
+  });
+});
+
+function gapContext() {
+  return {
+    fold: initialConversationStreamFold,
+    user: null,
+    hasOverlay: false,
+    currentDeviceId: "device-local",
+  };
+}
+
+const gapIdentity = {
+  chatId: "chat-1",
+  authorityEpoch: "0000000000000000000000000000000000000002",
+  connectionIdentity: "conn-1",
+};
+
+describe("conversation gap catch-up", () => {
+  const localGap: ConversationStreamEvent = {
+    kind: "history_refresh_required",
+    reason: "live_activity_gap",
+    chatId: "chat-1",
+    authorityEpoch: "0000000000000000000000000000000000000002",
+    requestedAfterSequence: 3,
+    firstAvailableSequence: 12,
+    raw: {},
+  };
+  const remoteSessionGap: ConversationStreamEvent = {
+    kind: "device_delivery_accepted",
+    chatId: "chat-1",
+    deviceDeliveryId: null,
+    targetDeviceId: null,
+    deviceDeliverySequence: 0,
+    raw: {},
+  };
+
+  it.each([
+    ["local broadcast", localGap],
+    ["remote authority", remoteSessionGap],
+  ])(
+    "routes a %s gap through the one conversation-level catch-up",
+    (_label, event) => {
+      const view = new ConversationConvergence("chat:chat-1");
+      const update = view
+        .openActivity("chat-1", null, "conn-1")
+        .consume(event, gapContext())!;
+
+      expect(update.refreshHistory).toBe(true);
+      expect(update.gap).toMatchObject({
+        chatId: "chat-1",
+        connectionIdentity: "conn-1",
+        deliveryId: null,
+      });
+      const decision = view.applyGapRecovery(update.gap!, gapIdentity);
+      expect(decision.kind).toBe("catch_up");
+    },
+  );
+
+  it("discards a gap that belongs to another Chat", () => {
+    const view = new ConversationConvergence("chat:chat-1");
+    const decision = view.applyGapRecovery(
+      {
+        chatId: "chat-2",
+        authorityEpoch: null,
+        connectionIdentity: null,
+        deliveryId: null,
+      },
+      gapIdentity,
+    );
+    expect(decision).toEqual({ kind: "discard", reason: "chat_mismatch" });
+    expect(view.lastGapDiscard?.reason).toBe("chat_mismatch");
+  });
+
+  it("discards a gap from a stale authority epoch", () => {
+    const view = new ConversationConvergence("chat:chat-1");
+    const decision = view.applyGapRecovery(
+      {
+        chatId: "chat-1",
+        authorityEpoch: "0000000000000000000000000000000000000001",
+        connectionIdentity: null,
+        deliveryId: null,
+      },
+      gapIdentity,
+    );
+    expect(decision).toEqual({
+      kind: "discard",
+      reason: "authority_epoch_mismatch",
+    });
+  });
+
+  it("discards a gap from another connection", () => {
+    const view = new ConversationConvergence("chat:chat-1");
+    const update = view
+      .openActivity("chat-1", null, "conn-0")
+      .consume(remoteSessionGap, gapContext())!;
+    const decision = view.applyGapRecovery(update.gap!, gapIdentity);
+    expect(decision).toEqual({
+      kind: "discard",
+      reason: "connection_mismatch",
+    });
+  });
+
+  it("drops a catch-up result older than the epoch that raised the gap", () => {
+    const gap = {
+      chatId: "chat-1",
+      authorityEpoch: "0000000000000000000000000000000000000002",
+      connectionIdentity: "conn-1",
+      deliveryId: null,
+    };
+    expect(
+      gapResultIsStale(gap, "0000000000000000000000000000000000000001"),
+    ).toBe(true);
+    expect(
+      gapResultIsStale(gap, "0000000000000000000000000000000000000003"),
+    ).toBe(false);
+    expect(
+      gapResultIsStale(
+        { ...gap, authorityEpoch: null },
+        "0000000000000000000000000000000000000001",
+      ),
+    ).toBe(false);
   });
 });
