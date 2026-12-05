@@ -1,13 +1,20 @@
-import { subscribeConsoleResponse } from "./consoleSubscription";
+import {
+  subscribeConsoleResponse,
+  type ConsoleSubscriptionState,
+} from "./consoleSubscription";
 
 export function subscribeJsonLines({
   path,
   onMessage,
   onConnected,
+  signal,
+  onStateChange,
 }: {
   path: string;
   onMessage: (message: unknown) => void;
   onConnected?: (reconnected: boolean) => void;
+  signal?: AbortSignal;
+  onStateChange?: (state: ConsoleSubscriptionState) => void;
 }): { reconnect: () => void; stop: () => void } {
   return subscribeConsoleResponse(
     path,
@@ -54,5 +61,6 @@ export function subscribeJsonLines({
         reader.releaseLock();
       }
     },
+    { signal, onStateChange },
   );
 }
