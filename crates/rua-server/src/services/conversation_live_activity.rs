@@ -718,12 +718,36 @@ struct RemoteHistoryHydrationParams {
     out_tx: tokio::sync::mpsc::Sender<std::result::Result<String, Infallible>>,
 }
 
-struct LiveActivityFrameContext<'a> {
+// Test seam: integration tests construct this to drive the remote authority
+// frame forwarder. Not a product API; revisit if the live-activity forwarder
+// is restructured.
+#[doc(hidden)]
+pub struct LiveActivityFrameContext<'a> {
     address: &'a ChatAddress,
     execution_agent_id: &'a str,
     authority_device_id: Option<&'a str>,
     expected_authority_epoch: ConversationAuthorityEpoch,
     authorities: Option<&'a LiveActivityAuthorityMap>,
+}
+
+#[doc(hidden)]
+impl<'a> LiveActivityFrameContext<'a> {
+    /// Test seam: build a Chat-scoped remote authority context without exposing
+    /// the internal authority map. Not a product API.
+    pub fn for_test(
+        address: &'a ChatAddress,
+        execution_agent_id: &'a str,
+        authority_device_id: Option<&'a str>,
+        expected_authority_epoch: ConversationAuthorityEpoch,
+    ) -> Self {
+        Self {
+            address,
+            execution_agent_id,
+            authority_device_id,
+            expected_authority_epoch,
+            authorities: None,
+        }
+    }
 }
 
 fn spawn_remote_history_hydration(params: RemoteHistoryHydrationParams) {
@@ -840,7 +864,10 @@ async fn fetch_remote_history_requirement(
     Ok(response.manifest)
 }
 
-async fn forward_live_activity_frame(
+// Test seam: see `LiveActivityFrameContext`. Signature and behaviour are the
+// production forwarder's; only visibility is widened for integration tests.
+#[doc(hidden)]
+pub async fn forward_live_activity_frame(
     frame: ActiveStreamBroadcastFrame,
     out_tx: &tokio::sync::mpsc::Sender<std::result::Result<String, Infallible>>,
     context: LiveActivityFrameContext<'_>,

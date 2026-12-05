@@ -16,7 +16,10 @@ use rua_server::services::console_chat::{materialize_targeted_chat, CONSOLE_CHAN
 use rua_server::services::conversation_authority_placement::{
     ConversationAuthorityEpoch, ConversationAuthorityPlacement,
 };
-use rua_server::services::conversation_live_activity::ConversationLiveActivity;
+use rua_server::services::conversation_live_activity::{
+    forward_live_activity_frame, history_refresh_required_payload, ConversationLiveActivity,
+    LiveActivityFrameContext,
+};
 use rua_server::services::device_context::current_sync_device_id;
 use rua_server::streaming::{Priority, StreamKey};
 use rua_server::AppState;
@@ -1532,5 +1535,123 @@ fn live_route_recovery_has_no_feature_owned_exponential_retry() {
         !source.contains("fetch_remote_control_snapshot")
             && !source.contains("ConversationControlDeviceAction::View"),
         "opening remote Live must receive its initial Control View from the Live logical stream, not a separate Command preflight"
+    );
+}
+
+async fn next_live_payload(
+    out_rx: &mut tokio::sync::mpsc::Receiver<std::result::Result<String, std::convert::Infallible>>,
+) -> Option<serde_json::Value> {
+    let item = tokio::time::timeout(Duration::from_millis(200), out_rx.recv())
+        .await
+        .ok()??
+        .ok()?;
+    Some(serde_json::from_str(&item).expect("live activity payload JSON"))
+}
+
+#[tokio::test]
+async fn remote_authority_gap_forwards_history_refresh_with_bound_epoch() {
+    let address = ChatAddress::new(CHAT_ID);
+    let expected_epoch = epoch(4);
+
+    // Both a delivery-scoped and a conversation-level gap (empty delivery id)
+    // must produce the same catch-up request.
+    for delivery_id in ["delivery-1", ""] {
+        let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
+        let delivered = forward_live_activity_frame(
+            ActiveStreamBroadcastFrame::Gap {
+                device_delivery_id: delivery_id.to_string(),
+                requested_after_seq: 3,
+                first_available_seq: 11,
+            },
+            &out_tx,
+            LiveActivityFrameContext::for_test(
+                &address,
+                "default",
+                Some("authority-device"),
+                expected_epoch,
+            ),
+            |_| {},
+        )
+        .await;
+
+        assert!(delivered, "gap delivery {delivery_id:?} stays attached");
+        let payload = next_live_payload(&mut out_rx)
+            .await
+            .expect("remote gap must emit a catch-up payload");
+        assert_eq!(payload["type"], "history_refresh_required");
+        assert_eq!(payload["reason"], "live_activity_gap");
+        assert_eq!(payload["chat_id"], CHAT_ID);
+        assert_eq!(payload["requested_after_sequence"], 3);
+        assert_eq!(payload["first_available_sequence"], 11);
+        assert_eq!(
+            payload["authority_epoch"],
+            expected_epoch.to_string(),
+            "the payload must be fenced to the observed authority Epoch"
+        );
+        assert!(
+            out_rx.try_recv().is_err(),
+            "one gap must emit exactly one catch-up payload"
+        );
+    }
+}
+
+#[tokio::test]
+async fn foreign_chat_catchup_frame_is_dropped_without_payload() {
+    let address = ChatAddress::new(CHAT_ID);
+    let foreign = ChatAddress::new(DRAFT_CHAT_ID);
+    let epoch = epoch(4);
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
+
+    let delivered = forward_live_activity_frame(
+        ActiveStreamBroadcastFrame::Event {
+            device_delivery_id: "turn-stream".to_string(),
+            owner: ActiveStreamOwner::chat(foreign.clone()),
+            authority_epoch: Some(epoch),
+            seq: 1,
+            payload: history_refresh_required_payload(&foreign, 1, 5).to_string(),
+        },
+        &out_tx,
+        LiveActivityFrameContext::for_test(&address, "default", None, epoch),
+        |_| {},
+    )
+    .await;
+
+    assert!(delivered, "foreign frames are ignored, not fatal");
+    assert!(
+        next_live_payload(&mut out_rx).await.is_none(),
+        "another Chat's catch-up payload must never reach this view"
+    );
+}
+
+#[tokio::test]
+async fn stale_authority_epoch_catchup_frame_is_dropped_without_payload() {
+    let address = ChatAddress::new(CHAT_ID);
+    let current_epoch = epoch(4);
+    let stale_epoch = epoch(3);
+    let (out_tx, mut out_rx) = tokio::sync::mpsc::channel(8);
+
+    let delivered = forward_live_activity_frame(
+        ActiveStreamBroadcastFrame::Event {
+            device_delivery_id: "turn-stream".to_string(),
+            owner: ActiveStreamOwner::chat(address.clone()),
+            authority_epoch: Some(stale_epoch),
+            seq: 1,
+            payload: history_refresh_required_payload(&address, 1, 5).to_string(),
+        },
+        &out_tx,
+        LiveActivityFrameContext::for_test(
+            &address,
+            "default",
+            Some("authority-device"),
+            current_epoch,
+        ),
+        |_| {},
+    )
+    .await;
+
+    assert!(delivered, "stale frames are ignored, not fatal");
+    assert!(
+        next_live_payload(&mut out_rx).await.is_none(),
+        "a catch-up bound to a stale authority Epoch must be dropped"
     );
 }
