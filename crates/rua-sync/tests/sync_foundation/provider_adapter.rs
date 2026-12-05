@@ -46,6 +46,16 @@ fn provider_config(id: &str, name: &str, api_key: &str) -> serde_json::Value {
     })
 }
 
+fn read_record_kind(path: &std::path::Path) -> Option<String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    value
+        .get(rua_provider::PROVIDER_RECORD_FIELD)?
+        .get("kind")?
+        .as_str()
+        .map(str::to_string)
+}
+
 fn provider_config_with_parity_fields(id: &str, name: &str, api_key: &str) -> serde_json::Value {
     let mut value = provider_config(id, name, api_key);
     let obj = value.as_object_mut().unwrap();
@@ -296,7 +306,11 @@ async fn delete_provider_removes_file_and_commits_tombstone() {
     let result = registry.apply_change(&change, &merge_store).await.unwrap();
 
     assert_eq!(result.status, RegistryApplyStatus::Applied);
-    assert!(!path.exists());
+    assert_eq!(
+        read_record_kind(&path).as_deref(),
+        Some("delete"),
+        "the delete fact must be written into the provider document itself"
+    );
     assert!(
         rua_provider::ProviderConfigLoader::new(secret.path())
             .load_provider("custom")
@@ -378,7 +392,7 @@ async fn duplicate_provider_delete_is_idempotent() {
 
     assert_eq!(first.status, RegistryApplyStatus::Applied);
     assert_eq!(second.status, RegistryApplyStatus::AlreadyApplied);
-    assert!(!path.exists());
+    assert_eq!(read_record_kind(&path).as_deref(), Some("delete"));
 }
 
 #[tokio::test]
@@ -617,5 +631,466 @@ fn helper_changes_use_provider_domain_and_do_not_embed_provider_id_in_op_id() {
     assert_eq!(
         ProviderSecretSyncAdapter::delete_change("op", "openai", "device-a", hlc(20)).kind,
         PROVIDER_SECRET_KIND_DELETE
+    );
+}
+
+fn loader_config(id: &str, name: &str, api_key: &str) -> rua_provider::ProviderConfig {
+    serde_json::from_value(provider_config(id, name, api_key)).expect("provider config fixture")
+}
+
+fn assert_hlc_matches(hlc: HlcTimestamp, revision: rua_provider::ProviderRevision) {
+    assert_eq!(hlc.wall_ms, revision.wall_ms);
+    assert_eq!(hlc.counter, revision.counter);
+}
+
+#[tokio::test]
+async fn commit_binds_version_and_inverted_publication_keeps_the_newer_value() {
+    let secret_a = tempfile::tempdir().unwrap();
+    let loader_a = rua_provider::ProviderConfigLoader::new(secret_a.path());
+
+    let older = loader_config("custom", "Older", "older-secret");
+    let newer = loader_config("custom", "Newer", "newer-secret");
+
+    let commit_older = loader_a
+        .save_provider_committed(&older)
+        .await
+        .expect("first commit");
+    let commit_newer = loader_a
+        .save_provider_committed(&newer)
+        .await
+        .expect("second commit");
+
+    assert!(!commit_older.deleted);
+    assert!(!commit_newer.deleted);
+    assert!(
+        commit_newer.revision > commit_older.revision,
+        "consecutive commits must bind strictly increasing versions: {:?} vs {:?}",
+        commit_older.revision,
+        commit_newer.revision
+    );
+
+    // Publication payloads are captured at commit time; appending them out of
+    // order must not let the older value win on the receiving device.
+    let older_change = ProviderSecretSyncAdapter::upsert_change(
+        "op-provider-older",
+        "custom",
+        provider_config("custom", "Older", "older-secret"),
+        "device-a",
+        ProviderSecretSyncAdapter::hlc_from_revision(commit_older.revision, "device-a"),
+    );
+    let newer_change = ProviderSecretSyncAdapter::upsert_change(
+        "op-provider-newer",
+        "custom",
+        provider_config("custom", "Newer", "newer-secret"),
+        "device-a",
+        ProviderSecretSyncAdapter::hlc_from_revision(commit_newer.revision, "device-a"),
+    );
+
+    let secret_b = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+    let (registry_b, _) = registry_with_adapter(secret_b.path()).await;
+
+    let applied = registry_b
+        .apply_change(&newer_change, &merge_store)
+        .await
+        .unwrap();
+    assert_eq!(applied.status, RegistryApplyStatus::Applied);
+
+    let stale = registry_b
+        .apply_change(&older_change, &merge_store)
+        .await
+        .unwrap();
+    assert_eq!(
+        stale.status,
+        RegistryApplyStatus::Skipped,
+        "an older publication must not overwrite a newer committed value"
+    );
+
+    let resolved = rua_provider::ProviderConfigLoader::new(secret_b.path())
+        .load_provider("custom")
+        .await
+        .expect("newer value stays readable");
+    assert_eq!(resolved.name, "Newer");
+    assert_eq!(resolved.api_key, "newer-secret");
+}
+
+#[tokio::test]
+async fn delete_commit_exports_tombstone_with_its_version_and_restore_follows() {
+    let secret = tempfile::tempdir().unwrap();
+    let loader = rua_provider::ProviderConfigLoader::new(secret.path());
+    let adapter = ProviderSecretSyncAdapter::new(secret.path().to_path_buf(), "device-a");
+
+    let created = loader
+        .save_provider_committed(&loader_config("custom", "Custom", "sk-secret"))
+        .await
+        .expect("create commit");
+    let deleted = loader
+        .delete_provider_committed("custom")
+        .await
+        .expect("delete commit");
+
+    assert!(deleted.deleted);
+    assert!(
+        deleted.revision > created.revision,
+        "the delete fact must carry a version newer than the value it removes"
+    );
+    assert_eq!(
+        read_record_kind(&provider_path(secret.path(), "custom")).as_deref(),
+        Some("delete")
+    );
+
+    let exported = adapter.export_records().await.expect("export tombstone");
+    let tombstone = exported
+        .iter()
+        .find(|change| change.record_id == "custom")
+        .expect("an explicit delete fact survives the removed file");
+    assert_eq!(tombstone.kind, PROVIDER_SECRET_KIND_DELETE);
+    assert_hlc_matches(tombstone.hlc, deleted.revision);
+
+    let restored = loader
+        .save_provider_committed(&loader_config("custom", "Restored", "sk-again"))
+        .await
+        .expect("restore commit");
+    assert!(restored.revision > deleted.revision);
+
+    let exported = adapter.export_records().await.expect("export restore");
+    let live = exported
+        .iter()
+        .find(|change| change.record_id == "custom")
+        .expect("restored provider is exported again");
+    assert_eq!(live.kind, PROVIDER_SECRET_KIND_SNAPSHOT);
+    assert_hlc_matches(live.hlc, restored.revision);
+    assert_eq!(live.payload["name"], "Restored");
+}
+
+#[tokio::test]
+async fn received_revision_is_reexported_verbatim() {
+    let secret = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+    let (registry, adapter) = registry_with_adapter(secret.path()).await;
+
+    let remote = ProviderSecretSyncAdapter::upsert_change(
+        "op-provider-remote",
+        "custom",
+        provider_config("custom", "Remote", "remote-secret"),
+        "device-a",
+        hlc(4242),
+    );
+    registry
+        .apply_change(&remote, &merge_store)
+        .await
+        .expect("apply remote change");
+
+    let exported = adapter.export_records().await.expect("re-export");
+    let record = exported
+        .iter()
+        .find(|change| change.record_id == "custom")
+        .expect("received provider is re-exported");
+    assert_eq!(
+        record.hlc,
+        hlc(4242),
+        "re-export must carry the received version instead of stamping a new local one"
+    );
+    assert_eq!(record.kind, PROVIDER_SECRET_KIND_SNAPSHOT);
+}
+
+#[tokio::test]
+async fn stale_upsert_cannot_resurrect_deleted_provider() {
+    let secret = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+    let (registry, _) = registry_with_adapter(secret.path()).await;
+
+    let path = provider_path(secret.path(), "custom");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&provider_config("custom", "Custom", "sk-secret")).unwrap(),
+    )
+    .unwrap();
+
+    let delete =
+        ProviderSecretSyncAdapter::delete_change("op-delete-first", "custom", "device-a", hlc(200));
+    let deleted = registry.apply_change(&delete, &merge_store).await.unwrap();
+    assert_eq!(deleted.status, RegistryApplyStatus::Applied);
+
+    let stale_upsert = ProviderSecretSyncAdapter::upsert_change(
+        "op-stale-upsert",
+        "custom",
+        provider_config("custom", "Resurrected", "stale-secret"),
+        "device-a",
+        hlc(100),
+    );
+    let result = registry
+        .apply_change(&stale_upsert, &merge_store)
+        .await
+        .unwrap();
+
+    assert_eq!(result.status, RegistryApplyStatus::Skipped);
+    assert_eq!(
+        read_record_kind(&path).as_deref(),
+        Some("delete"),
+        "a stale modification must not overwrite the tombstone"
+    );
+    assert!(
+        rua_provider::ProviderConfigLoader::new(secret.path())
+            .load_provider("custom")
+            .await
+            .is_err(),
+        "a stale modification must not resurrect a deleted provider"
+    );
+    let cursor = merge_store
+        .get_record_cursor("provider_secret:custom")
+        .unwrap()
+        .unwrap();
+    assert_eq!(cursor.state, RecordState::Tombstoned);
+}
+
+#[tokio::test]
+async fn invalid_inbound_payload_fails_without_advancing_cursor() {
+    let secret = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+    let (registry, _) = registry_with_adapter(secret.path()).await;
+
+    let mut invalid = provider_config("custom", "Invalid", "sk-secret");
+    invalid["chat_model"] = serde_json::json!("DefinitelyNotAProviderProtocol");
+
+    let change = ProviderSecretSyncAdapter::upsert_change(
+        "op-invalid-payload",
+        "custom",
+        invalid,
+        "device-a",
+        hlc(50),
+    );
+    let err = registry
+        .apply_change(&change, &merge_store)
+        .await
+        .expect_err("invalid provider config must not report applied");
+    assert!(
+        err.to_string().contains("unknown chat_model type"),
+        "unexpected error: {err}"
+    );
+    assert!(!provider_path(secret.path(), "custom").exists());
+    assert!(
+        merge_store
+            .get_record_cursor("provider_secret:custom")
+            .unwrap()
+            .is_none(),
+        "a rejected inbound change must not advance the cursor"
+    );
+    assert!(
+        !merge_store.has_applied_op("op-invalid-payload").unwrap(),
+        "a rejected inbound change must stay retryable"
+    );
+}
+
+#[tokio::test]
+async fn simultaneous_edits_converge_on_the_higher_committed_version() {
+    let secret_a = tempfile::tempdir().unwrap();
+    let secret_b = tempfile::tempdir().unwrap();
+    let merge_a = tempfile::tempdir().unwrap();
+    let merge_b = tempfile::tempdir().unwrap();
+    let store_a = MergeStore::open(merge_a.path()).unwrap();
+    let store_b = MergeStore::open(merge_b.path()).unwrap();
+    let (registry_a, _) = registry_with_adapter(secret_a.path()).await;
+    let (registry_b, _) = registry_with_adapter(secret_b.path()).await;
+
+    let loader_a = rua_provider::ProviderConfigLoader::new(secret_a.path());
+    let loader_b = rua_provider::ProviderConfigLoader::new(secret_b.path());
+
+    let older = loader_a
+        .save_provider_committed(&loader_config("custom", "From A", "secret-a"))
+        .await
+        .expect("device A commit");
+    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    let newer = loader_b
+        .save_provider_committed(&loader_config("custom", "From B", "secret-b"))
+        .await
+        .expect("device B commit");
+    assert!(newer.revision > older.revision);
+
+    let from_a = ProviderSecretSyncAdapter::upsert_change(
+        "op-from-a",
+        "custom",
+        provider_config("custom", "From A", "secret-a"),
+        "device-a",
+        ProviderSecretSyncAdapter::hlc_from_revision(older.revision, "device-a"),
+    );
+    let from_b = ProviderSecretSyncAdapter::upsert_change(
+        "op-from-b",
+        "custom",
+        provider_config("custom", "From B", "secret-b"),
+        "device-b",
+        ProviderSecretSyncAdapter::hlc_from_revision(newer.revision, "device-b"),
+    );
+
+    registry_a.apply_change(&from_b, &store_a).await.unwrap();
+    registry_b.apply_change(&from_a, &store_b).await.unwrap();
+
+    let a = loader_a.load_provider("custom").await.expect("device A value");
+    let b = loader_b.load_provider("custom").await.expect("device B value");
+    assert_eq!(
+        a.name, b.name,
+        "both devices must converge on the same committed value"
+    );
+    assert_eq!(a.name, "From B");
+}
+
+#[tokio::test]
+async fn tombstone_only_record_reads_as_deleted_and_exports_its_revision() {
+    let secret = tempfile::tempdir().unwrap();
+    let (_registry, adapter) = registry_with_adapter(secret.path()).await;
+
+    let path = provider_path(secret.path(), "custom");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(
+        &path,
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "_rua_record": {
+                "kind": "delete",
+                "revision": { "wall_ms": 777, "counter": 3 }
+            }
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    assert!(
+        rua_provider::ProviderConfigLoader::new(secret.path())
+            .load_provider("custom")
+            .await
+            .is_err(),
+        "a tombstone-only record must not resolve as a configuration"
+    );
+    let exported = adapter.export_records().await.expect("export tombstone");
+    let tombstone = exported
+        .iter()
+        .find(|change| change.record_id == "custom")
+        .expect("tombstone-only record exports a delete fact");
+    assert_eq!(tombstone.kind, PROVIDER_SECRET_KIND_DELETE);
+    assert_eq!(tombstone.hlc.wall_ms, 777);
+    assert_eq!(tombstone.hlc.counter, 3);
+}
+
+#[tokio::test]
+async fn absent_provider_file_produces_no_delete_fact() {
+    let secret = tempfile::tempdir().unwrap();
+    let loader = rua_provider::ProviderConfigLoader::new(secret.path());
+    let (_registry, adapter) = registry_with_adapter(secret.path()).await;
+
+    // Never existed: nothing to export, and certainly no delete.
+    assert!(adapter
+        .export_records()
+        .await
+        .expect("empty export")
+        .is_empty());
+
+    // Externally removed without ever being deleted through the store: the
+    // missing file is not proof of a delete.
+    loader
+        .save_provider_committed(&loader_config("custom", "Custom", "sk-secret"))
+        .await
+        .expect("commit");
+    std::fs::remove_file(provider_path(secret.path(), "custom")).expect("external removal");
+    let exported = adapter.export_records().await.expect("export after removal");
+    assert!(
+        exported
+            .iter()
+            .all(|change| change.record_id != "custom"),
+        "a missing file must not be exported as a delete fact"
+    );
+}
+
+#[tokio::test]
+async fn concurrent_reads_see_either_old_or_new_complete_record() {
+    let secret = tempfile::tempdir().unwrap();
+    let loader = rua_provider::ProviderConfigLoader::new(secret.path());
+    loader
+        .save_provider_committed(&loader_config("custom", "Saved A", "secret-a"))
+        .await
+        .expect("seed commit");
+
+    let writer_loader = rua_provider::ProviderConfigLoader::new(secret.path());
+    let writer = tokio::spawn(async move {
+        for index in 0..200 {
+            let name = if index % 2 == 0 { "Saved B" } else { "Saved A" };
+            writer_loader
+                .save_provider_committed(&loader_config("custom", name, "secret"))
+                .await
+                .expect("alternating commit");
+        }
+    });
+
+    for _ in 0..400 {
+        let config = loader
+            .load_provider("custom")
+            .await
+            .expect("an atomic replace always leaves a complete record");
+        assert!(
+            config.name == "Saved A" || config.name == "Saved B",
+            "torn read observed: {}",
+            config.name
+        );
+        assert_eq!(config.id, "custom");
+        assert!(
+            !config
+                .extra
+                .contains_key(rua_provider::PROVIDER_RECORD_FIELD),
+            "the reserved commit key must be stripped before it reaches ProviderConfig::extra"
+        );
+    }
+    writer.await.expect("writer task");
+}
+
+#[tokio::test]
+async fn tombstone_survives_roundtrip_to_another_device_without_version_regression() {
+    let secret_a = tempfile::tempdir().unwrap();
+    let secret_b = tempfile::tempdir().unwrap();
+    let merge_dir = tempfile::tempdir().unwrap();
+    let merge_store = MergeStore::open(merge_dir.path()).unwrap();
+
+    let loader_a = rua_provider::ProviderConfigLoader::new(secret_a.path());
+    let (_registry_a, adapter_a) = registry_with_adapter(secret_a.path()).await;
+    loader_a
+        .save_provider_committed(&loader_config("custom", "Custom", "sk-secret"))
+        .await
+        .expect("commit");
+    loader_a
+        .delete_provider_committed("custom")
+        .await
+        .expect("delete");
+
+    let exported = adapter_a.export_records().await.expect("export tombstone");
+    let tombstone = exported
+        .iter()
+        .find(|change| change.record_id == "custom")
+        .expect("delete fact");
+
+    let (registry_b, adapter_b) = registry_with_adapter(secret_b.path()).await;
+    let result = registry_b
+        .apply_change(tombstone, &merge_store)
+        .await
+        .expect("apply tombstone");
+    assert_eq!(result.status, RegistryApplyStatus::Applied);
+
+    assert!(
+        rua_provider::ProviderConfigLoader::new(secret_b.path())
+            .load_provider("custom")
+            .await
+            .is_err(),
+        "the imported tombstone must still read as deleted"
+    );
+    let reexported = adapter_b.export_records().await.expect("re-export tombstone");
+    let reexported = reexported
+        .iter()
+        .find(|change| change.record_id == "custom")
+        .expect("imported tombstone is re-exported");
+    assert_eq!(reexported.kind, PROVIDER_SECRET_KIND_DELETE);
+    assert_eq!(
+        reexported.hlc, tombstone.hlc,
+        "the deleted version must not move when a tombstone is re-exported"
     );
 }

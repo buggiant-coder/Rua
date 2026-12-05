@@ -8,6 +8,7 @@ use llm_multiplex::LlmError;
 
 use crate::redaction::redact_provider_secret;
 use crate::secret_field_io::ProviderStore;
+use crate::{ProviderCommit, ProviderRevision};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DefaultModel {
@@ -337,7 +338,38 @@ impl ProviderConfigLoader {
     }
 
     pub async fn save_provider(&self, config: &ProviderConfig) -> Result<(), LlmError> {
-        self.store.save(&config.id, config).await.map(|_| ())
+        self.save_provider_committed(config).await.map(|_| ())
+    }
+
+    /// Commits a provider value and returns the version assigned under the
+    /// store lock; publication must use it instead of re-reading the file.
+    pub async fn save_provider_committed(
+        &self,
+        config: &ProviderConfig,
+    ) -> Result<ProviderCommit, LlmError> {
+        self.store.save(&config.id, config).await
+    }
+
+    /// Applies an inbound record under the version the change carried.
+    pub async fn apply_synced_provider(
+        &self,
+        provider_id: &str,
+        config: Option<&ProviderConfig>,
+        revision: ProviderRevision,
+    ) -> Result<(), LlmError> {
+        self.store.apply_inbound(provider_id, config, revision).await
+    }
+
+    /// Every committed provider fact, tombstones included, with its version.
+    pub async fn snapshot_provider_commits(&self) -> Result<Vec<ProviderCommit>, LlmError> {
+        self.store.snapshot_commits().await
+    }
+
+    pub fn committed_provider_revision(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<ProviderRevision>, LlmError> {
+        self.store.committed_revision(provider_id)
     }
 
     pub async fn save_default_model(&self, active: &DefaultModel) -> Result<(), LlmError> {
@@ -354,7 +386,10 @@ impl ProviderConfigLoader {
         self.store.delete_default_model().await
     }
 
-    pub async fn delete_provider_file(&self, provider_id: &str) -> Result<(), LlmError> {
+    pub async fn delete_provider_committed(
+        &self,
+        provider_id: &str,
+    ) -> Result<ProviderCommit, LlmError> {
         self.store.delete(provider_id).await
     }
 }

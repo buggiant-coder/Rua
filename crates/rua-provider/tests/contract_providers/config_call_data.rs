@@ -328,7 +328,7 @@ async fn deleted_provider_is_unavailable_without_recovering_a_stale_instance() {
         .unwrap();
     assert!(manager.get("call-data").is_some());
 
-    loader.delete_provider_file("call-data").await.unwrap();
+    loader.delete_provider_committed("call-data").await.unwrap();
 
     assert!(manager.get("call-data").is_none());
     let error = match manager.chat_model("call-data", "some-model") {

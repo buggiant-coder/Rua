@@ -427,7 +427,7 @@ async fn cell_ingress_persists_defaults_and_preserves_explicit_settings() {
         .await
         .unwrap();
     let loaded = cells.cell("openai").read().await.unwrap().unwrap();
-    assert_eq!(updated.models[0].thinking_enabled, Some(false));
+    assert_eq!(updated.live_config().models[0].thinking_enabled, Some(false));
     assert_eq!(loaded.models[0].reasoning_effort.as_deref(), Some("high"));
 }
 

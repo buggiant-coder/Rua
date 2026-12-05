@@ -23,10 +23,6 @@ async fn export_catalog_registers_all_full_export_domains() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let data_dir = tmp.path().to_path_buf();
     let secret_dir = data_dir.join("secret");
-    let provider_manager =
-        std::sync::Arc::new(rua_provider::manager::ProviderManager::with_config_loader(
-            rua_provider::config_loader::ProviderConfigLoader::new(secret_dir.clone()),
-        ));
     let device_key = [7u8; 32];
     let blobs: rua_sync::endpoint::BlobsApiStore =
         iroh_blobs::store::mem::MemStore::default().into();
@@ -42,7 +38,6 @@ async fn export_catalog_registers_all_full_export_domains() {
         device_key,
         blobs,
         sync_key,
-        provider_manager,
         project_catalog,
     )
     .expect("export registry");
@@ -60,10 +55,6 @@ async fn apply_catalog_registers_all_inbound_apply_domains() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let data_dir = tmp.path().to_path_buf();
     let secret_dir = data_dir.join("secret");
-    let provider_manager =
-        std::sync::Arc::new(rua_provider::manager::ProviderManager::with_config_loader(
-            rua_provider::config_loader::ProviderConfigLoader::new(secret_dir.clone()),
-        ));
     let security = std::sync::Arc::new(rua_security::SecurityModule::new(
         std::sync::Arc::new(rua_security::SecurityConfigStore::new(data_dir.clone())),
         None,
@@ -81,7 +72,6 @@ async fn apply_catalog_registers_all_inbound_apply_domains() {
         secret_dir,
         "device-1".to_string(),
         device_key,
-        provider_manager,
         security,
         Some((blobs, sync_key)),
         None,

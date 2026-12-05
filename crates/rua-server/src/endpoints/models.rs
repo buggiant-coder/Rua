@@ -25,32 +25,55 @@ use crate::errors::ApiError;
 use crate::middleware::AgentExtractorContext;
 use crate::services::context_projection::context_target_band_for_model;
 use crate::state::AppState;
-use crate::sync_publication::{publish_sync_fact, SyncPublicationFact};
+use crate::sync_publication::{publish_sync_fact, PublicationResult, SyncPublicationFact};
 
-async fn publish_provider_config_committed(
+/// Publishes exactly the committed fact with its lock-assigned version; a
+/// publication failure never rolls back or hides the local commit.
+pub(crate) async fn publish_provider_commit(
     state: &AppState,
-    provider_id: impl Into<String>,
-    config: &ProviderConfig,
-) {
-    let config_val = serde_json::to_value(config).unwrap_or_default();
-    let _ = publish_sync_fact(
-        state,
-        SyncPublicationFact::ProviderConfigCommitted {
-            provider_id: provider_id.into(),
-            config: config_val,
+    commit: &rua_provider::ProviderCommit,
+) -> PublicationResult {
+    let fact = match commit.config.as_ref() {
+        Some(config) => SyncPublicationFact::ProviderConfigCommitted {
+            provider_id: commit.provider_id.clone(),
+            config: serde_json::to_value(config).unwrap_or_default(),
+            revision: commit.revision,
         },
-    )
-    .await;
+        None => SyncPublicationFact::ProviderConfigDeleted {
+            provider_id: commit.provider_id.clone(),
+            revision: commit.revision,
+        },
+    };
+    let result = publish_sync_fact(state, fact).await;
+    if result.status == crate::sync_publication::PublicationStatus::AppendFailed {
+        tracing::warn!(
+            provider_id = %commit.provider_id,
+            errors = ?result.errors,
+            "[sync-publication] provider publication failed; local commit kept"
+        );
+    }
+    result
 }
 
-async fn publish_provider_config_deleted(state: &AppState, provider_id: impl Into<String>) {
-    let _ = publish_sync_fact(
-        state,
-        SyncPublicationFact::ProviderConfigDeleted {
-            provider_id: provider_id.into(),
-        },
-    )
-    .await;
+/// Save responses report the committed revision and the publication outcome
+/// separately, so a failed publish never reads as a failed save.
+async fn provider_commit_response(
+    state: &AppState,
+    status: StatusCode,
+    commit: rua_provider::ProviderCommit,
+) -> Response {
+    let publication = publish_provider_commit(state, &commit).await;
+    let mut dto = ProviderDto::from(commit.live_config());
+    dto.extra.insert(
+        "sync".into(),
+        serde_json::json!({
+            "revision": commit.revision,
+            "revision_is_local": commit.revision.device_id.is_none(),
+            "publication": publication.status,
+            "appended": publication.appended,
+        }),
+    );
+    (status, Json(dto)).into_response()
 }
 
 #[derive(Debug, Serialize)]
@@ -356,6 +379,16 @@ async fn ensure_zero_config_free_provider(
     if provider_config_exists(state, provider_id).await? {
         return Ok(());
     }
+    if state
+        .provider_cells
+        .cell(provider_id)
+        .tombstoned()
+        .await
+        .map_err(ApiError::from)?
+    {
+        // The user deleted this provider explicitly; do not recreate it.
+        return Ok(());
+    }
     let Some(template) = state
         .provider_manager
         .list_templates()
@@ -365,12 +398,8 @@ async fn ensure_zero_config_free_provider(
         return Ok(());
     };
     let config = template.to_config();
-    state
-        .provider_cells
-        .cell(&config.id)
-        .write(config.clone())
-        .await?;
-    publish_provider_config_committed(state, config.id.clone(), &config).await;
+    let commit = state.provider_cells.cell(&config.id).write(config).await?;
+    publish_provider_commit(state, &commit).await;
     Ok(())
 }
 
@@ -892,13 +921,12 @@ async fn apply_provider_update(state: &AppState, id: &str, update: ProviderUpdat
         config.extra.insert(k, v);
     }
 
-    if let Err(e) = state.provider_cells.cell(id).write(config.clone()).await {
-        return ApiError::from(e).into_response();
-    }
+    let commit = match state.provider_cells.cell(id).write(config).await {
+        Ok(commit) => commit,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
 
-    publish_provider_config_committed(state, id.to_string(), &config).await;
-
-    (StatusCode::OK, Json(ProviderDto::from(&config))).into_response()
+    provider_commit_response(state, StatusCode::OK, commit).await
 }
 
 async fn delete_provider(
@@ -914,11 +942,12 @@ async fn delete_provider(
         Err(e) => return ApiError::from(e).into_response(),
     }
 
-    if let Err(e) = state.provider_cells.cell(&id).delete().await {
-        return ApiError::from(e).into_response();
-    }
+    let commit = match state.provider_cells.cell(&id).delete().await {
+        Ok(commit) => commit,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
 
-    publish_provider_config_deleted(&state, id.clone()).await;
+    publish_provider_commit(&state, &commit).await;
 
     let resp = DeleteProviderResponse {
         success: true,
@@ -1225,18 +1254,12 @@ async fn add_custom_provider(
     }
     config.apply_model_defaults();
 
-    if let Err(e) = state
-        .provider_cells
-        .cell(&config.id)
-        .write(config.clone())
-        .await
-    {
-        return ApiError::from(e).into_response();
-    }
+    let commit = match state.provider_cells.cell(&config.id).write(config).await {
+        Ok(commit) => commit,
+        Err(e) => return ApiError::from(e).into_response(),
+    };
 
-    publish_provider_config_committed(&state, config.id.clone(), &config).await;
-
-    (StatusCode::CREATED, Json(ProviderDto::from(&config))).into_response()
+    provider_commit_response(&state, StatusCode::CREATED, commit).await
 }
 
 async fn add_model(
@@ -1262,7 +1285,7 @@ async fn add_model(
 
     let mut new_entry = dto_model_to_loader(model);
     rua_provider::manager::apply_model_catalog_defaults_for_new_model(&mut new_entry);
-    let config = match state
+    let commit = match state
         .provider_cells
         .cell(&id)
         .update(move |maybe_existing| {
@@ -1272,13 +1295,13 @@ async fn add_model(
         })
         .await
     {
-        Ok(cfg) => cfg,
+        Ok(commit) => commit,
         Err(e) => return ApiError::from(e).into_response(),
     };
 
-    publish_provider_config_committed(&state, id.clone(), &config).await;
+    publish_provider_commit(&state, &commit).await;
 
-    (StatusCode::CREATED, Json(ProviderDto::from(&config))).into_response()
+    (StatusCode::CREATED, Json(ProviderDto::from(commit.live_config()))).into_response()
 }
 
 async fn delete_model(
@@ -1312,7 +1335,7 @@ async fn delete_model_inner(state: AppState, id: String, model_id: String) -> Re
     }
 
     let model_id_for_mutator = model_id.clone();
-    let config = match state
+    let commit = match state
         .provider_cells
         .cell(&id)
         .update(move |maybe_existing| {
@@ -1323,13 +1346,13 @@ async fn delete_model_inner(state: AppState, id: String, model_id: String) -> Re
         })
         .await
     {
-        Ok(cfg) => cfg,
+        Ok(commit) => commit,
         Err(e) => return ApiError::from(e).into_response(),
     };
 
-    publish_provider_config_committed(&state, id.clone(), &config).await;
+    publish_provider_commit(&state, &commit).await;
 
-    (StatusCode::OK, Json(ProviderDto::from(&config))).into_response()
+    (StatusCode::OK, Json(ProviderDto::from(commit.live_config()))).into_response()
 }
 
 async fn update_model_config(
@@ -1383,7 +1406,7 @@ async fn update_model_config_inner(
     let body_reasoning_effort_options = body.reasoning_effort_options.clone();
     let body_thinking_budget_range = body.thinking_budget_range;
     let body_relay_reasoning = body.relay_reasoning;
-    let config = match state
+    let commit = match state
         .provider_cells
         .cell(&id)
         .update(move |maybe_existing| {
@@ -1427,13 +1450,13 @@ async fn update_model_config_inner(
         })
         .await
     {
-        Ok(cfg) => cfg,
+        Ok(commit) => commit,
         Err(e) => return ApiError::from(e).into_response(),
     };
 
-    publish_provider_config_committed(&state, id.clone(), &config).await;
+    publish_provider_commit(&state, &commit).await;
 
-    (StatusCode::OK, Json(ProviderDto::from(&config))).into_response()
+    (StatusCode::OK, Json(ProviderDto::from(commit.live_config()))).into_response()
 }
 
 async fn list_templates(
@@ -1485,9 +1508,8 @@ async fn test_model(
                                 cfg
                             })
                             .await;
-                        if let Ok(config) = updated {
-                            publish_provider_config_committed(&state, provider_id.clone(), &config)
-                                .await;
+                        if let Ok(commit) = updated {
+                            publish_provider_commit(&state, &commit).await;
                         }
                     }
                 }
@@ -1566,8 +1588,8 @@ async fn probe_multimodal_inner(
                 cfg
             })
             .await;
-        if let Ok(config) = updated {
-            publish_provider_config_committed(&state, provider_id.clone(), &config).await;
+        if let Ok(commit) = updated {
+            publish_provider_commit(&state, &commit).await;
         }
     }
 

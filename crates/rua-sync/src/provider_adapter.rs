@@ -1,6 +1,4 @@
-use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::time::UNIX_EPOCH;
+use std::path::PathBuf;
 
 use async_trait::async_trait;
 use rand::RngCore;
@@ -9,7 +7,7 @@ use crate::hlc::HlcTimestamp;
 use crate::lww_record;
 use crate::merge_store::MergeStore;
 use crate::opaque_replica_log::SyncChange;
-use crate::sync_registry::{ApplyOutcome, DomainSyncAdapter};
+use crate::sync_registry::{sync_cursor_record_id, ApplyOutcome, DomainSyncAdapter};
 use crate::{SyncError, SyncResult};
 
 pub const PROVIDER_SECRET_DOMAIN: &str = "provider_secret";
@@ -32,19 +30,6 @@ impl ProviderSecretSyncAdapter {
             device_id: device_id.into(),
             local_secret_key: None,
         }
-    }
-
-    /// Transitional no-op kept only so `sync_domain_catalog.rs` keeps compiling
-    /// in this change. It registers nothing and triggers no reload: an inbound
-    /// change writes configuration, and the next execution resolves from it.
-    ///
-    /// The call sites in `crates/rua-server/src/sync_domain_catalog.rs` and this
-    /// method itself must be removed by `feat-50-provider-sync-ordering`.
-    pub fn with_provider_manager(
-        self,
-        _provider_manager: Arc<rua_provider::manager::ProviderManager>,
-    ) -> Self {
-        self
     }
 
     pub fn with_local_secret_key(mut self, key: [u8; 32]) -> Self {
@@ -87,65 +72,29 @@ impl ProviderSecretSyncAdapter {
         )
     }
 
+    /// HLC for a committed version: locally assigned versions take this
+    /// device's id, received ones keep the device that assigned the version.
+    pub fn hlc_from_revision(
+        revision: rua_provider::ProviderRevision,
+        device_id: &str,
+    ) -> HlcTimestamp {
+        HlcTimestamp {
+            wall_ms: revision.wall_ms,
+            counter: revision.counter,
+            device_id: revision.device_id.unwrap_or_else(|| device_bytes(device_id)),
+        }
+    }
+
     pub fn new_op_id() -> String {
         let mut bytes = [0u8; 16];
         rand::rngs::OsRng.fill_bytes(&mut bytes);
         hex::encode(bytes)
     }
 
-    fn providers_dir(&self) -> PathBuf {
-        self.secret_dir.join("providers").join("providers")
-    }
-
-    fn provider_path(&self, provider_id: &str) -> SyncResult<PathBuf> {
-        validate_provider_id(provider_id)?;
-        Ok(self.providers_dir().join(format!("{provider_id}.json")))
-    }
-
     fn provider_loader(&self) -> rua_provider::ProviderConfigLoader {
         match self.local_secret_key {
             Some(key) => rua_provider::ProviderConfigLoader::with_key(self.secret_dir.clone(), key),
             None => rua_provider::ProviderConfigLoader::new(self.secret_dir.clone()),
-        }
-    }
-
-    async fn read_local_provider_value(&self, provider_id: &str) -> SyncResult<serde_json::Value> {
-        let config = self
-            .provider_loader()
-            .load_provider(provider_id)
-            .await
-            .map_err(|e| SyncError::Store(format!("read provider {provider_id}: {e}")))?;
-        serde_json::to_value(config)
-            .map_err(|e| SyncError::Store(format!("serialize provider: {e}")))
-    }
-
-    async fn write_local_provider_value(
-        &self,
-        provider_id: &str,
-        value: &serde_json::Value,
-    ) -> SyncResult<()> {
-        let config = serde_json::from_value::<rua_provider::ProviderConfig>(value.clone())
-            .map_err(|e| SyncError::Store(format!("deserialize provider {provider_id}: {e}")))?;
-        self.provider_loader()
-            .save_provider(&config)
-            .await
-            .map_err(|e| SyncError::Store(format!("write provider {provider_id}: {e}")))
-    }
-
-    fn export_hlc(path: &Path, device_id: &str) -> HlcTimestamp {
-        let wall_ms = path
-            .metadata()
-            .and_then(|meta| meta.modified())
-            .ok()
-            .and_then(|modified| modified.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_millis() as u64)
-            .unwrap_or(0);
-        let mut device = [0u8; 8];
-        device.copy_from_slice(&blake3::hash(device_id.as_bytes()).as_bytes()[..8]);
-        HlcTimestamp {
-            wall_ms,
-            counter: 0,
-            device_id: device,
         }
     }
 
@@ -162,7 +111,40 @@ impl ProviderSecretSyncAdapter {
         );
         Ok(config)
     }
+}
 
+/// Device bytes derived from the device id so exporter and publisher agree.
+fn device_bytes(device_id: &str) -> [u8; 8] {
+    let mut bytes = [0u8; 8];
+    bytes.copy_from_slice(&blake3::hash(device_id.as_bytes()).as_bytes()[..8]);
+    bytes
+}
+
+fn revision_from_hlc(hlc: HlcTimestamp) -> rua_provider::ProviderRevision {
+    rua_provider::ProviderRevision {
+        wall_ms: hlc.wall_ms,
+        counter: hlc.counter,
+        device_id: Some(hlc.device_id),
+    }
+}
+
+/// Providers are whole-record LWW: the shared `lww_record::apply` merges live
+/// upserts as field input for other domains, so this guard rejects anything
+/// not newer than the cursor *or* the committed local version (local commits
+/// do not advance a merge cursor) before delegating.
+fn already_superseded(
+    change: &SyncChange,
+    merge_store: &MergeStore,
+    local_revision: Option<HlcTimestamp>,
+) -> SyncResult<bool> {
+    let cursor_id = sync_cursor_record_id(PROVIDER_SECRET_DOMAIN, &change.record_id);
+    let cursor_hlc = merge_store
+        .get_record_cursor(&cursor_id)?
+        .map(|cursor| cursor.hlc);
+    Ok([cursor_hlc, local_revision]
+        .into_iter()
+        .flatten()
+        .any(|known| change.hlc <= known))
 }
 
 #[async_trait]
@@ -172,34 +154,37 @@ impl DomainSyncAdapter for ProviderSecretSyncAdapter {
     }
 
     async fn export_records(&self) -> SyncResult<Vec<SyncChange>> {
-        let providers_dir = self.providers_dir();
-        if !providers_dir.is_dir() {
-            return Ok(Vec::new());
-        }
+        let commits = self
+            .provider_loader()
+            .snapshot_provider_commits()
+            .await
+            .map_err(|e| SyncError::Store(format!("export provider commits: {e}")))?;
 
-        let mut changes = Vec::new();
-        for entry in std::fs::read_dir(&providers_dir)? {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            let Some(provider_id) = path.file_stem().and_then(|stem| stem.to_str()) else {
-                continue;
+        let mut changes = Vec::with_capacity(commits.len());
+        for commit in commits {
+            validate_provider_id(&commit.provider_id)?;
+            let (kind, payload) = match commit.config {
+                None => (
+                    PROVIDER_SECRET_KIND_DELETE,
+                    serde_json::Value::Object(Default::default()),
+                ),
+                Some(config) => {
+                    let value = serde_json::to_value(&config)
+                        .map_err(|e| SyncError::Store(format!("serialize provider: {e}")))?;
+                    (PROVIDER_SECRET_KIND_SNAPSHOT, value)
+                }
             };
-            validate_provider_id(provider_id)?;
-            let config = self.read_local_provider_value(provider_id).await?;
+            let hlc = Self::hlc_from_revision(commit.revision, &self.device_id);
             changes.push(SyncChange::new(
                 Self::new_op_id(),
                 PROVIDER_SECRET_DOMAIN,
-                provider_id,
-                PROVIDER_SECRET_KIND_SNAPSHOT,
+                commit.provider_id,
+                kind,
                 self.device_id.clone(),
-                Self::export_hlc(&path, &self.device_id),
-                config,
+                hlc,
+                payload,
             ));
         }
-        changes.sort_by(|a, b| a.record_id.cmp(&b.record_id));
         Ok(changes)
     }
 
@@ -209,7 +194,21 @@ impl DomainSyncAdapter for ProviderSecretSyncAdapter {
         merge_store: &MergeStore,
     ) -> SyncResult<ApplyOutcome> {
         validate_provider_id(&change.record_id)?;
+        let loader = self.provider_loader();
+        let local_revision = loader
+            .committed_provider_revision(&change.record_id)
+            .map_err(|e| {
+                SyncError::Store(format!(
+                    "read provider {} commit version: {e}",
+                    change.record_id
+                ))
+            })?
+            .map(|revision| Self::hlc_from_revision(revision, &self.device_id));
+        if already_superseded(change, merge_store, local_revision)? {
+            return Ok(ApplyOutcome::Skipped);
+        }
 
+        let revision = revision_from_hlc(change.hlc);
         lww_record::apply(
             change,
             merge_store,
@@ -217,28 +216,54 @@ impl DomainSyncAdapter for ProviderSecretSyncAdapter {
             &change.record_id,
             |is_delete| {
                 Box::pin(async move {
-                    let path = self.provider_path(&change.record_id)?;
                     if is_delete {
-                        if path.exists() {
-                            std::fs::remove_file(&path)?;
-                        }
+                        self.provider_loader()
+                            .apply_synced_provider(&change.record_id, None, revision)
+                            .await
+                            .map_err(|e| {
+                                SyncError::Store(format!(
+                                    "delete provider {}: {e}",
+                                    change.record_id
+                                ))
+                            })?;
                         return Ok(());
                     }
 
                     // A local record that exists but cannot be read is a real
                     // failure: merging against an empty base would silently
-                    // overwrite the corrupt config and fake convergence.
-                    let local_value = if path.exists() {
-                        self.read_local_provider_value(&change.record_id).await?
-                    } else {
-                        serde_json::Value::Object(Default::default())
+                    // overwrite the corrupt config and fake convergence. A
+                    // tombstone (or an absent record) contributes no local
+                    // fields.
+                    let loader = self.provider_loader();
+                    let local_value = match loader
+                        .load_provider_opt_sync(&change.record_id)
+                        .map_err(|e| {
+                            SyncError::Store(format!(
+                                "read provider {}: {e}",
+                                change.record_id
+                            ))
+                        })? {
+                        Some(config) => serde_json::to_value(config)
+                            .map_err(|e| SyncError::Store(format!("serialize provider: {e}")))?,
+                        None => serde_json::Value::Object(Default::default()),
                     };
                     let mut merged = change.payload.clone();
                     preserve_device_local_fields(&mut merged, &local_value);
                     let localized = Self::localize_provider_config(&change.record_id, merged)?;
+                    let config = serde_json::from_value::<rua_provider::ProviderConfig>(localized)
+                        .map_err(|e| {
+                            SyncError::Store(format!(
+                                "deserialize provider {}: {e}",
+                                change.record_id
+                            ))
+                        })?;
 
-                    self.write_local_provider_value(&change.record_id, &localized)
-                        .await?;
+                    self.provider_loader()
+                        .apply_synced_provider(&change.record_id, Some(&config), revision)
+                        .await
+                        .map_err(|e| {
+                            SyncError::Store(format!("write provider {}: {e}", change.record_id))
+                        })?;
                     Ok(())
                 })
             },

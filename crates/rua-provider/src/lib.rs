@@ -38,6 +38,7 @@ pub use manager::{
 };
 pub use model_factory::ModelFactory;
 pub use redaction::redact_provider_secret;
+pub use secret_field_io::{ProviderCommit, ProviderRevision, PROVIDER_RECORD_FIELD};
 pub use resolver::{resolve_default_model, ResolvedModel, Unavailable};
 pub use retry::{RetryChatModel, RetryPolicy};
 pub use usage_recording::UsageRecordingChatModel;

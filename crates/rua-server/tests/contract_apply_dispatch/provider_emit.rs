@@ -17,7 +17,7 @@ fn provider_auto_persist_paths_publish_provider_committed_facts() {
         ),
     ] {
         assert!(
-            body.contains("publish_provider_config_committed")
+            body.contains("publish_provider_commit")
                 && !body.contains("sync_ops::emit_provider_v4_upsert"),
             "{name} must publish Provider Committed Portable Fact through the Replication Publication Seam"
         );
@@ -67,8 +67,8 @@ fn provider_write_paths_use_publication_seam() {
     ] {
         let publishes_provider_fact = body.contains("ProviderConfigCommitted")
             || body.contains("ProviderConfigDeleted")
-            || body.contains("publish_provider_config_committed")
-            || body.contains("publish_provider_config_deleted");
+            || body.contains("publish_provider_commit")
+            || body.contains("provider_commit_response");
         assert!(
             publishes_provider_fact,
             "{name} must publish a Provider fact"

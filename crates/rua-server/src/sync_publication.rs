@@ -24,9 +24,11 @@ pub enum SyncPublicationFact {
     ProviderConfigCommitted {
         provider_id: String,
         config: serde_json::Value,
+        revision: rua_provider::ProviderRevision,
     },
     ProviderConfigDeleted {
         provider_id: String,
+        revision: rua_provider::ProviderRevision,
     },
     ChatIndexUpserted {
         address: ChatAddress,
@@ -156,7 +158,8 @@ impl SyncPublicationFact {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum PublicationStatus {
     Published,
     SkippedDisabled,
