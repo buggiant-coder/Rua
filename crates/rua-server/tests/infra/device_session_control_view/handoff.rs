@@ -467,7 +467,7 @@ async fn invalid_handoff_directory_restores_the_original_authority_admission() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn offline_old_authority_cannot_be_forcefully_taken_over_by_the_target() {
+async fn offline_old_authority_is_converged_from_the_target_replica() {
     let secret = NetworkSecret::generate();
     let source = Peer::new(&secret).await;
     let target = Peer::new(&secret).await;
@@ -477,7 +477,17 @@ async fn offline_old_authority_cannot_be_forcefully_taken_over_by_the_target() {
     source.submit(&chat, "source will go offline").await;
     target.synchronize(&source).await;
     let old = target.placement(&chat).await;
+    let before = load_conversation_manifest(
+        target.state.chat_workspace().as_path(),
+        &ChatAddress::new(&chat),
+    )
+    .await
+    .unwrap()
+    .unwrap();
     source.close().await;
+
+    // The old Authority can never answer again. The selected target must adopt
+    // from the validated replica it already holds instead of waiting for it.
     let (status, body) = target
         .request(
             Method::PUT,
@@ -488,16 +498,179 @@ async fn offline_old_authority_cannot_be_forcefully_taken_over_by_the_target() {
             }),
         )
         .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let adopted = target.placement(&chat).await;
+    assert_eq!(adopted.device_id, target.device_id);
+    assert!(
+        adopted.authority_epoch > old.authority_epoch,
+        "offline adoption mints a newer epoch locally"
+    );
+    let after = load_conversation_manifest(
+        target.state.chat_workspace().as_path(),
+        &ChatAddress::new(&chat),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        after.compare(&before).matches,
+        "offline adoption preserves the committed replica history"
+    );
+
+    target
+        .submit(&chat, "the new target owns the next Turn")
+        .await;
+    assert_eq!(target.captured.requests.lock().await.len(), 1);
+    assert_eq!(
+        source.captured.requests.lock().await.len(),
+        1,
+        "the unreachable old Authority never executes another Turn"
+    );
+
+    // The old epoch is fenced: a controller still holding it cannot write.
+    let (status, body) = target
+        .request(
+            Method::POST,
+            &chat,
+            "/console/submit",
+            json!({
+                "message":"stale writer",
+                "agent_id":"default",
+                "submission_id":uuid::Uuid::new_v4().to_string(),
+                "execution_directory":{"device_id":target.device_id},
+                "expected_authority_epoch":old.authority_epoch.to_string(),
+                "model":{"provider_id":"fixture","model":"available"},
+            }),
+        )
+        .await;
     assert_ne!(status, StatusCode::OK, "{body}");
-    assert_eq!(target.placement(&chat).await, old);
-    assert_eq!(source.placement(&chat).await, old);
-    assert!(target.captured.requests.lock().await.is_empty());
-    assert!(target
-        .state
-        .conversation_authority
-        .active_turn(&ChatAddress::new(&chat))
+    assert_eq!(target.placement(&chat).await, adopted);
+    target.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn offline_adoption_converges_a_stalled_intent_and_interrupts_a_stale_turn() {
+    let secret = NetworkSecret::generate();
+    let source = Peer::new(&secret).await;
+    let target = Peer::new(&secret).await;
+    source.pair(&[&target]);
+    target.pair(&[&source]);
+    let chat = uuid::Uuid::new_v4().to_string();
+    source
+        .submit(&chat, "source will leave a running Turn")
+        .await;
+    target.synchronize(&source).await;
+    let old = target.placement(&chat).await;
+    let store = target.store();
+    let stale_started_at = (chrono::Utc::now() - chrono::Duration::hours(1)).to_rfc3339();
+    store
+        .append_conversation_turn(
+            &chat,
+            rua_session::NewConversationTurn {
+                turn_id: "detached-turn".into(),
+                lifecycle: rua_session::TurnLifecycle {
+                    user_submitted_at: stale_started_at.clone(),
+                    assistant_started_at: Some(stale_started_at.clone()),
+                    assistant_completed_at: None,
+                    status: "in_progress".into(),
+                },
+                selected_variant_id: None,
+                messages: vec![rua_session::NewConversationMessage {
+                    message_id: "detached-user".into(),
+                    role: "user".into(),
+                    created_at: stale_started_at,
+                    status: "completed".into(),
+                    content: json!([{ "type": "text", "text": "partial work" }]),
+                    provider: None,
+                    tool: None,
+                    metadata: Default::default(),
+                }],
+            },
+        )
         .await
-        .is_none());
+        .unwrap();
+    // A handoff intent that stopped advancing on the target. The old peer owns
+    // the only other copy of the journal and will never advance it.
+    std::fs::write(
+        store.chat_dir(&chat).join("local_handoff.json"),
+        serde_json::to_vec(&json!({
+            "handoff_id":"stalled-offline",
+            "chat_id":chat,
+            "old_placement":serde_json::to_value(&old).unwrap(),
+            "new_placement":serde_json::to_value(
+                rua_server::services::conversation_authority_placement::ConversationAuthorityPlacement {
+                    device_id: target.device_id.clone(),
+                    authority_epoch: rua_server::services::conversation_authority_placement::ConversationAuthorityEpoch::next_for_device(&target.device_id, Some(old.authority_epoch)),
+                    base_manifest_hash: old.base_manifest_hash.clone(),
+                }).unwrap(),
+            "requirements":{},
+            "phase":"prepared",
+            "last_transition_at":"2020-01-01T00:00:00Z",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    source.close().await;
+
+    let (status, body) = target
+        .request(
+            Method::PUT,
+            &chat,
+            "/authority-placement",
+            json!({"device_id":target.device_id}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(target.placement(&chat).await.device_id, target.device_id);
+
+    let turn = store
+        .read_turn_range(&chat, 1, usize::MAX)
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|turn| turn.turn_id == "detached-turn")
+        .expect("detached Turn survives adoption");
+    assert_eq!(
+        turn.lifecycle.status, "interrupted",
+        "a Turn whose writer is gone converges to interrupted"
+    );
+    let messages = store
+        .read_turn_messages(&chat, "detached-turn")
+        .await
+        .unwrap();
+    assert!(
+        messages.iter().any(|message| message
+            .metadata
+            .get("runtime_note")
+            .is_some_and(|note| note.to_string().contains("authority_adoption"))),
+        "the interrupted Turn carries a visible reason"
+    );
+    let handoff = store.load_chat_handoff(&chat).await.unwrap().unwrap();
+    assert_eq!(
+        handoff.phase,
+        rua_session::chat_handoff::ChatHandoffPhase::Aborted
+    );
+    assert_eq!(
+        handoff.extra["converged_reason"],
+        json!("superseded_by_authority_move"),
+        "the stalled intent no longer fences the adopted target"
+    );
+    let (status, body) = target
+        .request(
+            Method::POST,
+            &chat,
+            "/console/submit",
+            json!({
+                "message":"after offline convergence",
+                "agent_id":"default",
+                "submission_id":uuid::Uuid::new_v4().to_string(),
+                "execution_directory":{"device_id":target.device_id},
+                "model":{"provider_id":"fixture","model":"available"},
+            }),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    assert_eq!(body["accepted"], true, "{body}");
     target.close().await;
 }
 
