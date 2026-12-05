@@ -59,6 +59,8 @@ import {
 } from "@/api/chatMedia";
 import { useMediaSource } from "@/components/ImageViewer/useMediaSource";
 import {
+  AWAITING_RECEIPT_STATUS,
+  approvalReceiptFromRecord,
   approvalSnapshotForAssistant,
   dataAt,
   mergeToolMessagesForApproval,
@@ -1268,6 +1270,10 @@ function toolApprovalData(
 }
 
 function approvalStatusLabel(t: Translate, status: string): string {
+  if (status === AWAITING_RECEIPT_STATUS)
+    return t("chat.approval.status.awaitingReceipt", {
+      defaultValue: "Awaiting confirmation",
+    });
   if (status === "pending" || status === "waiting")
     return t("chat.approval.status.pending", { defaultValue: "Pending" });
   if (status === "approved")
@@ -1340,9 +1346,12 @@ function approvalStatus(msg: ConversationOutputMessage): string {
   return typeof approval.status === "string" ? approval.status : "";
 }
 
+function isWaitingApprovalStatus(status: string): boolean {
+  return ["waiting", "pending", AWAITING_RECEIPT_STATUS].includes(status);
+}
+
 function hasWaitingApproval(msg: ConversationOutputMessage): boolean {
-  const status = approvalStatus(msg);
-  return status === "waiting" || status === "pending";
+  return isWaitingApprovalStatus(approvalStatus(msg));
 }
 
 function hasRejectedApproval(msg: ConversationOutputMessage): boolean {
@@ -1767,10 +1776,10 @@ function LocalTool({
       ? approval.id
       : "";
   const approvalReason = approvalPrompt(approval);
+  const approvalReceipt = approvalReceiptFromRecord(approval);
   const readOutcome = readExecutionLabel(t, normalized, generating);
   const approvalTrigger = approvalTriggerSource(approval);
-  const approvalWaiting =
-    approvalStatus === "waiting" || approvalStatus === "pending";
+  const approvalWaiting = isWaitingApprovalStatus(approvalStatus);
   const inferredRunning =
     generating &&
     !hasPairedOutput &&
@@ -1811,7 +1820,13 @@ function LocalTool({
           <span>{getToolTitle(normalized)}</span>
           {approvalStatus && (
             <span className="rua-local-approval-status">
-              {approvalStatusLabel(t, approvalStatus)}
+              {[
+                approvalStatusLabel(t, approvalStatus),
+                approvalReceipt.decidedAt,
+                approvalReceipt.decidedBy,
+              ]
+                .filter(Boolean)
+                .join(" · ")}
             </span>
           )}
           {readOutcome && <span>{readOutcome}</span>}

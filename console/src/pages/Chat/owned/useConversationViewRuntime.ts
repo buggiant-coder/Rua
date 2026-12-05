@@ -4,7 +4,6 @@ import {
   type ApprovalRequest,
   type ApprovalReuseMatcher,
   type ApprovalSnapshot,
-  type ApprovalStatus,
 } from "@/api/modules/console";
 import { conversationApi } from "@/api/modules/conversation";
 import { chatApi } from "@/api/modules/chat";
@@ -94,6 +93,7 @@ import {
   preserveLoadedHistory,
 } from "./locatedHistory";
 import { triggerTargetedSyncCycle } from "./conversationLiveActivityViewer";
+import { applyLocalApprovalMarkers } from "./approvalViewModel";
 
 type RuntimeStatus =
   | "idle"
@@ -311,7 +311,6 @@ function useCoalescedPublisher<T>(
 export type ApproveOptions = {
   decision?: "run_once" | "allow_chat" | "allow_agent" | "reject";
   matcher?: ApprovalReuseMatcher;
-  rejectionFeedback?: string;
   acpOptionId?: string;
 };
 
@@ -1178,86 +1177,6 @@ function shouldRefreshApprovalSnapshot(
   );
 }
 
-function markApprovalDecision(
-  history: ChatHistory | null,
-  approvalRequestId: string,
-  approve: boolean,
-  options?: ApproveOptions,
-): ChatHistory | null {
-  if (!history) return history;
-  const nextStatus = approve ? "approved" : "rejected";
-
-  const decidedBy = "webui";
-  const decidedAt = new Date().toISOString();
-  const rejectionFeedback = !approve ? options?.rejectionFeedback : undefined;
-  let changed = false;
-  const messages = (history.messages || []).map((message) => {
-    const content = Array.isArray(message.content) ? message.content : [];
-    let messageChanged = false;
-    const nextContent = content.map((part) => {
-      if (!part || typeof part !== "object") return part;
-      const record = part as Record<string, unknown>;
-      const data = record.data;
-      if (!data || typeof data !== "object") return part;
-      const dataRecord = data as Record<string, unknown>;
-      const id =
-        dataRecord.approval_request_id ||
-        dataRecord.request_id ||
-        dataRecord.id;
-      if (id === approvalRequestId) {
-        messageChanged = true;
-        return {
-          ...record,
-          data: {
-            ...dataRecord,
-            status: nextStatus,
-            decided_by: decidedBy,
-            decided_at: decidedAt,
-            ...(rejectionFeedback
-              ? { rejection_feedback: rejectionFeedback }
-              : {}),
-          },
-        };
-      }
-      const approval = dataRecord.approval;
-      if (approval && typeof approval === "object") {
-        const approvalRecord = approval as Record<string, unknown>;
-        const approvalId =
-          approvalRecord.approval_request_id ||
-          approvalRecord.request_id ||
-          approvalRecord.id;
-        if (approvalId === approvalRequestId) {
-          messageChanged = true;
-          return {
-            ...record,
-            data: {
-              ...dataRecord,
-              approval: {
-                ...approvalRecord,
-                status: nextStatus,
-                decided_by: decidedBy,
-                decided_at: decidedAt,
-                ...(rejectionFeedback
-                  ? { rejection_feedback: rejectionFeedback }
-                  : {}),
-              },
-            },
-          };
-        }
-      }
-      return part;
-    });
-    if (!messageChanged) return message;
-    changed = true;
-    return {
-      ...message,
-      status: nextStatus,
-      content: nextContent,
-    };
-  });
-  return changed ? { ...history, messages } : history;
-}
-
 function textFromUserBeforeTurn(
   projection: ConversationProjection,
   turnId: string,
@@ -1415,6 +1334,10 @@ export function useConversationViewRuntime({
   const [approvalError, setApprovalError] = useState<string | null>(null);
   const approvalReadVersion = useRef(0);
   const retryInitialApprovalRead = useRef<(() => void) | null>(null);
+  // Client-only receipt markers; they never mark an approval as approved.
+  const awaitingReceiptIds = useRef(new Set<string>());
+  const acknowledgedAcpApprovalIds = useRef(new Set<string>());
+  const approvalMarkerConversation = useRef<string | null>(null);
   const [reloadKey, setReloadKey] = useState(0);
   const [selectedVariantOverrides, setSelectedVariantOverrides] = useState<
     Record<string, string>
@@ -1772,16 +1695,22 @@ export function useConversationViewRuntime({
         current() &&
         isCurrentConversation();
       try {
-        const nextApprovalSnapshot = await loadApprovalSnapshot(
+        const loadedSnapshot = await loadApprovalSnapshot(
           chatId,
           acpPermissionActive,
         );
-        if (!isCurrentRead()) return;
+        if (!isCurrentRead()) return null;
+        const nextApprovalSnapshot = applyLocalApprovalMarkers(
+          loadedSnapshot,
+          awaitingReceiptIds.current,
+          acknowledgedAcpApprovalIds.current,
+        );
         retryInitialApprovalRead.current = null;
         setApprovalSnapshot(nextApprovalSnapshot);
         setApprovalError(null);
+        return nextApprovalSnapshot;
       } catch (approvalErr) {
-        if (!isCurrentRead()) return;
+        if (!isCurrentRead()) return null;
         if (
           retryInitialApprovalRead.current &&
           approvalErr instanceof ApiRequestError &&
@@ -1791,7 +1720,7 @@ export function useConversationViewRuntime({
           )
         ) {
           retryInitialApprovalRead.current();
-          return;
+          return null;
         }
         retryInitialApprovalRead.current = null;
         setApprovalError(
@@ -1799,6 +1728,7 @@ export function useConversationViewRuntime({
             ? approvalErr.message
             : String(approvalErr),
         );
+        return null;
       }
     },
     [isCurrentConversation, acpPermissionActive],
@@ -2142,8 +2072,9 @@ export function useConversationViewRuntime({
               pendingGap = undefined;
               await refreshChatHistory(conversationId, attemptIsCurrent, gap);
             },
-            refreshApproval: () =>
-              refreshApprovalSnapshot(conversationId, attemptIsCurrent),
+            refreshApproval: async () => {
+              await refreshApprovalSnapshot(conversationId, attemptIsCurrent);
+            },
             onError: (_kind, error) => {
               if (attemptIsCurrent()) {
                 setError(
@@ -2669,6 +2600,9 @@ export function useConversationViewRuntime({
 
   useEffect(() => {
     if (!conversationId) {
+      approvalMarkerConversation.current = null;
+      awaitingReceiptIds.current.clear();
+      acknowledgedAcpApprovalIds.current.clear();
       setHistory({ status: "idle", messages: [] });
       setApprovalSnapshot({ pending: [], resolved: [] });
       setStatus("idle");
@@ -2679,6 +2613,11 @@ export function useConversationViewRuntime({
     }
     if (deferInitialAttach) {
       return;
+    }
+    if (approvalMarkerConversation.current !== conversationId) {
+      approvalMarkerConversation.current = conversationId;
+      awaitingReceiptIds.current.clear();
+      acknowledgedAcpApprovalIds.current.clear();
     }
 
     let cancelled = false;
@@ -3476,8 +3415,13 @@ export function useConversationViewRuntime({
     ) => {
       if (!conversationId || !approvalRequestId) return;
 
-      setHistory((current) =>
-        markApprovalDecision(current, approvalRequestId, approve, options),
+      awaitingReceiptIds.current.add(approvalRequestId);
+      setApprovalSnapshot((current) =>
+        applyLocalApprovalMarkers(
+          current,
+          awaitingReceiptIds.current,
+          acknowledgedAcpApprovalIds.current,
+        ),
       );
       setError(null);
 
@@ -3488,6 +3432,10 @@ export function useConversationViewRuntime({
             approvalRequestId,
             options.acpOptionId,
           );
+          // The runner acknowledged the decision: keep only a small local
+          // marker so a stale ACP snapshot cannot prompt again.
+          awaitingReceiptIds.current.delete(approvalRequestId);
+          acknowledgedAcpApprovalIds.current.add(approvalRequestId);
           setApprovalSnapshot((current) => ({
             pending: current.pending.filter(
               (request) => request.id !== approvalRequestId,
@@ -3514,39 +3462,35 @@ export function useConversationViewRuntime({
             decided_by: "webui",
           };
         }
-        await conversationApi.decideApproval(
+        const receipt = await conversationApi.decideApproval(
           conversationId,
           approvalRequestId,
           body,
         );
-        setApprovalSnapshot((current) => {
-          const pending = current.pending.filter(
-            (request) => request.id !== approvalRequestId,
-          );
-          const found = current.pending.find(
-            (request) => request.id === approvalRequestId,
-          );
-          const nextStatus: ApprovalStatus = approve ? "approved" : "rejected";
-          const resolved = found
-            ? [
-                {
-                  ...found,
-                  status: nextStatus,
-                  decided_by: "webui",
-                  decided_at: new Date().toISOString(),
-                },
-                ...current.resolved.filter(
-                  (request) => request.id !== approvalRequestId,
-                ),
-              ]
-            : current.resolved;
-          return { pending, resolved };
-        });
+        awaitingReceiptIds.current.delete(approvalRequestId);
+        setApprovalSnapshot((current) => ({
+          pending: current.pending.filter((r) => r.id !== receipt.id),
+          resolved: [
+            receipt,
+            ...current.resolved.filter((r) => r.id !== receipt.id),
+          ],
+        }));
       } catch (err) {
         setError(err instanceof Error ? err.message : String(err));
+        // The decision may still have been recorded. Re-read the authoritative
+        // snapshot instead of assuming the click approved anything.
+        const snapshot = await refreshApprovalSnapshot(
+          conversationId,
+          isCurrentConversation,
+        );
+        if (
+          snapshot?.resolved.some((request) => request.id === approvalRequestId)
+        ) {
+          awaitingReceiptIds.current.delete(approvalRequestId);
+        }
       }
     },
-    [conversationId],
+    [conversationId, isCurrentConversation, refreshApprovalSnapshot],
   );
 
   const displayHistory = useMemo(
