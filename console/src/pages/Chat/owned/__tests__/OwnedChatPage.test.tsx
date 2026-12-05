@@ -26,7 +26,6 @@ import { loader } from "../../route";
 import { readDraftChatContext } from "../../chatContext";
 import { openChatDraft, saveLastChatId } from "../../chatNavigation";
 import { save as saveDraft } from "../../drafts";
-import { conversationApi } from "@/api/modules/conversation";
 import { executionDirectoryApi } from "@/api/modules/executionDirectory";
 import { rememberProjectChat } from "@/pages/Projects/projectChatNavigation";
 import {
@@ -149,16 +148,19 @@ vi.mock("../../ModelSelector", () => ({
     chatId,
     chatModel,
     draftSelection,
+    disabled,
     onChatModelChange,
   }: {
     chatId?: string;
     chatModel?: { model?: string } | null;
     draftSelection?: boolean;
+    disabled?: boolean;
     onChatModelChange?: (model: { provider_id: string; model: string }) => void;
   }) => (
     <button
       type="button"
       data-testid="model-selector"
+      disabled={disabled}
       data-draft-selection={draftSelection ? "true" : "false"}
       onClick={() =>
         onChatModelChange?.({
@@ -185,6 +187,8 @@ vi.mock("../OwnedConversationSurface", async () => {
     activeAcpRunner,
     executionLocation,
     composerLeftTools,
+    submitDisabled,
+    submitDisabledReason,
     onSubmitAccepted,
   }: {
     address: { chatId: string };
@@ -194,6 +198,8 @@ vi.mock("../OwnedConversationSurface", async () => {
     currentDeviceId?: string | null;
     draftExecutionPosition?: { device_id: string } | null;
     activeAcpRunner?: string | null;
+    submitDisabled?: boolean;
+    submitDisabledReason?: string;
     executionLocation?: {
       devices: Array<{
         device_id: string;
@@ -240,7 +246,14 @@ vi.mock("../OwnedConversationSurface", async () => {
         : chipDevice?.friendly_name || chipDevice?.label || chipDeviceId
       : label("chat.deviceChip.unavailable");
     return (
-      <div data-testid="owned-surface" data-agent={agentId}>
+      <div
+        data-testid="owned-surface"
+        data-agent={agentId}
+        data-submit-disabled={submitDisabled ? "true" : "false"}
+        data-submit-disabled-reason={
+          submitDisabled ? submitDisabledReason ?? "" : ""
+        }
+      >
         {conversationId || "none"}
         <span
           data-testid="active-acp-runner"
@@ -3142,7 +3155,9 @@ describe("owned ChatPage route identity", () => {
       },
     });
     chatApiMock.setAuthorityPlacement.mockRejectedValueOnce(
-      new Error("Current execution device is offline"),
+      Object.assign(new Error("Current execution device is offline"), {
+        status: 409,
+      }),
     );
     renderChat("/chats/chat-1");
     fireEvent.click(screen.getByLabelText(label("common.more")));
@@ -4641,5 +4656,206 @@ describe("owned ChatPage route identity", () => {
     expect(drawerClose).toBeInTheDocument();
     expect(screen.getByText("Active chat")).toBeInTheDocument();
     expect(chatApiMock.updateChat).not.toHaveBeenCalled();
+  });
+
+  function placementEpoch(sequence: number): string {
+    return sequence.toString(16).padStart(40, "0");
+  }
+
+  function placementUnknownLabel(key: string, fallback: string): string {
+    return label(key, { defaultValue: fallback });
+  }
+
+  async function switchToRemoteAuthority() {
+    fireEvent.click(screen.getByLabelText(label("common.more")));
+    fireEvent.click(
+      await screen.findByRole("menuitem", {
+        name: new RegExp(label("chat.authorityPlacement.menu")),
+      }),
+    );
+    await screen.findByText(label("chat.authorityPlacement.title"));
+    fireEvent.click(screen.getByRole("radio", { name: /Remote device/ }));
+    fireEvent.click(screen.getByRole("button", { name: label("common.save") }));
+  }
+
+  it("pauses sending and settings while a takeover receipt is unknown, then clears on recheck", async () => {
+    chatApiMock.getChat.mockResolvedValue({
+      status: "idle",
+      messages: [],
+      meta: {
+        authority_placement: {
+          device_id: "device-current",
+          authority_epoch: placementEpoch(1),
+        },
+      },
+    });
+    chatApiMock.setAuthorityPlacement.mockRejectedValueOnce(
+      Object.assign(new Error("Authority adoption is unavailable: timed out"), {
+        status: 503,
+      }),
+    );
+
+    renderChat("/chats/chat-1");
+    await waitFor(() =>
+      expect(screen.getByTestId("owned-surface")).toHaveAttribute(
+        "data-submit-disabled",
+        "false",
+      ),
+    );
+
+    await switchToRemoteAuthority();
+
+    const unknownTitle = placementUnknownLabel(
+      "chat.authorityPlacement.resultUnknownTitle",
+      "接管结果未知",
+    );
+    expect(await screen.findByText(unknownTitle)).toBeInTheDocument();
+    expect(screen.getByTestId("owned-surface")).toHaveAttribute(
+      "data-submit-disabled",
+      "true",
+    );
+    expect(screen.getByTestId("owned-surface")).toHaveAttribute(
+      "data-submit-disabled-reason",
+      placementUnknownLabel(
+        "chat.authorityPlacement.resultUnknown",
+        "接管结果未知：已暂停发送与设置修改，请重新核对或另选一台设备。",
+      ),
+    );
+    // Settings entries are paused too.
+    expect(screen.getByTestId("model-selector")).toBeDisabled();
+
+    chatApiMock.getChat.mockResolvedValue({
+      status: "idle",
+      messages: [],
+      meta: {
+        authority_placement: {
+          device_id: "device-remote",
+          authority_epoch: placementEpoch(2),
+        },
+      },
+    });
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: placementUnknownLabel(
+          "chat.authorityPlacement.recheck",
+          "重新核对",
+        ),
+      }),
+    );
+
+    await waitFor(() =>
+      expect(screen.queryByText(unknownTitle)).not.toBeInTheDocument(),
+    );
+    expect(screen.getByTestId("owned-surface")).toHaveAttribute(
+      "data-submit-disabled",
+      "false",
+    );
+    expect(ownedSurfaceRenderMock).toHaveBeenLastCalledWith(
+      "chat-1",
+      "device-remote",
+      "device-current",
+    );
+  });
+
+  it("keeps an explicit choose-another-device exit while the takeover is unknown", async () => {
+    chatApiMock.getChat.mockResolvedValue({
+      status: "idle",
+      messages: [],
+      meta: {
+        authority_placement: {
+          device_id: "device-current",
+          authority_epoch: placementEpoch(1),
+        },
+      },
+    });
+    chatApiMock.setAuthorityPlacement.mockRejectedValueOnce(
+      Object.assign(new Error("Authority adoption is unavailable"), {
+        status: 503,
+      }),
+    );
+
+    renderChat("/chats/chat-1");
+    await waitFor(() =>
+      expect(screen.getByTestId("owned-surface")).toHaveAttribute(
+        "data-submit-disabled",
+        "false",
+      ),
+    );
+    await switchToRemoteAuthority();
+    expect(
+      await screen.findByText(
+        placementUnknownLabel(
+          "chat.authorityPlacement.resultUnknownTitle",
+          "接管结果未知",
+        ),
+      ),
+    ).toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole("button", {
+        name: placementUnknownLabel(
+          "chat.authorityPlacement.chooseAnotherDevice",
+          "另选设备",
+        ),
+      }),
+    );
+    expect(
+      await screen.findByText(label("chat.authorityPlacement.title")),
+    ).toBeInTheDocument();
+  });
+
+  it("drops a late takeover receipt that carries an older Epoch", async () => {
+    chatApiMock.getChat.mockResolvedValue({
+      status: "idle",
+      messages: [],
+      meta: {
+        authority_placement: {
+          device_id: "device-current",
+          authority_epoch: placementEpoch(5),
+        },
+      },
+    });
+    chatApiMock.setAuthorityPlacement.mockResolvedValueOnce({
+      id: "chat-1",
+      user_id: "default",
+      channel: "console",
+      created_at: null,
+      updated_at: null,
+      meta: {
+        authority_placement: {
+          device_id: "device-remote",
+          authority_epoch: placementEpoch(4),
+        },
+      },
+      model: null,
+    });
+
+    renderChat("/chats/chat-1");
+    await waitFor(() =>
+      expect(screen.getByTestId("owned-surface")).toHaveAttribute(
+        "data-submit-disabled",
+        "false",
+      ),
+    );
+    await switchToRemoteAuthority();
+
+    expect(
+      await screen.findByText(
+        placementUnknownLabel(
+          "chat.authorityPlacement.resultUnknownTitle",
+          "接管结果未知",
+        ),
+      ),
+    ).toBeInTheDocument();
+    expect(ownedSurfaceRenderMock).toHaveBeenLastCalledWith(
+      "chat-1",
+      "device-current",
+      "device-current",
+    );
+    expect(
+      screen.queryByText(
+        label("chat.authorityPlacement.cacheInvalidatedNotice"),
+      ),
+    ).not.toBeInTheDocument();
   });
 });

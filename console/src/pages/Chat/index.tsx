@@ -16,6 +16,7 @@ import { validateExecutionPosition } from "@/api/modules/executionDirectory";
 import { ChatConfigurationUpdateButton } from "./ChatConfigurationUpdateButton";
 import { androidRuntimeActions } from "@/utils/androidRuntime";
 import {
+  AlertTriangle,
   FolderPlus,
   ListTodo,
   MessageSquarePlus,
@@ -131,14 +132,23 @@ import {
 } from "./owned/blockPreferences";
 import {
   CHAT_SUBMITTED_EVENT,
+  readAuthorityPlacementSnapshot,
   readChatViewTitleCache,
   type ChatSubmittedEventDetail,
 } from "./owned/useConversationViewRuntime";
 import {
   acpStatusFromConversationControl,
   applyConfirmedAuthorityPlacement,
+  chatHistoryAuthorityPlacement,
+  chatMetaAuthorityPlacement,
+  compareAuthorityEpoch,
+  convergeAuthorityPlacementHistory,
+  isAuthorityPlacementOutcomeUnknown,
+  readChatAuthorityPlacementUnknown,
+  rememberChatAuthorityPlacementUnknown,
   removeAcpBindingFromHistory,
   resolveChatPlacement,
+  type ChatAuthorityPlacementUnknown,
 } from "./chatPlacementState";
 import {
   forgetChatId,
@@ -555,7 +565,9 @@ export function ChatOptionsModal({
       // Read the current options first so an unavailable configuration is
       // reported before the global defaults overwrite anything.
       await conversationApi.getRunningConfig(chatId);
-      const defaults = await agentsApi.getAgentChatRunningDefaults(selectedAgent);
+      const defaults = await agentsApi.getAgentChatRunningDefaults(
+        selectedAgent,
+      );
       const config = await conversationApi.updateRunningConfig(
         chatId,
         defaults,
@@ -833,6 +845,10 @@ export function AgentChatPage({
     setAuthorityPlacementPendingDeviceId,
   ] = useState<string | null>(null);
   const authorityPlacementSaving = authorityPlacementPendingDeviceId !== null;
+  const [authorityPlacementUnknown, setAuthorityPlacementUnknown] =
+    useState<ChatAuthorityPlacementUnknown | null>(null);
+  const [authorityPlacementRechecking, setAuthorityPlacementRechecking] =
+    useState(false);
   const [chatOptionsOpen, setChatOptionsOpen] = useState(false);
   const [contextEditorOpen, setContextEditorOpen] = useState(false);
   const [acpEnterOpen, setACPEnterOpen] = useState(false);
@@ -910,11 +926,15 @@ export function AgentChatPage({
     setAuthorityPlacementModalOpen(false);
     setAuthorityPlacementPendingDeviceId(null);
     setCommittedAuthorityPlacement(null);
+    setAuthorityPlacementUnknown(
+      readChatAuthorityPlacementUnknown(effectiveChatId),
+    );
+    setAuthorityPlacementRechecking(false);
     authorityPlacementMutationInFlightRef.current = false;
     return () => {
       authorityPlacementMutationSeqRef.current += 1;
     };
-  }, [activeChatKey]);
+  }, [activeChatKey, effectiveChatId]);
   const currentChatHistory =
     activeChatKey && currentChatSnapshot?.key === activeChatKey
       ? currentChatSnapshot.history
@@ -1017,6 +1037,29 @@ export function AgentChatPage({
     : controlAuthorityPlacement !== undefined
     ? controlAuthorityPlacement
     : chatPlacement.authorityPlacementDeviceId;
+  const authorityPlacementSnapshot = useMemo(
+    () => chatHistoryAuthorityPlacement(currentChatHistory),
+    [currentChatHistory],
+  );
+  // An observed Epoch newer than the one known when the receipt was lost is
+  // definitive evidence that the takeover landed. It is the only automatic exit
+  // from the unknown state; a same-Epoch replica read is not proof of failure.
+  useEffect(() => {
+    if (!authorityPlacementUnknown?.known) return;
+    const observed = authorityPlacementSnapshot;
+    if (!observed) return;
+    if (observed.deviceId !== authorityPlacementUnknown.targetDeviceId) return;
+    if (
+      compareAuthorityEpoch(
+        observed.authorityEpoch,
+        authorityPlacementUnknown.known.authorityEpoch,
+      ) !== 1
+    ) {
+      return;
+    }
+    setAuthorityPlacementUnknown(null);
+    rememberChatAuthorityPlacementUnknown(effectiveChatId, null);
+  }, [authorityPlacementSnapshot, authorityPlacementUnknown, effectiveChatId]);
 
   const startNewChat = () => {
     const draftId = openChatDraft(projectId ?? undefined, activeChatModel);
@@ -1072,7 +1115,7 @@ export function AgentChatPage({
           history?.meta?.authority_placement ||
           controlAuthorityPlacementDeviceId(history)
         )
-          return history;
+          return convergeAuthorityPlacementHistory(current, history);
         return applyConfirmedAuthorityPlacement(history ?? current, {
           ...history?.meta,
           authority_placement: confirmed,
@@ -1713,8 +1756,17 @@ export function AgentChatPage({
         ))) ||
     (controlAuthorityPlacementLocked(currentChatHistory) ??
       chatPlacement.authorityPlacementLocked);
+  const authorityPlacementUnknownReason = t(
+    "chat.authorityPlacement.resultUnknown",
+    {
+      defaultValue:
+        "接管结果未知：已暂停发送与设置修改，请重新核对或另选一台设备。",
+    },
+  );
   const effectiveSubmitDisabledReason = archived
     ? t("projects.chat.archivedSubmitDisabled")
+    : authorityPlacementUnknown
+    ? authorityPlacementUnknownReason
     : submitDisabledReason;
   const authorityPlacementBlockedReason = archived
     ? t("projects.chat.archivedSubmitDisabled")
@@ -1724,6 +1776,14 @@ export function AgentChatPage({
         "Exit ACP before changing execution devices.",
       )
     : selectorProps.switchBlockedReason || t("chat.authorityPlacement.busy");
+  // A lost takeover receipt pauses this page. The unknown banner keeps an
+  // explicit "choose another device" exit, so the modal itself stays reachable.
+  const chatSettingsLocked = authorityPlacementUnknown !== null;
+  const authorityPlacementMenuLocked =
+    authorityPlacementLocked || chatSettingsLocked;
+  const authorityPlacementMenuBlockedReason = chatSettingsLocked
+    ? authorityPlacementUnknownReason
+    : authorityPlacementBlockedReason;
   const authorityPlacementDevices = useMemo(
     () =>
       [...syncDevices].sort((left, right) => {
@@ -1748,6 +1808,9 @@ export function AgentChatPage({
     const mutationSeq = ++authorityPlacementMutationSeqRef.current;
     authorityPlacementMutationInFlightRef.current = true;
     setAuthorityPlacementPendingDeviceId(deviceId);
+    const knownPlacementAtAttempt =
+      chatHistoryAuthorityPlacement(currentChatHistory);
+    let mutationSubmitted = false;
     try {
       const position =
         selection.path === undefined
@@ -1758,16 +1821,40 @@ export function AgentChatPage({
         if (!creationStarted) setDraftPosition(position);
         return !creationStarted;
       }
+      mutationSubmitted = true;
       const updated = await chatApi.setAuthorityPlacement(
         chatIdForUpdate,
         position,
       );
       if (mutationSeq !== authorityPlacementMutationSeqRef.current) return;
       const nextMeta = updated.meta ?? {};
+      const receiptPlacement = chatMetaAuthorityPlacement(nextMeta);
+      if (
+        receiptPlacement &&
+        knownPlacementAtAttempt &&
+        compareAuthorityEpoch(
+          receiptPlacement.authorityEpoch,
+          knownPlacementAtAttempt.authorityEpoch,
+        ) === -1
+      ) {
+        // The reply arrived but does not confirm the requested takeover: a later
+        // placement already won. Keep the newer state and surface the unknown
+        // outcome instead of applying a stale receipt.
+        const unknownState: ChatAuthorityPlacementUnknown = {
+          known: knownPlacementAtAttempt,
+          targetDeviceId: deviceId,
+        };
+        setAuthorityPlacementUnknown(unknownState);
+        rememberChatAuthorityPlacementUnknown(chatIdForUpdate, unknownState);
+        toast.warning(authorityPlacementUnknownReason);
+        return false;
+      }
       setCommittedAuthorityPlacement(nextMeta);
       setCurrentChatHistory((current) =>
         applyConfirmedAuthorityPlacement(current, nextMeta),
       );
+      setAuthorityPlacementUnknown(null);
+      rememberChatAuthorityPlacementUnknown(chatIdForUpdate, null);
       statefulOperationAccepted();
       showDeviceSwitchNotice({
         cacheMessage: isAuthoritySwitchCacheNoticeDisabled()
@@ -1790,6 +1877,16 @@ export function AgentChatPage({
       return true;
     } catch (error) {
       if (mutationSeq !== authorityPlacementMutationSeqRef.current) return;
+      if (isAuthorityPlacementOutcomeUnknown(error, mutationSubmitted)) {
+        const unknownState: ChatAuthorityPlacementUnknown = {
+          known: knownPlacementAtAttempt,
+          targetDeviceId: deviceId,
+        };
+        setAuthorityPlacementUnknown(unknownState);
+        rememberChatAuthorityPlacementUnknown(chatIdForUpdate, unknownState);
+        toast.warning(authorityPlacementUnknownReason);
+        return false;
+      }
       toast.error(
         error instanceof Error
           ? error.message
@@ -1803,6 +1900,43 @@ export function AgentChatPage({
         authorityPlacementMutationInFlightRef.current = false;
         setAuthorityPlacementPendingDeviceId(null);
       }
+    }
+  };
+  const recheckAuthorityPlacement = async () => {
+    if (!effectiveChatId || authorityPlacementRechecking) return;
+    const chatIdForRecheck = effectiveChatId;
+    setAuthorityPlacementRechecking(true);
+    try {
+      const snapshot = await readAuthorityPlacementSnapshot(chatIdForRecheck);
+      if (!snapshot) {
+        toast.error(
+          t("chat.authorityPlacement.recheckFailed", {
+            defaultValue: "无法读取当前接管状态，请稍后重试。",
+          }),
+        );
+        return;
+      }
+      setCurrentChatHistory((current) =>
+        convergeAuthorityPlacementHistory(current, snapshot),
+      );
+      if (snapshot.meta) setCommittedAuthorityPlacement(snapshot.meta);
+      setAuthorityPlacementUnknown(null);
+      rememberChatAuthorityPlacementUnknown(chatIdForRecheck, null);
+      const placement = chatHistoryAuthorityPlacement(snapshot);
+      toast.success(
+        placement?.deviceId
+          ? t("chat.authorityPlacement.recheckSucceeded", {
+              defaultValue: "已核对当前接管结果：{{device}}",
+              device: placement.deviceId,
+            })
+          : t("chat.authorityPlacement.recheckSucceededGeneric", {
+              defaultValue: "已核对当前接管结果。",
+            }),
+      );
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : String(error));
+    } finally {
+      setAuthorityPlacementRechecking(false);
     }
   };
   const openAuthorityPlacementModal = (deviceId?: string) => {
@@ -1869,7 +2003,7 @@ export function AgentChatPage({
       key: "edit-model-context",
       icon: <PencilLine />,
       label: t("chat.contextEditor.menu", { defaultValue: "编辑模型上下文" }),
-      disabled: !effectiveChatId || conversationLazy,
+      disabled: !effectiveChatId || conversationLazy || chatSettingsLocked,
       onClick: () => setContextEditorOpen(true),
     },
     {
@@ -1878,7 +2012,9 @@ export function AgentChatPage({
       label: (
         <Tooltip
           title={
-            authorityPlacementLocked ? authorityPlacementBlockedReason : ""
+            authorityPlacementMenuLocked
+              ? authorityPlacementMenuBlockedReason
+              : ""
           }
           placement="left"
         >
@@ -1897,7 +2033,7 @@ export function AgentChatPage({
 
       disabled:
         !effectiveChatId ||
-        authorityPlacementLocked ||
+        authorityPlacementMenuLocked ||
         authorityPlacementSaving,
       onClick: () => openAuthorityPlacementModal(),
     },
@@ -1918,6 +2054,7 @@ export function AgentChatPage({
         archived ||
         !effectiveChatId ||
         acpStatusUnknown ||
+        authorityPlacementUnknown !== null ||
         acpActive ||
         fixedExecutor,
       onClick: () => setACPEnterOpen(true),
@@ -1951,7 +2088,14 @@ export function AgentChatPage({
       label: t("chat.options.menu", {
         defaultValue: "Chat options",
       }),
-      onClick: () => setChatOptionsOpen(true),
+      disabled: chatSettingsLocked,
+      onClick: () => {
+        if (chatSettingsLocked) {
+          toast.warning(authorityPlacementUnknownReason);
+          return;
+        }
+        setChatOptionsOpen(true);
+      },
     },
   ];
 
@@ -2020,10 +2164,16 @@ export function AgentChatPage({
       >
         <ChatAgentSelector
           {...selectorProps}
-          switchable={!archived && selectorProps.switchable}
+          switchable={
+            !archived &&
+            authorityPlacementUnknown === null &&
+            selectorProps.switchable
+          }
           switchBlockedReason={
             archived
               ? t("projects.chat.archivedSubmitDisabled")
+              : authorityPlacementUnknown !== null
+              ? authorityPlacementUnknownReason
               : selectorProps.switchBlockedReason
           }
         />
@@ -2051,6 +2201,52 @@ export function AgentChatPage({
           </div>
         )}
       </ChatHeader>
+      {authorityPlacementUnknown && effectiveChatId && (
+        <div className="rua-owned-chat-acp-banner" role="status">
+          <span className="rua-owned-chat-acp-banner-icon" aria-hidden="true">
+            <AlertTriangle size={13} />
+          </span>
+          <span className="rua-owned-chat-acp-banner-label">
+            {t("chat.authorityPlacement.resultUnknownTitle", {
+              defaultValue: "接管结果未知",
+            })}
+          </span>
+          <span className="rua-owned-chat-acp-banner-divider">·</span>
+          <span>
+            {t("chat.authorityPlacement.resultUnknownDetail", {
+              defaultValue: "发送与设置修改已暂停，输入内容仍保留。",
+            })}
+          </span>
+          <span
+            style={{
+              marginLeft: "auto",
+              display: "inline-flex",
+              gap: "var(--space-2)",
+              flex: "none",
+            }}
+          >
+            <Btn
+              size="sm"
+              variant="outline"
+              loading={authorityPlacementRechecking}
+              onClick={() => void recheckAuthorityPlacement()}
+            >
+              {t("chat.authorityPlacement.recheck", {
+                defaultValue: "重新核对",
+              })}
+            </Btn>
+            <Btn
+              size="sm"
+              variant="outline"
+              onClick={() => openAuthorityPlacementModal()}
+            >
+              {t("chat.authorityPlacement.chooseAnotherDevice", {
+                defaultValue: "另选设备",
+              })}
+            </Btn>
+          </span>
+        </div>
+      )}
       {currentAcpStatus?.active && effectiveChatId && (
         <div className="rua-owned-chat-acp-banner" role="status">
           <span className="rua-owned-chat-acp-banner-icon" aria-hidden="true">
@@ -2156,7 +2352,7 @@ export function AgentChatPage({
             }
             composerLeftTools={
               <ModelSelector
-                disabled={creationStarted}
+                disabled={creationStarted || chatSettingsLocked}
                 key={activeChatKey ?? selectedAgent}
                 chatId={effectiveChatId}
                 chatModel={activeChatModel}
@@ -2169,8 +2365,8 @@ export function AgentChatPage({
               archived,
               disabled: creationStarted,
               loading: authorityPlacementSaving,
-              deviceSwitchDisabled: authorityPlacementLocked,
-              deviceSwitchBlockedReason: authorityPlacementBlockedReason,
+              deviceSwitchDisabled: authorityPlacementMenuLocked,
+              deviceSwitchBlockedReason: authorityPlacementMenuBlockedReason,
               onDraftChange: setDraftPosition,
               onSwitchDevice: async (position) =>
                 (await selectAuthorityPlacement(position)) === true,

@@ -1,3 +1,5 @@
+#[path = "unit_server/adopt_receipt_epoch.rs"]
+mod adopt_receipt_epoch;
 #[path = "unit_server/chat_deletion.rs"]
 mod chat_deletion;
 #[path = "control_path.rs"]

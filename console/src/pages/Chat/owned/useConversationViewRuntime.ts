@@ -30,6 +30,8 @@ import type {
 } from "@/api/types";
 import {
   applyConfirmedAuthorityPlacement,
+  chatHistoryAuthorityPlacement,
+  compareAuthorityEpoch,
   resolveChatPlacement,
 } from "../chatPlacementState";
 import { normalizeContentUrls } from "../utils";
@@ -969,6 +971,45 @@ function validChatHistory(value: unknown): value is ChatHistory {
   );
 }
 
+/**
+ * One bounded read of the authoritative Chat snapshot, exposed for reconciling
+ * an authority takeover whose receipt was lost. It is a single read on user
+ * action: never a retry, a poll, or a background loop.
+ */
+export async function readAuthorityPlacementSnapshot(
+  chatId: string,
+): Promise<ChatHistory | null> {
+  const history = await conversationApi.getHistory(chatId, {
+    turnLimit: INITIAL_CHAT_TURN_PAGE_SIZE,
+  });
+  return validChatHistory(history) ? history : null;
+}
+
+/**
+ * The convergence merge only orders revisions inside one placement Epoch. Drop a
+ * snapshot or Control frame whose Epoch is already older than the placement this
+ * view has applied, so a late receipt can never roll the authority back.
+ */
+function mergeAuthorityOrderedHistory(
+  current: ChatHistory | null,
+  stable: ChatHistory,
+): ChatHistory {
+  const currentPlacement = chatHistoryAuthorityPlacement(current);
+  const stablePlacement = chatHistoryAuthorityPlacement(stable);
+  if (
+    current &&
+    currentPlacement &&
+    stablePlacement &&
+    compareAuthorityEpoch(
+      stablePlacement.authorityEpoch,
+      currentPlacement.authorityEpoch,
+    ) === -1
+  ) {
+    return current;
+  }
+  return mergeStableHistory(current, stable);
+}
+
 function withActiveRegeneration(
   base: ChatHistory | null,
   active: ActiveRegeneration | null,
@@ -1330,6 +1371,8 @@ export function useConversationViewRuntime({
       ? initialCachedViewRef.current.history
       : null,
   );
+  const historyRef = useRef<ChatHistory | null>(history);
+  historyRef.current = history;
   const [locatedHistory, setLocatedHistory] = useState<ChatHistory | null>(
     initialCachedViewRef.current?.locatedHistory ?? null,
   );
@@ -1524,6 +1567,20 @@ export function useConversationViewRuntime({
 
   const applyControlProjection = useCallback(
     (control: ConversationControlView) => {
+      const observedPlacement = chatHistoryAuthorityPlacement(
+        historyRef.current,
+      );
+      if (
+        observedPlacement &&
+        compareAuthorityEpoch(
+          control.placement?.authority_epoch ?? null,
+          observedPlacement.authorityEpoch,
+        ) === -1
+      ) {
+        // A late Control frame for an older Epoch must not reopen a stale
+        // placement, queue or blocker set.
+        return;
+      }
       if (!convergence.acceptControl(control)) return;
       const incomingRevision = control.config_revision ?? 0;
       if (incomingRevision >= committedConfigRevisionRef.current) {
@@ -1534,7 +1591,7 @@ export function useConversationViewRuntime({
         control = { ...control, model: undefined };
       }
       setHistory((current) =>
-        mergeStableHistory(current, {
+        mergeAuthorityOrderedHistory(current, {
           ...(current || { messages: [] }),
           status: control.active_turn ? "running" : "idle",
           active_turn: control.active_turn ?? null,
@@ -1770,7 +1827,7 @@ export function useConversationViewRuntime({
       retainedRuns.reduce<ChatHistory | null>(
         (merged, run) =>
           withCompletedLiveRun(merged, run.user, run.fold, run.acpOriginRunner),
-        mergeStableHistory(
+        mergeAuthorityOrderedHistory(
           current,
           preserveLoadedHistory(current, nextHistory),
         ),

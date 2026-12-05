@@ -1,13 +1,74 @@
 import { describe, expect, it } from "vitest";
-import type { ACPChatStatus, ChatHistory } from "@/api/types";
+import type {
+  ACPChatStatus,
+  ChatHistory,
+  ConversationControlView,
+} from "@/api/types";
 import {
   acpStatusFromConversationControl,
   acpStatusMatchesAuthorityPlacement,
+  applyConfirmedAuthorityPlacement,
   chatAcpBindingFromMeta,
   chatAuthorityPlacementFromMeta,
+  chatHistoryAuthorityPlacement,
+  compareAuthorityEpoch,
+  convergeAuthorityPlacementHistory,
+  isAuthorityPlacementOutcomeUnknown,
+  readChatAuthorityPlacementUnknown,
+  rememberChatAuthorityPlacementUnknown,
   removeAcpBindingFromHistory,
   resolveChatPlacement,
 } from "./chatPlacementState";
+
+function epoch(sequence: number): string {
+  return sequence.toString(16).padStart(40, "0");
+}
+
+function controlView(
+  deviceId: string,
+  authorityEpoch: string,
+): ConversationControlView {
+  return {
+    revision: 1,
+    placement: {
+      authority_device_id: deviceId,
+      authority_epoch: authorityEpoch,
+      switchable: true,
+    },
+    active_turn: null,
+    queue: { entries: [], paused: false },
+    acp: { active: false },
+    allowed_controls: {
+      stop: false,
+      queue: true,
+      interject: false,
+      edit_queued_input: false,
+      delete_queued_input: false,
+      switch_authority: true,
+      enter_acp: false,
+      exit_acp: false,
+    },
+  };
+}
+
+function placedHistory(
+  deviceId: string,
+  authorityEpoch: string,
+  revision = 1,
+): ChatHistory {
+  return {
+    status: "idle",
+    messages: [],
+    meta: {
+      authority_placement: {
+        device_id: deviceId,
+        authority_epoch: authorityEpoch,
+        base_manifest_hash: "manifest-hash",
+      },
+    },
+    control: { ...controlView(deviceId, authorityEpoch), revision },
+  };
+}
 
 function inactiveStatus(targetDeviceId: string | null = null): ACPChatStatus {
   return {
@@ -264,5 +325,82 @@ describe("chatPlacementState", () => {
     expect(removeAcpBindingFromHistory(history)?.meta).toEqual({
       authority_placement: { device_id: "device-b" },
     });
+  });
+
+  it("orders sortable HLC Epochs and refuses to compare unknown shapes", () => {
+    expect(compareAuthorityEpoch(epoch(2), epoch(1))).toBe(1);
+    expect(compareAuthorityEpoch(epoch(1), epoch(2))).toBe(-1);
+    expect(compareAuthorityEpoch(epoch(2), epoch(2))).toBe(0);
+    expect(compareAuthorityEpoch(null, epoch(1))).toBeNull();
+    expect(compareAuthorityEpoch("not-an-epoch", epoch(1))).toBeNull();
+  });
+
+  it("drops a late receipt for an older Epoch instead of rolling back", () => {
+    const applied = placedHistory("device-b", epoch(2));
+    const next = applyConfirmedAuthorityPlacement(applied, {
+      authority_placement: {
+        device_id: "device-a",
+        authority_epoch: epoch(1),
+        base_manifest_hash: "manifest-hash",
+      },
+    });
+    expect(next).toBe(applied);
+    expect(next?.control?.placement.authority_device_id).toBe("device-b");
+    expect(next?.control?.placement.authority_epoch).toBe(epoch(2));
+  });
+
+  it("applies a receipt that advances the Epoch", () => {
+    const applied = placedHistory("device-a", epoch(1));
+    const next = applyConfirmedAuthorityPlacement(applied, {
+      authority_placement: {
+        device_id: "device-b",
+        authority_epoch: epoch(3),
+        base_manifest_hash: "manifest-hash",
+      },
+    });
+    expect(next?.control?.placement.authority_device_id).toBe("device-b");
+    expect(next?.control?.placement.authority_epoch).toBe(epoch(3));
+  });
+
+  it("keeps the applied placement when a stale snapshot arrives", () => {
+    const applied = placedHistory("device-b", epoch(2));
+    const stale = placedHistory("device-a", epoch(1));
+    const converged = convergeAuthorityPlacementHistory(applied, stale);
+    expect(chatHistoryAuthorityPlacement(converged)).toEqual({
+      deviceId: "device-b",
+      authorityEpoch: epoch(2),
+    });
+  });
+
+  it("accepts a snapshot that advances the Epoch", () => {
+    const applied = placedHistory("device-a", epoch(1));
+    const fresh = placedHistory("device-b", epoch(4));
+    const converged = convergeAuthorityPlacementHistory(applied, fresh);
+    expect(chatHistoryAuthorityPlacement(converged)).toEqual({
+      deviceId: "device-b",
+      authorityEpoch: epoch(4),
+    });
+  });
+
+  it("only treats a submitted 5xx or dropped connection as an unknown outcome", () => {
+    const unavailable = Object.assign(new Error("timed out"), { status: 503 });
+    const rejected = Object.assign(new Error("conflict"), { status: 409 });
+    expect(isAuthorityPlacementOutcomeUnknown(unavailable, true)).toBe(true);
+    expect(
+      isAuthorityPlacementOutcomeUnknown(new TypeError("network"), true),
+    ).toBe(true);
+    expect(isAuthorityPlacementOutcomeUnknown(rejected, true)).toBe(false);
+    expect(isAuthorityPlacementOutcomeUnknown(unavailable, false)).toBe(false);
+  });
+
+  it("remembers the unknown takeover per Chat until it is reconciled", () => {
+    const unknown = {
+      known: { deviceId: "device-a", authorityEpoch: epoch(1) },
+      targetDeviceId: "device-b",
+    };
+    rememberChatAuthorityPlacementUnknown("chat-unknown", unknown);
+    expect(readChatAuthorityPlacementUnknown("chat-unknown")).toEqual(unknown);
+    rememberChatAuthorityPlacementUnknown("chat-unknown", null);
+    expect(readChatAuthorityPlacementUnknown("chat-unknown")).toBeNull();
   });
 });
