@@ -315,6 +315,10 @@ async fn authority_decide_run_once_approves_one_pending_request() {
     assert_eq!(body["tool_name"], "bash");
     assert_eq!(body["status"], "approved");
     assert_eq!(body["decided_by"], "webui");
+    assert!(
+        body["decided_at"].is_string(),
+        "the decision receipt must expose its decision time"
+    );
     assert!(body["authenticated_user_decision"].is_null());
 
     let duplicate = request(

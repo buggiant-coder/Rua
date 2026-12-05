@@ -4016,6 +4016,57 @@ describe("ConversationMessageList", () => {
     expect(group).toHaveAttribute("aria-expanded", "false");
   });
 
+  it("renders the server decision time and actor on the approved tool card", () => {
+    const projection = projectConversation("chat-1", {
+      messages: [
+        {
+          id: "assistant-receipt",
+          role: "assistant",
+          type: "plugin_call",
+          content: [
+            {
+              type: "data",
+              data: { call_id: "read-1", name: "read", arguments: "{}" },
+            },
+          ],
+        },
+      ],
+    });
+    const { container } = render(
+      <ConversationMessageList
+        projection={projection}
+        approvalSnapshot={{
+          pending: [],
+          resolved: [
+            {
+              id: "approval-1",
+              agent_id: "agent",
+              turn_id: "turn",
+              tool_call_id: "read-1",
+              tool_name: "read",
+              status: "approved" as const,
+              tool_call: { display: "read", args: {} },
+              created_at: "2026-12-05T11:00:00Z",
+              decided_at: "2026-12-05T11:05:00Z",
+              decided_by: "desktop-user",
+              reuse_options: [],
+            },
+          ],
+        }}
+        blockPreferences={{
+          aggregateExpanded: false,
+          thinkingExpanded: false,
+          toolExpanded: false,
+        }}
+      />,
+    );
+
+    const summary = container.querySelector(".rua-local-tool > summary");
+    expect(summary).toHaveTextContent("Approved");
+    expect(summary).toHaveTextContent("2026-12-05T11:05:00Z");
+    expect(summary).toHaveTextContent("desktop-user");
+  });
+
   it("uses block preferences instead of forcing approval tool groups open", () => {
     const { container } = render(
       <ConversationMessageList

@@ -10387,6 +10387,281 @@ describe("useConversationViewRuntime", () => {
     );
   });
 
+  it("shows an approval as awaiting confirmation until the server receipt arrives", async () => {
+    const pending = {
+      id: "approval-1",
+      agent_id: "agent-a",
+      owner: { kind: "chat", address: { chat_id: "chat-1" } },
+      turn_id: "turn-1",
+      tool_call_id: "call-1",
+      tool_name: "bash",
+      status: "pending" as const,
+      trigger: { source: "approval_mode", message: "bash requires approval" },
+      tool_call: { display: "bash", args: {} },
+      created_at: "2026-12-05T11:00:00Z",
+      reuse_options: [],
+    };
+    chatApiMock.getChat.mockResolvedValue({
+      status: "idle",
+      messages: [
+        {
+          id: "assistant-1",
+          role: "assistant",
+          type: "plugin_call",
+          content: [
+            {
+              type: "data",
+              data: {
+                call_id: "call-1",
+                name: "bash",
+                arguments: "{}",
+                approval: {
+                  approval_request_id: "approval-1",
+                  call_id: "call-1",
+                  name: "bash",
+                  status: "pending",
+                },
+              },
+            },
+          ],
+        },
+      ],
+    });
+    consoleApiMock.getApprovalSnapshot.mockResolvedValue({
+      pending: [pending],
+      resolved: [],
+    });
+    const decision = deferred<unknown>();
+    consoleApiMock.decideApproval.mockReturnValueOnce(decision.promise);
+    const { result } = renderHook(() =>
+      useConversationViewRuntime({
+        address: { chatId: "chat-1" },
+        executionAgentId: "agent-a",
+      }),
+    );
+    await waitFor(() =>
+      expect(result.current.approvalSnapshot.pending).toHaveLength(1),
+    );
+
+    let deciding: Promise<void> | undefined;
+    act(() => {
+      deciding = result.current.approveTool("approval-1", true);
+    });
+    await waitFor(() =>
+      expect(consoleApiMock.decideApproval).toHaveBeenCalled(),
+    );
+
+    expect(JSON.stringify(result.current.history)).not.toContain(
+      '"status":"approved"',
+    );
+    expect(result.current.approvalSnapshot.pending[0].status).toBe("pending");
+    expect(
+      (
+        result.current.approvalSnapshot.pending[0] as unknown as Record<
+          string,
+          unknown
+        >
+      ).awaiting_receipt,
+    ).toBe(true);
+    expect(result.current.approvalSnapshot.resolved).toHaveLength(0);
+
+    await act(async () => {
+      decision.resolve({
+        ...pending,
+        status: "approved",
+        decided_at: "2026-12-05T11:05:00Z",
+        decided_by: "desktop-user",
+      });
+      await deciding;
+    });
+
+    expect(result.current.approvalSnapshot.resolved[0]).toMatchObject({
+      id: "approval-1",
+      status: "approved",
+      decided_at: "2026-12-05T11:05:00Z",
+      decided_by: "desktop-user",
+    });
+    expect(JSON.stringify(result.current.history)).not.toContain(
+      '"decided_by":"webui"',
+    );
+    expect(JSON.stringify(result.current.history)).not.toContain(
+      '"status":"approved"',
+    );
+  });
+
+  it("re-reads the server snapshot when an approval receipt is unknown", async () => {
+    const pending = {
+      id: "approval-1",
+      agent_id: "agent-a",
+      owner: { kind: "chat", address: { chat_id: "chat-1" } },
+      turn_id: "turn-1",
+      tool_call_id: "call-1",
+      tool_name: "bash",
+      status: "pending" as const,
+      trigger: { source: "approval_mode", message: "bash requires approval" },
+      tool_call: { display: "bash", args: {} },
+      created_at: "2026-12-05T11:00:00Z",
+      reuse_options: [],
+    };
+    chatApiMock.getChat.mockResolvedValue({
+      status: "idle",
+      messages: [
+        {
+          id: "assistant-1",
+          role: "assistant",
+          type: "plugin_call",
+          content: [
+            {
+              type: "data",
+              data: {
+                call_id: "call-1",
+                name: "bash",
+                arguments: "{}",
+                approval: {
+                  approval_request_id: "approval-1",
+                  call_id: "call-1",
+                  name: "bash",
+                  status: "pending",
+                },
+              },
+            },
+          ],
+        },
+      ],
+    });
+    consoleApiMock.getApprovalSnapshot
+      .mockResolvedValueOnce({ pending: [pending], resolved: [] })
+      .mockResolvedValueOnce({
+        pending: [],
+        resolved: [
+          {
+            ...pending,
+            status: "approved",
+            decided_at: "2026-12-05T11:06:00Z",
+            decided_by: "desktop-user",
+          },
+        ],
+      });
+    consoleApiMock.decideApproval.mockRejectedValueOnce(
+      new Error("receipt channel closed"),
+    );
+    const { result } = renderHook(() =>
+      useConversationViewRuntime({
+        address: { chatId: "chat-1" },
+        executionAgentId: "agent-a",
+      }),
+    );
+    await waitFor(() =>
+      expect(result.current.approvalSnapshot.pending).toHaveLength(1),
+    );
+
+    await act(async () => {
+      await result.current.approveTool("approval-1", true);
+    });
+
+    expect(consoleApiMock.getApprovalSnapshot).toHaveBeenCalledTimes(2);
+    expect(result.current.approvalSnapshot.resolved[0]).toMatchObject({
+      id: "approval-1",
+      status: "approved",
+      decided_at: "2026-12-05T11:06:00Z",
+      decided_by: "desktop-user",
+    });
+    expect(result.current.error).toBe("receipt channel closed");
+    expect(JSON.stringify(result.current.history)).not.toContain(
+      '"status":"approved"',
+    );
+  });
+
+  it("keeps an ACP decision pending until the runner confirms it, then suppresses the stale prompt", async () => {
+    const acpRequest = {
+      id: "acp-approval-1",
+      agent_id: "agent-a",
+      chat_id: "chat-1",
+      session_id: "session-1",
+      runner: "claude",
+      tool_call_id: "acp-call-1",
+      tool_name: "Bash",
+      tool_input: { command: "ls" },
+      options: [{ option_id: "allow", name: "Allow", kind: "allow_once" }],
+    };
+    chatApiMock.getChat.mockResolvedValue({
+      status: "idle",
+      messages: [],
+      control: {
+        revision: 1,
+        placement: { authority_epoch: "epoch" },
+        active_turn: null,
+        acp: { active: true },
+      },
+    });
+    acpApiMock.getPermissionSnapshot.mockResolvedValue({
+      pending: [acpRequest],
+    });
+    const live = controlledSseResponse();
+    vi.stubGlobal(
+      "fetch",
+      routeFetch((url) => {
+        if (url.endsWith("/console/live")) return live.response;
+      }),
+    );
+    const decision = deferred<unknown>();
+    acpApiMock.decidePermission.mockReturnValueOnce(decision.promise);
+    const { result } = renderHook(() =>
+      useConversationViewRuntime({
+        address: { chatId: "chat-1" },
+        executionAgentId: "agent-a",
+      }),
+    );
+    await waitFor(() =>
+      expect(result.current.approvalSnapshot.pending).toHaveLength(1),
+    );
+
+    let deciding: Promise<void> | undefined;
+    act(() => {
+      deciding = result.current.approveTool("acp-approval-1", true, {
+        acpOptionId: "allow",
+      });
+    });
+    await waitFor(() => expect(acpApiMock.decidePermission).toHaveBeenCalled());
+
+    expect(result.current.approvalSnapshot.pending).toHaveLength(1);
+    expect(result.current.approvalSnapshot.pending[0].status).toBe("pending");
+    expect(
+      (
+        result.current.approvalSnapshot.pending[0] as unknown as Record<
+          string,
+          unknown
+        >
+      ).awaiting_receipt,
+    ).toBe(true);
+    expect(result.current.approvalSnapshot.resolved).toHaveLength(0);
+
+    await act(async () => {
+      decision.resolve({});
+      await deciding;
+    });
+    expect(result.current.approvalSnapshot.pending).toHaveLength(0);
+    expect(result.current.approvalSnapshot.resolved).toHaveLength(0);
+
+    const readsBeforeRefresh =
+      consoleApiMock.getApprovalSnapshot.mock.calls.length;
+    await act(async () => {
+      live.send({
+        type: "tool_approval_request",
+        id: "acp-approval-1",
+        tool_call_id: "acp-call-1",
+        tool_name: "Bash",
+      });
+    });
+    await waitFor(() =>
+      expect(
+        consoleApiMock.getApprovalSnapshot.mock.calls.length,
+      ).toBeGreaterThan(readsBeforeRefresh),
+    );
+    expect(result.current.approvalSnapshot.pending).toHaveLength(0);
+    expect(result.current.approvalSnapshot.resolved).toHaveLength(0);
+  });
+
   it("sends backend-provided reuse matchers for chat approval decisions", async () => {
     const matcher = {
       type: "tool_call" as const,
@@ -10535,7 +10810,7 @@ describe("useConversationViewRuntime", () => {
     });
   });
 
-  it("uses the existing optimistic Chat history when Project approval fails", async () => {
+  it("keeps a failed Project approval awaiting confirmation instead of approving it locally", async () => {
     chatApiMock.getChat.mockResolvedValue({
       status: "idle",
       model: configuredModel,
@@ -10601,9 +10876,17 @@ describe("useConversationViewRuntime", () => {
       { decision: "run_once", decided_by: "webui" },
     );
     expect(result.current.approvalSnapshot.pending).toHaveLength(1);
-    expect(JSON.stringify(result.current.history)).toContain(
-      '"status":"approved"',
-    );
+    expect(
+      (
+        result.current.approvalSnapshot.pending[0] as unknown as Record<
+          string,
+          unknown
+        >
+      ).awaiting_receipt,
+    ).toBe(true);
+    const history = JSON.stringify(result.current.history);
+    expect(history).not.toContain('"status":"approved"');
+    expect(history).not.toContain('"decided_by":"webui"');
     expect(result.current.error).toBe("resource Device offline");
   });
 

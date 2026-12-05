@@ -4,6 +4,9 @@ import type {
   ConversationOutputMessage,
 } from "./projection";
 
+// Client-only marker: submitted, but not yet confirmed by the server.
+export const AWAITING_RECEIPT_STATUS = "awaiting_receipt";
+
 export function dataAt(msg: ConversationOutputMessage, index: number): unknown {
   return msg.content[index]?.data ?? msg.content[index];
 }
@@ -67,6 +70,10 @@ export function toolApprovalDataFromMessage(
 export function approvalRecordFromAuthorityRequest(
   request: ApprovalRequest,
 ): Record<string, unknown> {
+  const awaitingReceipt =
+    request.status === "pending" &&
+    (request as ApprovalRequest & { awaiting_receipt?: boolean })
+      .awaiting_receipt === true;
   return {
     id: request.id,
     approval_request_id: request.id,
@@ -77,10 +84,41 @@ export function approvalRecordFromAuthorityRequest(
     arguments: request.tool_call.args,
     prompt: request.tool_call.display,
     trigger: request.trigger,
-    status: request.status,
+    status: awaitingReceipt ? AWAITING_RECEIPT_STATUS : request.status,
     decided_at: request.decided_at,
     decided_by: request.decided_by,
     reuse_options: request.reuse_options,
+  };
+}
+
+export function approvalReceiptFromRecord(data: Record<string, unknown>) {
+  const status = typeof data.status === "string" ? data.status : "";
+  const pending = ["pending", "waiting", AWAITING_RECEIPT_STATUS];
+  const resolved = Boolean(status) && !pending.includes(status);
+  const receipt = (value: unknown) =>
+    resolved && typeof value === "string" && value ? value : null;
+  return {
+    decidedAt: receipt(data.decided_at),
+    decidedBy: receipt(data.decided_by),
+  };
+}
+
+// Overlay local receipt markers on the authoritative snapshot.
+export function applyLocalApprovalMarkers(
+  snapshot: ApprovalSnapshot,
+  awaitingReceipt: ReadonlySet<string>,
+  acknowledgedAcp: ReadonlySet<string>,
+): ApprovalSnapshot {
+  if (awaitingReceipt.size === 0 && acknowledgedAcp.size === 0) return snapshot;
+  return {
+    pending: snapshot.pending
+      .filter((request) => !acknowledgedAcp.has(request.id))
+      .map((request) =>
+        awaitingReceipt.has(request.id)
+          ? ({ ...request, awaiting_receipt: true } as ApprovalRequest)
+          : request,
+      ),
+    resolved: snapshot.resolved,
   };
 }
 
