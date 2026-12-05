@@ -85,7 +85,7 @@ delivered HEAD d888e24: production_sloc 458,833  test_sloc 427,279  target_files
 变化（3fa58dc→d888e24）: production +405            test +1,807
 ```
 
-> 交付 HEAD 是 `d888e24`（`00b3d8f` + 本票 docs/commit）。`d888e24` 的 D4-1 fmt-only 变更把两行合并为一行，使测试 SLOC 相对 `00b3d8f` 再 **−1**；生产不变。
+> 净减测量提交是 `d888e24`（`00b3d8f` + 本票 docs/fmt-only 提交）；其后的提交仅修改本 Markdown，代码树不变，因此以下数字对最终交付 HEAD 同样成立（`count_loc.py` 只读代码文件）。`d888e24` 的 D4-1 fmt-only 变更把两行合并为一行，使测试 SLOC 相对 `00b3d8f` 再 **−1**；生产不变。
 
 ### 1.4 逐票差值方法
 
