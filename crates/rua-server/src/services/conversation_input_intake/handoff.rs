@@ -2,6 +2,7 @@
 //! a network acknowledgement, decides whether the old writer may still admit work.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::time::Duration;
 
 use rua_core::{ChatAddress, ChatStore, ExecutionDirectorySelection};
@@ -16,7 +17,6 @@ use super::handoff_history::{self, HandoffHistorySnapshot};
 use super::handoff_settings::{self, HandoffSettingsSnapshot};
 use super::ConversationInputIntake;
 use crate::services::chat_metadata_store::{load_chat_record, ChatMetadataRecord};
-use crate::services::device_command_bus::DeviceCommandDeliveryError;
 use crate::services::conversation_authority_placement::{
     parse_conversation_authority_placement, ConversationAuthorityEpoch,
     ConversationAuthorityPlacement,
@@ -26,6 +26,7 @@ use crate::services::conversation_history_readiness::{
     ConversationHistorySyncRequest,
 };
 use crate::services::conversation_manifest::{load_conversation_manifest, ConversationManifest};
+use crate::services::device_command_bus::DeviceCommandDeliveryError;
 use crate::services::device_context::current_sync_device_id;
 use crate::services::device_session_access::current_session_manager;
 use crate::services::product_hooks::ChatHookConfiguration;
@@ -141,6 +142,15 @@ impl ConversationInputIntake {
                 .ok_or_else(|| "Chat is not materialized".to_string());
         }
         let header = self.chat_header(address).await?;
+        // A controller that is itself the current Authority owns the newest
+        // local state. Its own non-steady Turn, ACP binding, or non-terminal
+        // history boundary must reject the switch before any target is
+        // contacted, so an unreachable target cannot mask a local conflict as
+        // an unavailable Device.
+        if expected.device_id == local {
+            self.ensure_local_authority_steady(address, scope.root())
+                .await?;
+        }
         // The current Authority owns the newest complete history. Ask it when this
         // controller is not that Device; never infer the requirement from a
         // possibly stale local replica. An unreachable Authority has no answer
@@ -198,30 +208,31 @@ impl ConversationInputIntake {
                 .publish_handoff_settings(scope.root(), address, &header.agent_id, approvals)
                 .await
                 .map_err(|error| error.to_string())?;
-            let snapshot = handoff_settings::capture(
-                self.session_sync.rua_root(),
-                address,
-                &header.agent_id,
+            let snapshot =
+                handoff_settings::capture(self.session_sync.rua_root(), address, &header.agent_id)
+                    .map_err(|error| error.to_string())?;
+            (
+                serde_json::to_value(snapshot).unwrap_or(Value::Null),
+                published,
             )
-            .map_err(|error| error.to_string())?;
-            (serde_json::to_value(snapshot).unwrap_or(Value::Null), published)
         } else {
             (Value::Null, false)
         };
-        let command = crate::services::device_command_bus::ConversationAuthorityAdoptDeviceCommand {
-            command_id: format!("authority-adopt-{}", uuid::Uuid::new_v4()),
-            agent_id: header.agent_id,
-            address: address.clone(),
-            source_device_id: local.clone(),
-            authority_source_device_id: expected.device_id.clone(),
-            target_device_id: selection.device_id.clone(),
-            expected_authority_epoch: expected.authority_epoch,
-            required_manifest,
-            selection,
-            settings,
-            settings_published,
-            offline,
-        };
+        let command =
+            crate::services::device_command_bus::ConversationAuthorityAdoptDeviceCommand {
+                command_id: format!("authority-adopt-{}", uuid::Uuid::new_v4()),
+                agent_id: header.agent_id,
+                address: address.clone(),
+                source_device_id: local.clone(),
+                authority_source_device_id: expected.device_id.clone(),
+                target_device_id: selection.device_id.clone(),
+                expected_authority_epoch: expected.authority_epoch,
+                required_manifest,
+                selection,
+                settings,
+                settings_published,
+                offline,
+            };
         if command.target_device_id == local {
             // Same target-owned function the Device Command handler runs remotely.
             return self.adopt_authority_at_target(command).await;
@@ -238,6 +249,43 @@ impl ConversationInputIntake {
             .ok_or_else(|| "Target confirmed adoption but returned no Chat metadata".to_string())
     }
 
+    /// Rejects a switch requested on the current Authority while that Authority
+    /// is in a non-steady state. This mirrors the Control View the selected
+    /// target would request after remote delivery, evaluated before delivery so
+    /// the local conflict always wins over target availability.
+    async fn ensure_local_authority_steady(
+        &self,
+        address: &ChatAddress,
+        scope_root: &Path,
+    ) -> Result<(), String> {
+        let meta = crate::services::conversation_authority_target::load_chat_control_meta(
+            scope_root,
+            address.chat_id().as_str(),
+        )
+        .await?
+        .unwrap_or_else(|| serde_json::json!({}));
+        let mut control = self
+            .conversation_authority
+            .control_view(address, &meta)
+            .await;
+        control.chat_agent_state = self.chat_agent_state(address).await.ok();
+        ensure_adoption_steady(&control)?;
+        let manifest = load_conversation_manifest(scope_root, address)
+            .await
+            .map_err(|error| error.to_string())?
+            .ok_or("Chat history unavailable")?;
+        if manifest
+            .latest_turn_status
+            .as_deref()
+            .is_some_and(|status| {
+                !rua_session::TurnLifecycleStatus::parse(status).is_syncable_conversation_state()
+            })
+        {
+            return Err("latest conversation turn is not terminal".into());
+        }
+        Ok(())
+    }
+
     /// Ask the remote Authority for the history requirement. The typed delivery
     /// error is preserved so callers can distinguish "unreachable, converge from
     /// the local replica" from an actual rejection.
@@ -247,8 +295,9 @@ impl ConversationInputIntake {
         agent_id: &str,
         authority_device_id: &str,
     ) -> Result<ConversationManifest, DeviceCommandDeliveryError> {
-        let local = current_sync_device_id(&self.sync_device)
-            .ok_or_else(|| DeviceCommandDeliveryError::Connect("Device identity unavailable".into()))?;
+        let local = current_sync_device_id(&self.sync_device).ok_or_else(|| {
+            DeviceCommandDeliveryError::Connect("Device identity unavailable".into())
+        })?;
         let manager = current_session_manager(self.remote_input_delivery.device_network())
             .await
             .map_err(|error| {
@@ -1562,18 +1611,19 @@ impl ConversationInputIntake {
         if previous_authority_device_id == replacement.device_id {
             return;
         }
-        let manager =
-            match current_session_manager(self.remote_input_delivery.device_network()).await {
-                Ok(manager) => manager,
-                Err(error) => {
-                    tracing::warn!(
-                        %chat_id,
-                        %error,
-                        "authority supersession skipped because the shared Device Session runtime is unavailable"
-                    );
-                    return;
-                }
-            };
+        let manager = match current_session_manager(self.remote_input_delivery.device_network())
+            .await
+        {
+            Ok(manager) => manager,
+            Err(error) => {
+                tracing::warn!(
+                    %chat_id,
+                    %error,
+                    "authority supersession skipped because the shared Device Session runtime is unavailable"
+                );
+                return;
+            }
+        };
         let command =
             crate::services::device_command_bus::ConversationAuthoritySupersedeDeviceCommand {
                 command_id: format!("authority-supersede-{}", uuid::Uuid::new_v4()),
@@ -1622,7 +1672,8 @@ fn ensure_adoption_steady(
             "cannot change authority placement while the chat has an active turn".to_string(),
         );
     }
-    if blockers.contains(&ChatAgentSwitchBlocker::QueuedInput) || !control.queue.entries.is_empty() {
+    if blockers.contains(&ChatAgentSwitchBlocker::QueuedInput) || !control.queue.entries.is_empty()
+    {
         return Err(
             "cannot change authority placement while the chat has queued input".to_string(),
         );

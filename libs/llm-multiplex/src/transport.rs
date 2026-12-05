@@ -155,9 +155,11 @@ fn shared_client(
         .read_timeout(Duration::from_secs(600))
         .connector_layer(timing::ConnectionTimingLayer(Arc::clone(&connections)))
         .dns_resolver(Arc::new(timing::TimedResolver));
-    let client = Arc::new(rua_http::build_client(builder).map_err(|e| LlmError::Config {
-        message: format!("failed to build HTTP client: {e}"),
-    })?);
+    let client = Arc::new(
+        rua_http::build_client(builder).map_err(|e| LlmError::Config {
+            message: format!("failed to build HTTP client: {e}"),
+        })?,
+    );
 
     if cache.1.len() >= MAX_SHARED_CLIENTS {
         if let Some(evicted) = cache.1.pop_front() {
@@ -284,8 +286,8 @@ impl HttpTransport {
             .json(body)
             .build()
             .map_err(|error| {
-            map_request_error(&self.config.provider_name, self.config.timeout, error)
-        })?;
+                map_request_error(&self.config.provider_name, self.config.timeout, error)
+            })?;
         self.send_stream_request_traced(path, request, trace).await
     }
 
@@ -305,8 +307,8 @@ impl HttpTransport {
             .body(body)
             .build()
             .map_err(|error| {
-            map_request_error(&self.config.provider_name, self.config.timeout, error)
-        })?;
+                map_request_error(&self.config.provider_name, self.config.timeout, error)
+            })?;
         trace.set("request_body_pre_serialized", true);
         self.send_stream_request_traced(path, request, trace).await
     }
@@ -459,8 +461,8 @@ impl HttpTransport {
             .send()
             .await
             .map_err(|error| {
-            map_request_error(&self.config.provider_name, self.config.timeout, error)
-        })?;
+                map_request_error(&self.config.provider_name, self.config.timeout, error)
+            })?;
 
         let status = response.status().as_u16();
         let retry_after_header = response

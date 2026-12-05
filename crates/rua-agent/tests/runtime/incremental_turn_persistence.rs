@@ -475,18 +475,18 @@ async fn complete_tool_messages_are_durable_before_next_model_call() {
     ];
     let provider_manager = ProviderManager::with_injected_source(Arc::new(
         rua_provider::InMemoryProviderSource::from_provider(Arc::new(BoundaryProbeProvider {
-        info: ProviderInfo {
-            id: "boundary-provider".to_string(),
-            name: "Boundary Provider".to_string(),
-            provider_type: Some("mock".to_string()),
-            is_local: false,
-            support_model_discovery: false,
-            support_connection_check: false,
-        },
-        calls: Arc::clone(&calls),
-        requests,
-        second_call_started: Arc::clone(&second_call_started),
-        release_second_call: Arc::clone(&release_second_call),
+            info: ProviderInfo {
+                id: "boundary-provider".to_string(),
+                name: "Boundary Provider".to_string(),
+                provider_type: Some("mock".to_string()),
+                is_local: false,
+                support_model_discovery: false,
+                support_connection_check: false,
+            },
+            calls: Arc::clone(&calls),
+            requests,
+            second_call_started: Arc::clone(&second_call_started),
+            release_second_call: Arc::clone(&release_second_call),
             first_tool_calls,
             context_window: 4096,
         }))

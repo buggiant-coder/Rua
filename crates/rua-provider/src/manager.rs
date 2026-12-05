@@ -730,10 +730,7 @@ impl ProviderManager {
         let provider = self
             .build_provider(&active.provider_id)
             .map_err(|e| LlmError::Config {
-                message: format!(
-                    "provider '{}' not found: {e}",
-                    active.provider_id
-                ),
+                message: format!("provider '{}' not found: {e}", active.provider_id),
             })?;
 
         if !provider.supports_model(&active.model) {

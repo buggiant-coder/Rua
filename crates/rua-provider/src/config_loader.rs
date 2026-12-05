@@ -357,7 +357,9 @@ impl ProviderConfigLoader {
         config: Option<&ProviderConfig>,
         revision: ProviderRevision,
     ) -> Result<(), LlmError> {
-        self.store.apply_inbound(provider_id, config, revision).await
+        self.store
+            .apply_inbound(provider_id, config, revision)
+            .await
     }
 
     /// Every committed provider fact, tombstones included, with its version.

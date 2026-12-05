@@ -1983,7 +1983,7 @@ async fn conversation_authority_placement_endpoint_is_explicit_and_cannot_be_cle
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn manual_authority_switch_requires_cooperation_from_the_current_authority() {
+async fn manual_authority_switch_adopts_the_offline_replica_on_the_selected_target() {
     let app = build_app();
     seed_reasoning_provider(&app).await;
     store_default_model(&app, "dashscope", "qwen3.7-plus").await;
@@ -2028,18 +2028,74 @@ async fn manual_authority_switch_requires_cooperation_from_the_current_authority
     )
     .await;
 
-    assert_eq!(switched.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // The selected target is this Device and the previous Authority is
+    // unreachable, so target-owned offline adoption succeeds with 200.
+    assert_eq!(switched.status(), StatusCode::OK);
+    let switched = read_json(switched).await;
+    assert_eq!(
+        switched["meta"]["authority_placement"]["device_id"],
+        local_device_id
+    );
+    assert_ne!(
+        switched["meta"]["authority_placement"]["authority_epoch"],
+        "0000000000000007000000000000000000000000"
+    );
     let persisted = rua_server::services::conversation_authority_target::load_optional_chat_authority_placement(
         &workspace_dir,
         &chat_id,
     )
     .await
     .expect("read placement")
-    .expect("placement preserved");
-    assert_eq!(persisted.device_id, "previous-authority-device");
-    assert_eq!(
+    .expect("placement adopted");
+    assert_eq!(persisted.device_id, local_device_id);
+    assert_ne!(
         persisted.authority_epoch,
         rua_server::services::conversation_authority_placement::ConversationAuthorityEpoch::from_parts(7, 0, [0; 8]),
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manual_authority_switch_to_unreachable_target_is_unavailable() {
+    let app = build_app();
+    seed_reasoning_provider(&app).await;
+    store_default_model(&app, "dashscope", "qwen3.7-plus").await;
+    let agent_id = "authority_unreachable_target_agent";
+    create_agent(&app.app, agent_id, "Authority unreachable target agent").await;
+    let local_device_id = app
+        .state
+        .sync_device
+        .read()
+        .expect("sync device lock")
+        .as_ref()
+        .map(|device| hex::encode(device.device_id_short()))
+        .expect("test sync device");
+    let created =
+        seed_materialized_chat(&app, agent_id, "Authority unreachable target chat").await;
+    let chat_id = created["id"].as_str().expect("chat id").to_string();
+
+    let switched = request(
+        &app.app,
+        Method::PUT,
+        &format!("/api/chats/{chat_id}/authority-placement"),
+        Some(json!({"device_id": "unreachable-target-device"})),
+        None,
+    )
+    .await;
+
+    // The current Authority is steady; the selected target cannot be reached.
+    assert_eq!(switched.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let history = request(
+        &app.app,
+        Method::GET,
+        &format!("/api/chats/{chat_id}"),
+        None,
+        None,
+    )
+    .await;
+    let history = read_json(history).await;
+    assert_eq!(
+        history["meta"]["authority_placement"]["device_id"],
+        local_device_id
     );
 }
 

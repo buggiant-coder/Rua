@@ -81,7 +81,9 @@ impl ProviderSecretSyncAdapter {
         HlcTimestamp {
             wall_ms: revision.wall_ms,
             counter: revision.counter,
-            device_id: revision.device_id.unwrap_or_else(|| device_bytes(device_id)),
+            device_id: revision
+                .device_id
+                .unwrap_or_else(|| device_bytes(device_id)),
         }
     }
 
@@ -238,10 +240,7 @@ impl DomainSyncAdapter for ProviderSecretSyncAdapter {
                     let local_value = match loader
                         .load_provider_opt_sync(&change.record_id)
                         .map_err(|e| {
-                            SyncError::Store(format!(
-                                "read provider {}: {e}",
-                                change.record_id
-                            ))
+                            SyncError::Store(format!("read provider {}: {e}", change.record_id))
                         })? {
                         Some(config) => serde_json::to_value(config)
                             .map_err(|e| SyncError::Store(format!("serialize provider: {e}")))?,

@@ -119,10 +119,7 @@ impl ProviderStore {
     /// No lock is taken: writes replace the file atomically, so a reader sees
     /// either the previous or the next complete document. A tombstone reads as
     /// "not configured"; an absent file means the provider never existed.
-    pub(crate) fn read_sync(
-        &self,
-        provider_id: &str,
-    ) -> Result<Option<ProviderConfig>, LlmError> {
+    pub(crate) fn read_sync(&self, provider_id: &str) -> Result<Option<ProviderConfig>, LlmError> {
         Ok(self
             .read_record(provider_id)?
             .and_then(|record| record.config))
@@ -346,8 +343,9 @@ impl ProviderStore {
                 deleted: true,
             })),
             PROVIDER_RECORD_KIND_UPSERT => {
-                let config = serde_json::from_value::<ProviderConfig>(value)
-                    .map_err(|err| provider_config_error("parse", provider_id, &path, err.into()))?;
+                let config = serde_json::from_value::<ProviderConfig>(value).map_err(|err| {
+                    provider_config_error("parse", provider_id, &path, err.into())
+                })?;
                 Ok(Some(ProviderCommit {
                     provider_id: provider_id.to_string(),
                     config: Some(config),

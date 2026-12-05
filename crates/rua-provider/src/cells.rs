@@ -26,7 +26,11 @@ impl ProviderCells {
 
     /// The cell store handle is retained for API compatibility; provider
     /// persistence is owned by `ProviderStore`.
-    pub fn with_key(_cell_store: Arc<FileSystemCellStore>, base_dir: PathBuf, key: [u8; 32]) -> Self {
+    pub fn with_key(
+        _cell_store: Arc<FileSystemCellStore>,
+        base_dir: PathBuf,
+        key: [u8; 32],
+    ) -> Self {
         Self::with_optional_key(base_dir, Some(key))
     }
 

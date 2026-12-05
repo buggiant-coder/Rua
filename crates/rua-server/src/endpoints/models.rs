@@ -1301,7 +1301,11 @@ async fn add_model(
 
     publish_provider_commit(&state, &commit).await;
 
-    (StatusCode::CREATED, Json(ProviderDto::from(commit.live_config()))).into_response()
+    (
+        StatusCode::CREATED,
+        Json(ProviderDto::from(commit.live_config())),
+    )
+        .into_response()
 }
 
 async fn delete_model(
@@ -1352,7 +1356,11 @@ async fn delete_model_inner(state: AppState, id: String, model_id: String) -> Re
 
     publish_provider_commit(&state, &commit).await;
 
-    (StatusCode::OK, Json(ProviderDto::from(commit.live_config()))).into_response()
+    (
+        StatusCode::OK,
+        Json(ProviderDto::from(commit.live_config())),
+    )
+        .into_response()
 }
 
 async fn update_model_config(
@@ -1456,7 +1464,11 @@ async fn update_model_config_inner(
 
     publish_provider_commit(&state, &commit).await;
 
-    (StatusCode::OK, Json(ProviderDto::from(commit.live_config()))).into_response()
+    (
+        StatusCode::OK,
+        Json(ProviderDto::from(commit.live_config())),
+    )
+        .into_response()
 }
 
 async fn list_templates(

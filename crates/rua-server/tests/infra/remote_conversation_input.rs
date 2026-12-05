@@ -3,8 +3,8 @@ use std::sync::Arc;
 use rua_channel::core::console::ConsoleChatRequest;
 use rua_server::services::conversation_authority::ConversationInputAcceptanceMode;
 use rua_server::services::device_command_bus::{
-    validate_remote_conversation_input_ack, DeviceCommandDeliveryError,
-    RemoteConversationInputAck, RemoteConversationInputRequest,
+    validate_remote_conversation_input_ack, DeviceCommandDeliveryError, RemoteConversationInputAck,
+    RemoteConversationInputRequest,
 };
 use rua_server::services::remote_conversation_input::{
     RemoteConversationInputDelivery, RemoteConversationInputParams,

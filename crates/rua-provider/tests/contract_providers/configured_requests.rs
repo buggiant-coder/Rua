@@ -400,8 +400,16 @@ async fn cell_ingress_persists_defaults_and_preserves_explicit_settings() {
     )
     .unwrap()];
     cells.cell("openai").write(cfg).await.unwrap();
-    let stored: Value =
-        serde_json::from_slice(&std::fs::read(dir.path().join("providers").join("providers").join("openai.json")).unwrap()).unwrap();
+    let stored: Value = serde_json::from_slice(
+        &std::fs::read(
+            dir.path()
+                .join("providers")
+                .join("providers")
+                .join("openai.json"),
+        )
+        .unwrap(),
+    )
+    .unwrap();
     assert_eq!(stored["models"][0]["thinking_enabled"], true);
     assert_eq!(stored["models"][0]["reasoning_effort"], "medium");
     assert_eq!(stored["models"][0]["custom_metadata"], 17);
@@ -427,7 +435,10 @@ async fn cell_ingress_persists_defaults_and_preserves_explicit_settings() {
         .await
         .unwrap();
     let loaded = cells.cell("openai").read().await.unwrap().unwrap();
-    assert_eq!(updated.live_config().models[0].thinking_enabled, Some(false));
+    assert_eq!(
+        updated.live_config().models[0].thinking_enabled,
+        Some(false)
+    );
     assert_eq!(loaded.models[0].reasoning_effort.as_deref(), Some("high"));
 }
 
