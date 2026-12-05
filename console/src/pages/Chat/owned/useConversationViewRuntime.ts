@@ -87,6 +87,7 @@ import {
   type ConversationGap,
 } from "./conversationStateConvergence";
 import type { ConversationActivityWake } from "./useConversationActivityWake";
+import { detachedTransientConversationView } from "./turnResidency";
 import {
   joinHistoryWindow,
   historyWindowGap,
@@ -383,14 +384,14 @@ type ChatViewCacheEntry = {
   hasDurableHistory: boolean;
   locatedHistory: ChatHistory | null;
   approvalSnapshot: ApprovalSnapshot;
+  /** Completed Turns whose durable history may still lag; not a live cursor. */
   retainedCompletedLiveRuns: RetainedCompletedLiveRun[];
-  activeUser: Message | null;
-  streamFold: ConversationStreamFold | null;
-  activityCursor: ConversationActivityCursor | null;
   updatedAt: number;
   scrollTop?: number;
   followLatest?: boolean;
 };
+
+const DETACHED_TRANSIENT_VIEW = detachedTransientConversationView();
 
 const chatViewCache = new Map<string, ChatViewCacheEntry>();
 let chatViewCacheBytes = 0;
@@ -529,19 +530,12 @@ function writeChatViewCache(
   history: ChatHistory | null,
   approvalSnapshot: ApprovalSnapshot,
   retainedCompletedLiveRuns?: RetainedCompletedLiveRun[],
-  runtime?: Pick<
-    ChatViewCacheEntry,
-    "activeUser" | "streamFold" | "activityCursor"
-  >,
   locatedHistory?: ChatHistory | null,
 ) {
   if (!chatId) return;
   const key = chatViewCacheKey(agentId, chatId);
   const previous = chatViewCache.get(key);
-  const hasRuntimeState = Boolean(
-    runtime?.activeUser || runtime?.streamFold || runtime?.activityCursor,
-  );
-  if (!history && !previous?.hasDurableHistory && !hasRuntimeState) {
+  if (!history && !previous?.hasDurableHistory) {
     return;
   }
   const durableHistory = history ?? previous?.history ?? { messages: [] };
@@ -555,11 +549,6 @@ function writeChatViewCache(
     approvalSnapshot,
     retainedCompletedLiveRuns:
       retainedCompletedLiveRuns ?? previous?.retainedCompletedLiveRuns ?? [],
-    activeUser: runtime ? runtime.activeUser : previous?.activeUser ?? null,
-    streamFold: runtime ? runtime.streamFold : previous?.streamFold ?? null,
-    activityCursor: runtime
-      ? runtime.activityCursor
-      : previous?.activityCursor ?? null,
     updatedAt: Date.now(),
     scrollTop: previous?.scrollTop,
     followLatest: previous?.followLatest,
@@ -574,9 +563,7 @@ function writeChatViewCache(
     chatViewCache.size > CHAT_VIEW_RUNTIME_POLICY.maxRetainedConversations ||
     chatViewCacheBytes > byteLimit
   ) {
-    const oldest = [...chatViewCache.entries()].find(
-      ([, entry]) => !entry.streamFold || entry.streamFold.sawTerminal,
-    );
+    const oldest = [...chatViewCache.entries()][0];
     if (!oldest) break;
     chatViewCacheBytes -= oldest[1].estimatedBytes;
     chatViewCache.delete(oldest[0]);
@@ -1413,10 +1400,10 @@ export function useConversationViewRuntime({
       },
   );
   const [activeUser, setActiveUser] = useState<Message | null>(
-    () => initialCachedViewRef.current?.activeUser ?? null,
+    DETACHED_TRANSIENT_VIEW.activeUser,
   );
   const [streamFold, setStreamFold] = useState<ConversationStreamFold | null>(
-    () => initialCachedViewRef.current?.streamFold ?? null,
+    DETACHED_TRANSIENT_VIEW.streamFold,
   );
   const [activeRegeneration, setActiveRegeneration] =
     useState<ActiveRegeneration | null>(null);
@@ -1470,11 +1457,11 @@ export function useConversationViewRuntime({
   } | null>(null);
   const liveConnectionStateRef = useRef<ConsoleSubscriptionState>("stopped");
   const activeUserRef = useRef<Message | null>(
-    initialCachedViewRef.current?.activeUser ?? null,
+    DETACHED_TRANSIENT_VIEW.activeUser,
   );
   const pendingSubmittedUserRef = useRef<Message | null>(null);
   const streamFoldRef = useRef<ConversationStreamFold | null>(
-    initialCachedViewRef.current?.streamFold ?? null,
+    DETACHED_TRANSIENT_VIEW.streamFold,
   );
   const retainedCompletedLiveRunsRef = useRef<RetainedCompletedLiveRun[]>(
     initialCachedViewRef.current?.retainedCompletedLiveRuns ?? [],
@@ -1490,7 +1477,7 @@ export function useConversationViewRuntime({
     [identity.viewKey],
   );
   const activityCursorRef = useRef<ConversationActivityCursor | null>(
-    initialCachedViewRef.current?.activityCursor ?? null,
+    DETACHED_TRANSIENT_VIEW.activityCursor,
   );
   const loadingOlderRef = useRef(false);
   const conversationResetInitializedRef = useRef(false);
@@ -2946,10 +2933,11 @@ export function useConversationViewRuntime({
     pendingSubmittedUserRef.current = null;
     committedConfigRevisionRef.current = 0;
     committedModelRef.current = cached?.history.model;
-    setActiveUser(cached?.activeUser ?? null);
-    activeUserRef.current = cached?.activeUser ?? null;
-    setStreamFold(cached?.streamFold ?? null);
-    streamFoldRef.current = cached?.streamFold ?? null;
+    setActiveUser(DETACHED_TRANSIENT_VIEW.activeUser);
+    activeUserRef.current = DETACHED_TRANSIENT_VIEW.activeUser;
+    setStreamFold(DETACHED_TRANSIENT_VIEW.streamFold);
+    streamFoldRef.current = DETACHED_TRANSIENT_VIEW.streamFold;
+    retainedCompletedLiveRunsRef.current = [];
     activeRegenerationRef.current = null;
     setActiveRegeneration(null);
     setApprovalSnapshot({ pending: [], resolved: [] });
@@ -2959,7 +2947,7 @@ export function useConversationViewRuntime({
     loadingOlderRef.current = false;
     acpHistoryPreviewPreparingRef.current = false;
     lastAcpHistoryPreviewIdRef.current = null;
-    activityCursorRef.current = cached?.activityCursor ?? null;
+    activityCursorRef.current = DETACHED_TRANSIENT_VIEW.activityCursor;
     setSelectedVariantOverrides({});
     updateQueuedSubmissions([]);
   }, [
@@ -3631,21 +3619,14 @@ export function useConversationViewRuntime({
       history,
       approvalSnapshot,
       retainedCompletedLiveRunsRef.current,
-      {
-        activeUser,
-        streamFold,
-        activityCursor: activityCursorRef.current,
-      },
       locatedHistory,
     );
   }, [
-    activeUser,
     approvalSnapshot,
     conversationId,
     history,
     locatedHistory,
     runtimeOwnerKey,
-    streamFold,
     deferInitialAttach,
   ]);
 
