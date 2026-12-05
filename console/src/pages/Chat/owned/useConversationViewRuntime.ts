@@ -89,7 +89,7 @@ import type { ConversationActivityWake } from "./useConversationActivityWake";
 import { detachedTransientConversationView } from "./turnResidency";
 import {
   joinHistoryWindow,
-  historyWindowGap,
+  newestMessageId,
   preserveLoadedHistory,
 } from "./locatedHistory";
 import { triggerTargetedSyncCycle } from "./conversationLiveActivityViewer";
@@ -346,8 +346,9 @@ export type ConversationViewRuntime = {
   ) => Promise<void>;
   loadOlder: () => Promise<void>;
   locateTurn: (turnId: string) => Promise<void>;
-  loadHistoryGap: () => Promise<void>;
-  historyGap: { beforeMessageId: string; count: number } | null;
+  located: boolean;
+  locatedHasNewerMessages: boolean;
+  returnToLatest: () => void;
   reload: () => void;
   applyCommittedModel: (model: ModelSlot | null) => void;
   applyCommittedAuthorityPlacement: (
@@ -1289,9 +1290,10 @@ export function useConversationViewRuntime({
     initialCachedViewRef.current?.locatedHistory ?? null,
   );
   const locateVersion = useRef(0);
-  const locatedReadBusy = useRef(false);
+  const locatedBaselineNewestRef = useRef<string | null>(null);
   useEffect(() => {
     locateVersion.current += 1;
+    locatedBaselineNewestRef.current = null;
     setLocatedHistory(
       readChatViewCache(runtimeOwnerKey, conversationId)?.locatedHistory ??
         null,
@@ -1814,6 +1816,7 @@ export function useConversationViewRuntime({
       setActiveRegeneration(null);
       setContextCompactionStatus(null);
       setStatus("idle");
+      locatedBaselineNewestRef.current = null;
       setLocatedHistory(null);
       locateVersion.current += 1;
       setHistory((current) => rolledBackHistory(current, event.beforeTurnId));
@@ -2764,6 +2767,7 @@ export function useConversationViewRuntime({
           turnLimit: INITIAL_CHAT_TURN_PAGE_SIZE,
         });
         if (version !== locateVersion.current) return;
+        locatedBaselineNewestRef.current = newestMessageId(historyRef.current);
         setLocatedHistory(page);
       } catch (err) {
         if (version === locateVersion.current)
@@ -2773,55 +2777,29 @@ export function useConversationViewRuntime({
     [conversationId],
   );
 
-  const loadHistoryGap = useCallback(async () => {
-    const gap = historyWindowGap(history, locatedHistory);
-    if (!conversationId || !gap || locatedReadBusy.current) return;
-    locatedReadBusy.current = true;
-    const version = locateVersion.current;
-    try {
-      const older = await conversationApi.getHistory(conversationId, {
-        beforeTurnOrdinal: gap.beforeTurnOrdinal,
-        turnLimit: INITIAL_CHAT_TURN_PAGE_SIZE,
-      });
-      if (version !== locateVersion.current) return;
-      if (gap.beforeMessageId === history?.messages[0]?.id) {
-        setHistory((current) =>
-          current ? joinHistoryWindow(current, older) : older,
-        );
-      } else {
-        setLocatedHistory((current) =>
-          current ? joinHistoryWindow(current, older) : older,
-        );
-      }
-    } catch (err) {
-      if (version === locateVersion.current)
-        setError(err instanceof Error ? err.message : String(err));
-    } finally {
-      locatedReadBusy.current = false;
-    }
-  }, [conversationId, history, locatedHistory]);
-
-  useEffect(() => {
-    if (
-      !locatedHistory ||
-      !history ||
-      historyWindowGap(history, locatedHistory)
-    )
-      return;
-    setHistory((current) =>
-      current ? joinHistoryWindow(current, locatedHistory) : locatedHistory,
-    );
+  const returnToLatest = useCallback(() => {
+    if (!locatedHistory) return;
+    locatedBaselineNewestRef.current = null;
     setLocatedHistory(null);
-  }, [history, locatedHistory]);
+    locateVersion.current += 1;
+    if (conversationId)
+      void refreshChatHistory(conversationId, isCurrentConversation).catch(
+        (err) => {
+          if (isCurrentConversation())
+            setError(err instanceof Error ? err.message : String(err));
+        },
+      );
+  }, [
+    conversationId,
+    isCurrentConversation,
+    locatedHistory,
+    refreshChatHistory,
+  ]);
 
   const loadOlder = useCallback(async () => {
     if (!conversationId || loadingOlderRef.current) return;
-    const loadingLocated = Boolean(
-      locatedHistory &&
-        (locatedHistory.oldest_turn_ordinal ?? 0) <
-          (history?.oldest_turn_ordinal ?? Infinity),
-    );
-    const oldest = loadingLocated ? locatedHistory : history;
+    const loadingLocated = Boolean(locatedHistory);
+    const oldest = locatedHistory ?? history;
     const beforeTurnOrdinal = oldest?.oldest_turn_ordinal;
     if (!oldest?.has_more_before || !beforeTurnOrdinal) return;
 
@@ -3493,14 +3471,11 @@ export function useConversationViewRuntime({
     [conversationId, isCurrentConversation, refreshApprovalSnapshot],
   );
 
-  const displayHistory = useMemo(
-    () =>
-      history && locatedHistory
-        ? joinHistoryWindow(history, locatedHistory)
-        : history,
-    [history, locatedHistory],
-  );
+  // Located mode shows exactly one contiguous window. The latest page stays in
+  // its own cache and is only rendered again by returnToLatest().
+  const displayHistory = locatedHistory ?? history;
   const effectiveHistory = useMemo(() => {
+    if (locatedHistory) return locatedHistory;
     const projectionState = convergence.project({
       serverHistory: displayHistory,
       pendingDeliveries: remotePendingSubmissions.map(
@@ -3520,6 +3495,7 @@ export function useConversationViewRuntime({
   }, [
     convergence,
     displayHistory,
+    locatedHistory,
     remotePendingSubmissions,
     activeUser,
     streamFold,
@@ -3540,8 +3516,9 @@ export function useConversationViewRuntime({
         effectiveHistory || undefined,
         {
           selectedVariantOverrides,
-          liveActive: status === "streaming",
-          hasLiveProjection: Boolean(activeUser || streamFold),
+          liveActive: !locatedHistory && status === "streaming",
+          hasLiveProjection:
+            !locatedHistory && Boolean(activeUser || streamFold),
         },
       ),
     [
@@ -3549,6 +3526,7 @@ export function useConversationViewRuntime({
       activeUser,
       conversationId,
       effectiveHistory,
+      locatedHistory,
       selectedVariantOverrides,
       status,
       streamFold,
@@ -3748,6 +3726,7 @@ export function useConversationViewRuntime({
   const rollback = useCallback(
     async (beforeTurnId: string) => {
       if (!conversationId || !beforeTurnId) return;
+      locatedBaselineNewestRef.current = null;
       setLocatedHistory(null);
       locateVersion.current += 1;
 
@@ -3826,9 +3805,7 @@ export function useConversationViewRuntime({
     contextCompactionStatus,
     loadingOlder,
     hasMoreBefore: Boolean(
-      locatedHistory &&
-        (locatedHistory.oldest_turn_ordinal ?? 0) <
-          (history?.oldest_turn_ordinal ?? Infinity)
+      locatedHistory
         ? locatedHistory.has_more_before
         : history?.has_more_before,
     ),
@@ -3845,8 +3822,13 @@ export function useConversationViewRuntime({
     editQueuedSubmission,
     loadOlder,
     locateTurn,
-    loadHistoryGap,
-    historyGap: historyWindowGap(history, locatedHistory),
+    located: Boolean(locatedHistory),
+    locatedHasNewerMessages: Boolean(
+      locatedHistory &&
+        locatedBaselineNewestRef.current &&
+        newestMessageId(history) !== locatedBaselineNewestRef.current,
+    ),
+    returnToLatest,
     reload,
     applyCommittedModel,
     applyCommittedAuthorityPlacement,

@@ -517,6 +517,59 @@ describe("OwnedConversationSurface", () => {
     ).toBeInTheDocument();
   });
 
+  it("hides return-to-latest while the authority-unknown banner is active", async () => {
+    const page = (first: number, last: number) => ({
+      status: "idle",
+      model: configuredModel,
+      oldest_turn_ordinal: first,
+      newest_turn_ordinal: last,
+      has_more_before: first > 1,
+      messages: Array.from({ length: last - first + 1 }, (_, index) => [
+        {
+          id: "u" + (first + index),
+          turn_id: "t" + (first + index),
+          role: "user",
+          content: "Question " + (first + index),
+        },
+        {
+          id: "a" + (first + index),
+          turn_id: "t" + (first + index),
+          role: "assistant",
+          content: "Answer " + (first + index),
+        },
+      ]).flat(),
+    });
+    const surface = (authorityPlacementUnknown: boolean) => (
+      <MemoryRouter>
+        <OwnedConversationSurface
+          address={{ chatId: "chat-located" }}
+          executionAgentId="default"
+          chatModel={configuredModel}
+          authorityPlacementUnknown={authorityPlacementUnknown}
+        />
+      </MemoryRouter>
+    );
+    mockGetChat.mockResolvedValue(page(21, 40));
+    const view = render(surface(false));
+    await screen.findByText("Answer 40");
+    mockGetChat.mockResolvedValueOnce(page(1, 10));
+    await act(async () => {
+      sessionStorage.setItem(
+        "rua_search_scroll_target",
+        JSON.stringify({ conversationId: "chat-located", turnId: "t5" }),
+      );
+      window.dispatchEvent(new Event("rua-search-scroll"));
+    });
+    expect(
+      await screen.findByRole("button", { name: "返回最新" }),
+    ).toBeInTheDocument();
+    view.rerender(surface(true));
+    await waitFor(() =>
+      expect(screen.queryByRole("button", { name: "返回最新" })).toBeNull(),
+    );
+    view.unmount();
+  });
+
   describe("background work status", () => {
     it("shows an explicit waiting indicator when idle with pending items", async () => {
       mockGetChat.mockResolvedValue({

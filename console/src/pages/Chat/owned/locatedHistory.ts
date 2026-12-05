@@ -51,27 +51,9 @@ export function joinHistoryWindow(
   };
 }
 
-export function historyWindowGap(
-  current: ChatHistory | null,
-  located: ChatHistory | null,
-) {
-  if (!current || !located) return null;
-  const [earlier, later] =
-    (current.oldest_turn_ordinal ?? 0) < (located.oldest_turn_ordinal ?? 0)
-      ? [current, located]
-      : [located, current];
-  if (
-    later.oldest_turn_ordinal == null ||
-    earlier.newest_turn_ordinal == null ||
-    earlier.newest_turn_ordinal + 1 >= later.oldest_turn_ordinal
-  )
-    return null;
-  return {
-    beforeMessageId:
-      typeof later.messages[0]?.id === "string" ? later.messages[0].id : "",
-    count: later.oldest_turn_ordinal - earlier.newest_turn_ordinal - 1,
-    beforeTurnOrdinal: later.oldest_turn_ordinal,
-  };
+export function newestMessageId(history: ChatHistory | null): string | null {
+  const id = history?.messages[history.messages.length - 1]?.id;
+  return typeof id === "string" ? id : null;
 }
 
 export function preserveLoadedHistory(
