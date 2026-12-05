@@ -70,7 +70,7 @@ async fn delivered(
     attempt: u32,
     calls: usize,
 ) {
-    tokio::time::timeout(Duration::from_secs(20), async {
+    let result = tokio::time::timeout(Duration::from_secs(20), async {
         loop {
             if executor
                 .state
@@ -93,8 +93,33 @@ async fn delivered(
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
-    .await
-    .expect("the original executor must deliver exactly one durable result to the new Authority");
+    .await;
+    if let Err(error) = result {
+        let pending = executor
+            .state
+            .task_runtime
+            .pending_terminal_deliveries(Some(owner))
+            .await
+            .unwrap();
+        let notes = note_count(current, owner.chat_id(), id, attempt).await;
+        let active = current
+            .state
+            .conversation_authority
+            .active_turn(&owner.chat_address)
+            .await;
+        let requests = current.captured.requests.lock().await.len();
+        let delivery_error = executor
+            .state
+            .task_runtime
+            .terminal_delivery_error(owner, id, attempt)
+            .await
+            .unwrap();
+        panic!(
+            "the original executor must deliver exactly one durable result to the new Authority: {error}; pending={pending:?}, delivery_error={delivery_error:?}, current_requests={requests}, active={active:?}, notes={notes}, placement={:?}, inbox={:?}",
+            current.placement(owner.chat_id()).await,
+            current.state.inbound_inbox.diagnostics(8),
+        );
+    }
     current.idle(owner.chat_id()).await;
 }
 

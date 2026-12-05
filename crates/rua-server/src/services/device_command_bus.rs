@@ -375,6 +375,18 @@ pub struct ConversationAuthorityAdoptDeviceCommand {
     pub target_device_id: String,
     pub expected_authority_epoch: ConversationAuthorityEpoch,
     pub required_manifest: ConversationManifest,
+    /// The execution location the user picked for the selected Device. The
+    /// target resolves and records it itself, so the controller never appoints
+    /// placement or directory on the target's behalf.
+    pub selection: rua_core::ExecutionDirectorySelection,
+    /// Chat permission rules in force on the current Authority. The target waits
+    /// until it has applied exactly these before its first Turn.
+    #[serde(default)]
+    pub settings: serde_json::Value,
+    /// Whether the current Authority could publish those rules. When Sync is off
+    /// nothing was published, so the target keeps its applied rules.
+    #[serde(default)]
+    pub settings_published: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -383,6 +395,10 @@ pub struct ConversationAuthorityAdoptDeviceResponse {
     pub target_device_id: String,
     pub address: ChatAddress,
     pub placement: ConversationAuthorityPlacement,
+    /// The target's confirmed Chat projection after adoption. Controllers apply
+    /// this only after the adoption reply arrives.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub chat: Option<ChatMetadataRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -3168,22 +3184,80 @@ impl DeviceCommandHandler {
 
     async fn handle_conversation_authority_adopt(
         &self,
-        _command: ConversationAuthorityAdoptDeviceCommand,
+        command: ConversationAuthorityAdoptDeviceCommand,
     ) -> DeviceCommandResponse {
-        DeviceCommandResponse::Rejected {
-            reason: "cooperative_handoff_required".into(),
-            detail: "Changing the Chat Device requires release by its current Authority".into(),
+        if let Err(error) = command.validate_for_target(&self.local_device_id) {
+            return DeviceCommandResponse::Rejected {
+                reason: "invalid_authority_adopt".into(),
+                detail: error.to_string(),
+            };
+        }
+        let Some(intake) = self.conversation_input_intake.as_ref() else {
+            return DeviceCommandResponse::Rejected {
+                reason: "authority_adopt_unavailable".into(),
+                detail: "target Device has no unified conversation intake".into(),
+            };
+        };
+        match Box::pin(intake.adopt_authority_at_target(command.clone())).await {
+            Ok(record) => {
+                let placement = match crate::services::conversation_authority_placement::parse_conversation_authority_placement(&record.meta) {
+                    Ok(placement) => placement,
+                    Err(error) => {
+                        return DeviceCommandResponse::Rejected {
+                            reason: "authority_adopt_failed".into(),
+                            detail: error.to_string(),
+                        }
+                    }
+                };
+                DeviceCommandResponse::ConversationAuthorityAdopt {
+                    response: ConversationAuthorityAdoptDeviceResponse {
+                        command_id: command.command_id,
+                        target_device_id: command.target_device_id,
+                        address: command.address,
+                        placement,
+                        chat: Some(record),
+                    },
+                }
+            }
+            Err(detail) => DeviceCommandResponse::Rejected {
+                reason: "authority_adopt_rejected".into(),
+                detail,
+            },
         }
     }
 
     async fn handle_conversation_authority_supersede(
         &self,
-        _command: ConversationAuthoritySupersedeDeviceCommand,
+        command: ConversationAuthoritySupersedeDeviceCommand,
     ) -> DeviceCommandResponse {
-        DeviceCommandResponse::Rejected {
-            reason: "cooperative_handoff_required".into(),
-            detail: "Chat authority changes are committed by the cooperative handoff journal"
-                .into(),
+        if let Err(error) = command.validate_for_target(&self.local_device_id) {
+            return DeviceCommandResponse::Rejected {
+                reason: "invalid_authority_supersede".into(),
+                detail: error.to_string(),
+            };
+        }
+        let Some(intake) = self.conversation_input_intake.as_ref() else {
+            return DeviceCommandResponse::Rejected {
+                reason: "authority_supersede_unavailable".into(),
+                detail: "target Device has no unified conversation intake".into(),
+            };
+        };
+        match Box::pin(intake.supersede_authority_at_source(&command)).await {
+            Ok((_record, placement, superseded_input_ids)) => {
+                DeviceCommandResponse::ConversationAuthoritySuperseded {
+                    response: ConversationAuthoritySupersedeDeviceResponse {
+                        command_id: command.command_id,
+                        target_device_id: command.target_device_id,
+                        address: command.address,
+                        placement,
+                        superseded_input_ids,
+                    },
+                }
+            }
+            Err(detail) => DeviceCommandResponse::Rejected {
+                reason: "authority_supersede_rejected".into(),
+                detail,
+            },
         }
     }
 
@@ -3391,6 +3465,7 @@ impl ConversationAuthorityAdoptDeviceCommand {
         if self.agent_id.trim().is_empty()
             || self.chat_id().trim().is_empty()
             || self.required_manifest.address != self.address
+            || self.selection.device_id != self.target_device_id
         {
             return Err(DeviceCommandBusError::InvalidId(format!(
                 "{}:{}",

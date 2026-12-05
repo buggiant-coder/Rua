@@ -53,7 +53,7 @@ use rua_server::services::conversation_manifest::{
 use rua_server::services::device_command_bus::{
     deliver_acp_chat_command_via_session, deliver_collaboration_device_command_via_session,
     deliver_conversation_authority_adopt_via_session,
-    deliver_conversation_authority_supersede_via_session, deliver_conversation_control_via_session,
+    deliver_conversation_control_via_session,
     deliver_conversation_manifest_command_via_session, deliver_project_device_command_via_session,
     deliver_remote_chat_control_via_session, deliver_remote_conversation_input_via_session,
     deliver_terminal_device_command_via_session, AcpChatDeviceAction, AcpChatDeviceCommand,
@@ -823,6 +823,13 @@ fn v8_chat_command_variants_round_trip() {
         target_device_id: "target-device".to_string(),
         expected_authority_epoch: rua_server::services::conversation_authority_placement::ConversationAuthorityEpoch::from_parts(1, 0, [0; 8]),
         required_manifest: manifest,
+        selection: rua_core::ExecutionDirectorySelection {
+            device_id: "target-device".to_string(),
+            path: None,
+            extra: Default::default(),
+        },
+        settings: serde_json::Value::Null,
+        settings_published: false,
     };
     let response = ConversationAuthorityAdoptDeviceResponse {
         command_id: command.command_id.clone(),
@@ -836,6 +843,7 @@ fn v8_chat_command_variants_round_trip() {
                     "sha256:1111111111111111111111111111111111111111111111111111111111111111"
                         .to_string(),
             },
+        chat: None,
     };
     let gap_manifest = command.required_manifest.clone();
     assert_json_round_trip(command);
@@ -1554,6 +1562,13 @@ fn authority_adopt_command(
         target_device_id: target_device_id.to_string(),
         expected_authority_epoch: rua_server::services::conversation_authority_placement::ConversationAuthorityEpoch::from_parts(1, 0, [0; 8]),
         required_manifest,
+        selection: rua_core::ExecutionDirectorySelection {
+            device_id: target_device_id.to_string(),
+            path: None,
+            extra: Default::default(),
+        },
+        settings: serde_json::Value::Null,
+        settings_published: false,
     }
 }
 
@@ -7621,128 +7636,191 @@ async fn higher_epoch_wake_interrupts_only_the_old_live_route() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn legacy_authority_adopt_cannot_bypass_cooperative_handoff() {
-    let source_state_dir = TempDir::new().unwrap();
-    let source_state = test_state(source_state_dir.path().to_path_buf());
-    let target_state_dir = TempDir::new().unwrap();
-    let target_state = test_state(target_state_dir.path().to_path_buf());
-    let source_id = hex::encode(
-        DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[56; 32])).local_device_id(),
-    );
-    let target_id = hex::encode(
-        DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[57; 32])).local_device_id(),
-    );
-    let source = build_runtime(
-        56,
-        [55; 32],
-        vec![peer_entry(57)],
-        Some(full_command_handler(&source_state, &source_id)),
-        Vec::new(),
-        test_config(),
+async fn target_device_commits_authority_adoption_and_supersedes_the_old_authority() {
+    let secret = rua_sync::identity::NetworkSecret::generate();
+    let source = handoff::Peer::new(&secret).await;
+    let target = handoff::Peer::new(&secret).await;
+    source.pair(&[&target]);
+    target.pair(&[&source]);
+    let chat = uuid::Uuid::new_v4().to_string();
+    source.submit(&chat, "adopt me").await;
+    let old = source.placement(&chat).await;
+    let before = load_conversation_manifest(
+        source.state.chat_workspace().as_path(),
+        &ChatAddress::new(&chat),
     )
-    .await;
-    let target = build_runtime(
-        57,
-        [55; 32],
-        vec![peer_entry(56)],
-        Some(full_command_handler(&target_state, &target_id)),
-        Vec::new(),
-        test_config(),
+    .await
+    .unwrap()
+    .unwrap();
+
+    let mut command = authority_adopt_command(
+        &format!("adopt-{chat}"),
+        &source.device_id,
+        &target.device_id,
+        &chat,
+        before.clone(),
+    );
+    command.expected_authority_epoch = old.authority_epoch;
+    let manager = source
+        .state
+        .sync_transfer_session_manager
+        .read()
+        .unwrap()
+        .clone()
+        .expect("source Device Session manager");
+    let response =
+        deliver_conversation_authority_adopt_via_session(&manager, &command, Duration::from_secs(30))
+            .await
+            .expect("the selected target commits the adoption");
+
+    assert_eq!(response.placement.device_id, target.device_id);
+    assert!(
+        response.placement.authority_epoch > old.authority_epoch,
+        "the target mints its own newer epoch"
+    );
+    assert_eq!(
+        response.placement.base_manifest_hash,
+        before.hash().unwrap(),
+        "adoption fences the history it committed"
+    );
+    assert_eq!(target.placement(&chat).await, response.placement);
+    let after = load_conversation_manifest(
+        target.state.chat_workspace().as_path(),
+        &ChatAddress::new(&chat),
     )
-    .await;
-    install_connectable_peer(&source, &target);
-    let source_workspace = source_state.chat_workspace();
-    let target_workspace = target_state.chat_workspace();
-    for empty in [false, true] {
-        let chat = uuid::Uuid::new_v4().to_string();
-        if empty {
-            seed_adoptable_empty_chat(source_workspace.as_path(), &chat, &source_id, "available")
-                .await;
-        } else {
-            seed_adoptable_chat(source_workspace.as_path(), &chat, &source_id, "available").await;
-        }
-        seed_adoptable_empty_chat(target_workspace.as_path(), &chat, &source_id, "available").await;
-        let old = load_conversation_manifest(target_workspace.as_path(), &ChatAddress::new(&chat))
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(
+        after.compare(&before).matches,
+        "adoption preserves the original Chat history"
+    );
+    assert_eq!(
+        target
+            .store()
+            .read_turn_range(&chat, 1, usize::MAX)
             .await
             .unwrap()
-            .unwrap();
-        let manifest =
-            load_conversation_manifest(source_workspace.as_path(), &ChatAddress::new(&chat))
-                .await
-                .unwrap()
-                .unwrap();
-        let command = authority_adopt_command(
-            &format!("legacy-adopt-{chat}"),
-            &source_id,
-            &target_id,
-            &chat,
-            manifest,
-        );
-        for _ in 0..2 {
-            let error = deliver_conversation_authority_adopt_via_session(
-                source.runtime.session_manager(),
-                &command,
-                Duration::from_secs(5),
-            )
+            .len(),
+        1,
+        "adoption keeps the committed Turn instead of rebuilding the Chat"
+    );
+
+    // The previous Authority converges on the same confirmed placement.
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if source.placement(&chat).await == response.placement {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the previous Authority observes its supersession");
+
+    target.submit(&chat, "after adoption").await;
+    assert_eq!(
+        source.captured.requests.lock().await.len(),
+        1,
+        "the old Authority must not execute the next Turn"
+    );
+    assert_eq!(
+        target.captured.requests.lock().await.len(),
+        1,
+        "the selected target owns the next Turn"
+    );
+    source.close().await;
+    target.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reachable_authority_with_an_active_turn_rejects_adoption_immediately() {
+    let secret = rua_sync::identity::NetworkSecret::generate();
+    let source = handoff::Peer::new(&secret).await;
+    let target = handoff::Peer::new(&secret).await;
+    source.pair(&[&target]);
+    target.pair(&[&source]);
+    let chat = uuid::Uuid::new_v4().to_string();
+    source.submit(&chat, "busy now").await;
+    let old = source.placement(&chat).await;
+    let address = ChatAddress::new(&chat);
+    let active = source
+        .state
+        .conversation_authority
+        .start_active_turn(ConversationActiveTurnStart {
+            address: address.clone(),
+            driver: ConversationDriverKind::Rua,
+            authority_device_id: source.device_id.clone(),
+            authority_epoch: old.authority_epoch,
+            driver_detail: None,
+        })
+        .await
+        .unwrap();
+    let before = load_conversation_manifest(
+        source.state.chat_workspace().as_path(),
+        &address,
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    let mut command = authority_adopt_command(
+        &format!("busy-adopt-{chat}"),
+        &source.device_id,
+        &target.device_id,
+        &chat,
+        before,
+    );
+    command.expected_authority_epoch = old.authority_epoch;
+    let manager = source
+        .state
+        .sync_transfer_session_manager
+        .read()
+        .unwrap()
+        .clone()
+        .expect("source Device Session manager");
+    let error =
+        deliver_conversation_authority_adopt_via_session(&manager, &command, Duration::from_secs(30))
             .await
             .unwrap_err();
-            assert!(
-                matches!(error, DeviceCommandDeliveryError::Rejected { ref reason, .. } if reason == "cooperative_handoff_required"),
-                "{error}"
-            );
-        }
-        let after =
-            load_conversation_manifest(target_workspace.as_path(), &ChatAddress::new(&chat))
-                .await
-                .unwrap()
-                .unwrap();
-        assert!(
-            after.compare(&old).matches,
-            "rejected legacy adoption cannot replace history"
-        );
-        let placement = rua_server::services::conversation_authority_target::load_chat_authority_placement_target(target_workspace.as_path(), &chat).await.unwrap();
-        assert_eq!(placement.device_id, source_id);
-        let supersede = ConversationAuthoritySupersedeDeviceCommand {
-            command_id: format!("legacy-supersede-{chat}"),
-            agent_id: "default".into(),
-            address: ChatAddress::new(&chat),
-            source_device_id: source_id.clone(),
-            target_device_id: target_id.clone(),
-            previous_authority_epoch: epoch(1),
-            replacement: ConversationAuthorityPlacement {
-                device_id: target_id.clone(),
-                authority_epoch: epoch(2),
-                base_manifest_hash: old.hash().unwrap(),
-            },
-        };
-        let error = deliver_conversation_authority_supersede_via_session(
-            source.runtime.session_manager(),
-            &supersede,
-            Duration::from_secs(5),
+    assert!(
+        matches!(
+            error,
+            DeviceCommandDeliveryError::Rejected { ref detail, .. }
+                if detail.contains("active turn")
+        ),
+        "{error}"
+    );
+    let target_placement =
+        rua_server::services::conversation_authority_target::load_optional_chat_authority_placement(
+            target.state.chat_workspace().as_path(),
+            &chat,
         )
         .await
-        .unwrap_err();
-        assert!(
-            matches!(error, DeviceCommandDeliveryError::Rejected { ref reason, .. } if reason == "cooperative_handoff_required"),
-            "{error}"
-        );
-        let mut conflicting = command.clone();
-        conflicting.required_manifest.message_count += 1;
-        let error = deliver_conversation_authority_adopt_via_session(
-            source.runtime.session_manager(),
-            &conflicting,
-            Duration::from_secs(5),
-        )
-        .await
-        .unwrap_err();
-        assert!(
-            matches!(error, DeviceCommandDeliveryError::Rejected { ref reason, .. } if reason == "duplicate_command_conflict"),
-            "{error}"
-        );
-    }
-    source.runtime.shutdown().await.unwrap();
-    target.runtime.shutdown().await.unwrap();
+        .unwrap();
+    assert!(
+        target_placement.is_none(),
+        "a non-steady switch never commits placement on the selected target"
+    );
+    assert_eq!(
+        source
+            .state
+            .conversation_authority
+            .active_turn(&address)
+            .await
+            .map(|turn| turn.turn_id),
+        Some(active.turn_id),
+        "rejection does not stop the active Turn"
+    );
+    source
+        .state
+        .conversation_authority
+        .finish_active_turn(&address)
+        .await;
+    source.close().await;
+    target.close().await;
 }
+
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn confirmed_placement_projection_clears_stale_queue_and_redirects_attached_and_late_clients()

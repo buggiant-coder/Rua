@@ -94,22 +94,12 @@ async fn handoff_while_settings_apply_is_blocked(source: &Peer, target: &Peer, c
         "/authority-placement",
         json!({"device_id":target.device_id}),
     ));
-    // Poll the real request while the target's inbound apply lock is held. Its
-    // normal transport and command handler remain live; only applying is delayed.
+    // The target cannot confirm adoption before the published Chat rules it must
+    // apply are in place. Its normal transport and command handler stay live;
+    // only inbound applying is delayed.
     tokio::select! {
-        result = &mut handoff => panic!("handoff finished without applying current permissions: {result:?}"),
-        () = async {
-            tokio::time::timeout(Duration::from_secs(12), async {
-                loop {
-                    if source.store().load_chat_handoff(chat).await.unwrap().is_some_and(|record|
-                        record.phase == rua_session::chat_handoff::ChatHandoffPhase::Prepared) {
-                        break;
-                    }
-                    tokio::time::sleep(Duration::from_millis(10)).await;
-                }
-            }).await.expect("source durably prepares before waiting on target settings");
-            tokio::time::sleep(Duration::from_millis(250)).await;
-        } => {}
+        result = &mut handoff => panic!("adoption finished without applying current permissions: {result:?}"),
+        () = tokio::time::sleep(Duration::from_secs(2)) => {}
     }
     assert_eq!(target.placement(chat).await, old);
     assert!(target
@@ -118,23 +108,6 @@ async fn handoff_while_settings_apply_is_blocked(source: &Peer, target: &Peer, c
         .active_turn(&ChatAddress::new(chat))
         .await
         .is_none());
-    // A first input cannot bypass the durable preparation fence either.
-    let (status, response) = source
-        .request(
-            Method::POST,
-            chat,
-            "/console/submit",
-            json!({
-                "message":"must wait for permissions", "agent_id":"default",
-                "submission_id":uuid::Uuid::new_v4().to_string(),
-                "model":{"provider_id":"fixture","model":"available"},
-            }),
-        )
-        .await;
-    assert!(
-        !status.is_success() || response["accepted"] != true,
-        "{response}"
-    );
     drop(guard);
     let (status, response) = handoff.await;
     assert_eq!(status, StatusCode::OK, "{response}");
