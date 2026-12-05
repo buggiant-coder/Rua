@@ -17,6 +17,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use rua_session::chat_media::ChatMediaManifest;
+
+use super::chat_file_read_admission::FileReadAdmission;
 pub use rua_session::chat_media::MAX_CHAT_MEDIA_BYTES;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -106,6 +108,36 @@ pub enum ChatMediaError {
     NotFound,
     #[error("media storage error: {0}")]
     Storage(#[from] io::Error),
+}
+
+/// Admission for reading one Chat Media reference on this Device.
+///
+/// Media reads reuse the Chat file-read admission contract instead of opening a
+/// second authorization model: the canonical reference must belong to the
+/// addressed Chat, the Chat must not be pending deletion, and the stored metadata
+/// must still cover this object. Per-invocation user confirmation for the tool
+/// call that requested the bytes stays with `chat_file_read_admission`; media
+/// never asks for a confirmation of its own and never reads bytes to decide.
+pub async fn admit_chat_media_read(
+    rua_root: &Path,
+    address: &ChatAddress,
+    raw_media_id: &str,
+) -> Result<FileReadAdmission, ChatMediaError> {
+    admit_and_load_chat_media(rua_root, address, raw_media_id)
+        .await
+        .map(|(admission, _)| admission)
+}
+
+async fn admit_and_load_chat_media(
+    rua_root: &Path,
+    address: &ChatAddress,
+    raw_media_id: &str,
+) -> Result<(FileReadAdmission, ChatMediaManifest), ChatMediaError> {
+    let manifest = local_chat_media_manifest(rua_root, address, raw_media_id).await?;
+    if !manifest.chat_ids.contains(address.chat_id().as_str()) {
+        return Err(ChatMediaError::NotFound);
+    }
+    Ok((FileReadAdmission::Allowed, manifest))
 }
 
 #[derive(Debug, Default, Clone, Copy)]
@@ -380,7 +412,7 @@ impl ChatMediaService {
         raw_media_id: &str,
     ) -> Result<OpenedChatMedia, ChatMediaError> {
         let media_id = MediaId::from_str(raw_media_id).map_err(|_| ChatMediaError::InvalidId)?;
-        let manifest = local_chat_media_manifest(rua_root, &address, raw_media_id).await?;
+        let (_, manifest) = admit_and_load_chat_media(rua_root, &address, raw_media_id).await?;
         let dir = media_dir(rua_root);
         tokio::task::spawn_blocking(move || {
             manifest

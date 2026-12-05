@@ -182,3 +182,189 @@ async fn handoff_opens_no_bulk_stream_until_the_original_media_is_requested() {
     source.close().await;
     target.close().await;
 }
+
+/// ADR 0030 D8: adoption retains media references and never waits for bytes.
+/// The reference below points at a Device that is not part of this session and
+/// no copy exists anywhere, so any transfer attempt would be stuck or fail.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn handoff_completes_with_unreachable_media_and_fails_only_its_own_read() {
+    let secret = NetworkSecret::generate();
+    let source = Peer::new(&secret).await;
+    let target = Peer::new(&secret).await;
+    source.pair(&[&target]);
+    target.pair(&[&source]);
+    let chat = uuid::Uuid::new_v4().to_string();
+    let address = ChatAddress::new(&chat);
+    source
+        .submit(
+            &chat,
+            "history references an attachment no Device can serve",
+        )
+        .await;
+
+    let bytes = vec![0x5a; 96 * 1024];
+    let media_id = uuid::Uuid::new_v4();
+    let media = rua_session::chat_media::ChatMediaManifest::new(
+        media_id,
+        &chat,
+        "device-that-is-offline",
+        "image/png".into(),
+        &bytes,
+    )
+    .unwrap();
+    let source_media = source.state.chat_workspace().as_path().join("media");
+    let target_media = target.state.chat_workspace().as_path().join("media");
+    std::fs::create_dir_all(&source_media).unwrap();
+    // Metadata only: adoption must not require the bytes to exist anywhere.
+    media.register(&source_media).unwrap();
+    media
+        .record_reference(&source.store().chat_dir(&chat), &chat)
+        .unwrap();
+    let publication = rua_server::sync_publication::publish_sync_fact(
+        &source.state,
+        rua_server::sync_publication::SyncPublicationFact::StableConversationState {
+            scope_root: source.state.chat_workspace().as_path().to_path_buf(),
+            address: address.clone(),
+        },
+    )
+    .await;
+    assert!(publication.errors.is_empty(), "{:?}", publication.errors);
+    target.synchronize(&source).await;
+
+    let mirrored = rua_session::chat_media::ChatMediaManifest::load_reference(
+        &target.store().chat_dir(&chat),
+        media_id,
+    )
+    .unwrap()
+    .expect("adoption keeps the historical media reference and its metadata");
+    assert_eq!(mirrored.sha256, media.sha256);
+    assert_eq!(mirrored.byte_size, media.byte_size);
+    assert_eq!(mirrored.device_ids, media.device_ids);
+    assert!(
+        !source_media.join(media_id.to_string()).exists()
+            && !target_media.join(media_id.to_string()).exists(),
+        "the scenario only makes sense while no bytes exist"
+    );
+
+    let source_bulk = count_bulk_transfers(&source).await;
+    let target_bulk = count_bulk_transfers(&target).await;
+    let (status, moved) = tokio::time::timeout(
+        Duration::from_secs(20),
+        source.request(
+            Method::PUT,
+            &chat,
+            "/authority-placement",
+            json!({"device_id":target.device_id}),
+        ),
+    )
+    .await
+    .expect("adoption must not wait for unavailable media bytes");
+    assert_eq!(status, StatusCode::OK, "{moved}");
+    assert_eq!(target.placement(&chat).await.device_id, target.device_id);
+    assert_eq!(
+        source_bulk.load(Ordering::SeqCst),
+        0,
+        "adoption must not fetch unavailable bytes from the old Device"
+    );
+    assert_eq!(
+        target_bulk.load(Ordering::SeqCst),
+        0,
+        "adoption must not push media bytes to the new Device"
+    );
+
+    // Reading the attachment is the dependent operation that fails.
+    let response = tokio::time::timeout(
+        Duration::from_secs(20),
+        rua_server::router::build_app(target.state.clone(), None).oneshot(
+            Request::builder()
+                .uri(format!("/api/chats/{chat}/media/{media_id}"))
+                .body(Body::empty())
+                .unwrap(),
+        ),
+    )
+    .await
+    .expect("a missing attachment must fail its own read without blocking")
+    .unwrap();
+    let status = response.status();
+    let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert!(
+        matches!(
+            status,
+            StatusCode::NOT_FOUND | StatusCode::SERVICE_UNAVAILABLE
+        ),
+        "unexpected media read status {status}: {}",
+        String::from_utf8_lossy(&body)
+    );
+    assert_eq!(source_bulk.load(Ordering::SeqCst), 0);
+    assert_eq!(target_bulk.load(Ordering::SeqCst), 0);
+
+    // The rest of the Chat keeps working: the failure stayed local to the read.
+    target
+        .submit(
+            &chat,
+            "continue the conversation without the lost attachment",
+        )
+        .await;
+    let header = target
+        .store()
+        .load_chat_header(&chat)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(header.chat_id, chat);
+    source.close().await;
+    target.close().await;
+}
+
+/// The on-demand read path is admitted by Chat scope: a Chat that does not own
+/// the reference cannot probe another Chat's media, and bytes are never read to
+/// decide. This pins the `chat_file_read_admission` reuse in `chat_media_loader`.
+#[tokio::test]
+async fn media_read_admission_is_scoped_to_the_chat_that_owns_the_reference() {
+    let tmp = TempDir::new().unwrap();
+    let rua_root = tmp.path();
+    let owner = ChatAddress::new(uuid::Uuid::new_v4().to_string());
+    let other = ChatAddress::new(uuid::Uuid::new_v4().to_string());
+    let bytes = b"owner-only attachment";
+    let media_id = uuid::Uuid::new_v4();
+    let media = rua_session::chat_media::ChatMediaManifest::new(
+        media_id,
+        owner.chat_id().as_str(),
+        "device-a",
+        "text/plain".into(),
+        bytes,
+    )
+    .unwrap();
+    let owner_scope = rua_core::ChatStore::resolve(rua_root, owner.clone());
+    media
+        .store_copy(&owner_scope.root().join("media"), bytes)
+        .unwrap();
+    media
+        .record_reference(&owner_scope.chat_dir(), owner.chat_id().as_str())
+        .unwrap();
+
+    assert_eq!(
+        rua_server::services::chat_media::admit_chat_media_read(
+            rua_root,
+            &owner,
+            &media_id.to_string()
+        )
+        .await
+        .unwrap(),
+        rua_security::security_module::FileReadAdmission::Allowed
+    );
+    assert!(
+        matches!(
+            rua_server::services::chat_media::admit_chat_media_read(
+                rua_root,
+                &other,
+                &media_id.to_string()
+            )
+            .await,
+            Err(rua_server::services::chat_media::ChatMediaError::NotFound)
+        ),
+        "a different Chat must not be admitted to this media reference"
+    );
+}
