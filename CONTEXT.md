@@ -723,3 +723,20 @@ Details: [layered tests](docs/adr/0050-layered-test-architecture.md),
 | **Unit Test / Contract Test** | Isolated behavior versus public boundary/DTO/protocol guarantees. |
 | **Integration Test / E2E Test** | Collaborating modules/resources versus complete user-observable product flows on real entry points. |
 | **Test Priority** | Risk- and behavior-driven verification scope. Use focused checks for iteration; acceptance evidence does not become a terminology definition. |
+
+## 2026-12-04 批次实现核对（2026-12-05）
+
+本批（`3fa58dc..main`，17 个 R 切片 + `feat-63`）的整批验收记录见
+[docs/core-state-simplification-2026-12-04-validation.md](docs/core-state-simplification-2026-12-04-validation.md)。
+以下是实际实现与未验证边界的核对，不改变上面的术语定义。
+
+| 术语/领域 | 已实现并有测试证据 | 未验证边界 |
+|---|---|---|
+| 未提交草稿 | 独立/Project 草稿复用、切走回切、刷新恢复；`chatNavigation`/`OwnedChatPage`/`useConversationViewRuntime` 测试通过 | 桌面 e2e 的提交段 fixture 仍按旧乐观消息断言（feat-46 后失败）；Android 未执行 |
+| Chat 配置 | 单一完整配置直接保存、`config_revision`、Turn 领取时捕获；预览/指纹协议已删除 | 全量执行/backfill 的领取边界未被本批证明 |
+| Provider 调用数据 | 保存配置即调用数据、执行开始捕获、整条记录 revision/tombstone 同步；注册/实例表已删除 | 部分 Provider HTTP 主题未单跑；Clippy 门禁本机阻塞 |
+| Authority 接管 | target-owned 在线接管、离线收敛、旧 Epoch 拒收、回执未知暂停、媒体缺失不阻断 | 4 个旧契约测试未更新；远端不可达时的 409/503 顺序待定 |
+| 连接与订阅 | Chat 复用共享 `subscribeConsoleResponse`；本地/远端缺口统一补齐；旧数据按 Chat/Epoch/连接代际丢弃 | 认证前请求等待与真实长连接场景未做独立 E2E |
+| 瞬态展示与搜索 | 跨 Chat 半流缓存退出；搜索单一连续窗口 + 布尔“有新消息” | 无未读数字；最新首页未加载时提示不显示（已知限制） |
+| 审批 | 服务端 receipt 决定时间/执行者；未知时快照读取 | 额外一次快照读取（非轮询）；并行 fixture 竞态为既有问题 |
+| Chat 存储 | 删除 `token_estimate`、重复 Turn metadata、prompt 文件副本等；保留 `turn_index` 与执行来源 | 未做旧数据迁移（按产品策略由用户清空） |

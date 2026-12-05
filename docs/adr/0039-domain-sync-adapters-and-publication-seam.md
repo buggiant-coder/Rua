@@ -231,3 +231,17 @@ for every endpoint mutation path.
 - ADR-0041 defines frozen Full Export during First Sync.
 - ADR-0042 defines incremental delivery and Repair Scan.
 - ADR-0045 applies this seam to Structured Memory.
+
+### 2026-12-05 batch conformance record
+
+`feat-62` (`bffe013`) made Provider synchronization version a committed whole-record
+`ProviderConfig` revision with tombstones, removing the separate local read/write
+and publication helpers. Passing evidence in `sync_foundation/provider_adapter.rs`
+includes `commit_binds_version_and_inverted_publication_keeps_the_newer_value`,
+`received_revision_is_reexported_verbatim`,
+`stale_upsert_cannot_resurrect_deleted_provider`, and
+`tombstone_survives_roundtrip_to_another_device_without_version_regression`.
+
+The broader question of domain-service ownership for every endpoint mutation path
+remains open; this batch verified the Provider adapter and its publication seams,
+not the whole registry surface.

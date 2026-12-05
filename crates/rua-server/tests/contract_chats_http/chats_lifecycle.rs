@@ -2069,8 +2069,7 @@ async fn manual_authority_switch_to_unreachable_target_is_unavailable() {
         .as_ref()
         .map(|device| hex::encode(device.device_id_short()))
         .expect("test sync device");
-    let created =
-        seed_materialized_chat(&app, agent_id, "Authority unreachable target chat").await;
+    let created = seed_materialized_chat(&app, agent_id, "Authority unreachable target chat").await;
     let chat_id = created["id"].as_str().expect("chat id").to_string();
 
     let switched = request(

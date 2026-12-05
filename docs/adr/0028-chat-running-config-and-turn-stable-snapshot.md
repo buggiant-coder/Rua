@@ -365,3 +365,21 @@ sync round trip. Relevant suites include
 - ADR 0023: Turn claim and Active Turn.
 - ADR 0026: Per-model-call Context Projection.
 - ADR 0029: Chat-materialized Hook configuration.
+
+### 2026-12-05 batch conformance record
+
+`feat-48` (`bf1f633`) implemented direct complete-snapshot saving, a monotonic
+`config_revision` distinct from `authority_epoch`, and removal of the
+preview/apply and content-fingerprint protocol. `feat-60` (`fd53fc6`) kept one
+persisted complete configuration per Chat and removed duplicate stored
+fields/projections. Passing evidence includes
+`rua-chat --test contract_session_authority` tests
+`complete_configuration_save_commits_once_and_returns_the_committed_value`,
+`configuration_save_preserves_unset_choices_in_a_complete_snapshot`,
+`configuration_commits_are_monotonic_and_header_writes_preserve_them`, and
+`concurrent_configuration_saves_serialize_as_last_writer_wins`, plus the console
+`ChatConfigurationUpdateButton` tests.
+
+Remaining verification gap: this batch did not prove every execution/backfill path
+captures configuration at the correct claim boundary; the claim-time requirements
+above remain mandatory.

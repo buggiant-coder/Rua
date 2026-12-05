@@ -95,3 +95,16 @@ receipt recovery under the same submission ID, accepted materialization under
 the draft ID, and allocation of a new draft only on the next New Chat action.
 The 2026-12-04 review identified premature Project draft cleanup on local history
 feedback; this is an implementation gap, not a change to the draft contract.
+
+### 2026-12-05 conformance update
+
+The 2026-12-04 statement that the direct Authority-adoption and supersession
+handlers reject these operations is superseded: `feat-51` (`f558493`) restored
+target-owned adoption and `feat-52` (`2b9cc13`) added offline convergence and
+stale-Turn interruption. See ADR-0022's 2026-12-05 record for passing tests and
+the remaining 503-versus-409 ordering question.
+
+The draft chain is still not fully accepted: `console/e2e/agent-draft-lifecycle.spec.ts`
+has four scenarios that fail from `feat-46` onward because the fixture still
+expects the removed optimistic message. Draft creation/restore itself is covered
+by the passing console navigation and runtime tests.
