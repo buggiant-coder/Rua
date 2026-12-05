@@ -7,6 +7,11 @@ import {
   type ApprovalStatus,
 } from "@/api/modules/console";
 import { conversationApi } from "@/api/modules/conversation";
+import { chatApi } from "@/api/modules/chat";
+import {
+  subscribeConsoleResponse,
+  type ConsoleSubscriptionState,
+} from "@/api/consoleSubscription";
 import { ApiRequestError } from "@/api/request";
 import { devicesApi } from "@/api/modules/sync";
 import { t } from "i18next";
@@ -106,7 +111,6 @@ const CHAT_VIEW_RUNTIME_POLICY = {
 const RETAINED_COMPLETED_LIVE_RUN_LIMIT = INITIAL_CHAT_TURN_PAGE_SIZE;
 const STREAM_RENDER_INTERVAL_MS = 16;
 const CONVERSATION_LIVE_READ_IDLE_TIMEOUT_MS = 45_000;
-const CONVERSATION_LIVE_RECONNECT_DELAY_MS = 1_000;
 const APPROVAL_SNAPSHOT_RETRY_DELAY_MS = 1_000;
 
 type ActiveRegeneration = {
@@ -1452,7 +1456,10 @@ export function useConversationViewRuntime({
   const abortRef = useRef<AbortController | null>(null);
   const submitAbortRef = useRef<AbortController | null>(null);
   const reconnectInFlightRef = useRef<AbortController | null>(null);
-  const liveActivityRetryTimerRef = useRef<number | null>(null);
+  const liveSubscriptionRef = useRef<{
+    reconnect: () => void;
+  } | null>(null);
+  const liveConnectionStateRef = useRef<ConsoleSubscriptionState>("stopped");
   const activeUserRef = useRef<Message | null>(
     initialCachedViewRef.current?.activeUser ?? null,
   );
@@ -1522,10 +1529,7 @@ export function useConversationViewRuntime({
       abortRef.current = null;
       submitAbortRef.current = null;
       reconnectInFlightRef.current = null;
-      if (liveActivityRetryTimerRef.current !== null) {
-        window.clearTimeout(liveActivityRetryTimerRef.current);
-        liveActivityRetryTimerRef.current = null;
-      }
+      liveSubscriptionRef.current = null;
       pendingSubmittedUserRef.current = null;
       clearPendingStreamFoldFlush();
       clearPendingActiveRegenerationFlush();
@@ -2025,26 +2029,30 @@ export function useConversationViewRuntime({
       passive?: boolean;
       regeneration?: ReconnectRegenerationTarget;
     }) => {
-      if (
-        !conversationId ||
-        !viewerVisible ||
-        abortRef.current ||
-        reconnectInFlightRef.current
-      ) {
-        return false;
-      }
+      if (!conversationId || !viewerVisible) return false;
       const passive = options?.passive === true;
+      if (passive) {
+        // One logical subscription at a time; the shared entry owns retries.
+        if (abortRef.current || reconnectInFlightRef.current) return false;
+      } else {
+        if (abortRef.current) return false;
+        if (reconnectInFlightRef.current) {
+          // Reuse the one logical subscription; kick it when it is waiting to
+          // reattach instead of opening a second channel.
+          if (liveConnectionStateRef.current !== "open") {
+            liveSubscriptionRef.current?.reconnect();
+          }
+          return false;
+        }
+      }
       const regeneration = options?.regeneration ?? null;
       const chatAtCall = conversationId;
       const controller = new AbortController();
-      const reconnectCursor = activityCursorRef.current;
-      const reconnectFold = streamFoldRef.current;
       const resumesExistingProjection = Boolean(
-        reconnectCursor?.generation && reconnectFold !== null,
+        activityCursorRef.current?.generation && streamFoldRef.current !== null,
       );
       reconnectInFlightRef.current = controller;
-      let activated = !passive;
-      if (!passive) {
+      const activateStream = (resumes: boolean) => {
         abortRef.current = controller;
         clearPendingStreamFoldFlush();
         if (regeneration) {
@@ -2057,83 +2065,55 @@ export function useConversationViewRuntime({
           };
           activeRegenerationRef.current = nextActiveRegeneration;
           setActiveRegeneration(nextActiveRegeneration);
-        } else if (!resumesExistingProjection) {
+        } else if (!resumes) {
           setStreamFold(initialConversationStreamFold);
         }
         setContextCompactionStatus(null);
         setStatus("streaming");
-      }
-
-      const activate = () => {
-        if (activated) return true;
-        if (
-          conversationIdRef.current !== chatAtCall ||
-          !isCurrentConversation() ||
-          abortRef.current
-        ) {
-          return false;
-        }
-        activated = true;
-        abortRef.current = controller;
-        clearPendingStreamFoldFlush();
-        if (regeneration) {
-          clearPendingActiveRegenerationFlush();
-          setActiveUser(null);
-          setStreamFold(null);
-          const nextActiveRegeneration = {
-            ...regeneration,
-            fold: initialConversationStreamFold,
-          };
-          activeRegenerationRef.current = nextActiveRegeneration;
-          setActiveRegeneration(nextActiveRegeneration);
-        } else if (!resumesExistingProjection) {
-          setStreamFold(initialConversationStreamFold);
-        }
-        setContextCompactionStatus(null);
-        setStatus("streaming");
-        return true;
       };
+      if (!passive) activateStream(resumesExistingProjection);
 
-      void (async () => {
+      const streamIsCurrent = () =>
+        !controller.signal.aborted &&
+        conversationIdRef.current === chatAtCall &&
+        isCurrentConversation();
+
+      const runAttachment = async (
+        response: Response,
+        reconnected: boolean,
+        attemptSignal: AbortSignal,
+      ) => {
+        if (!streamIsCurrent()) return;
+        const attemptCursor = activityCursorRef.current;
+        const attemptFold = streamFoldRef.current;
+        const resumesAttemptProjection = Boolean(
+          attemptCursor?.generation && attemptFold !== null,
+        );
         let fold =
-          resumesExistingProjection && reconnectFold
-            ? reconnectFold
+          resumesAttemptProjection && attemptFold
+            ? attemptFold
             : initialConversationStreamFold;
+        let activated = !passive && !reconnected;
+        if (activated) abortRef.current = controller;
+
+        const activate = () => {
+          if (activated) return true;
+          if (
+            conversationIdRef.current !== chatAtCall ||
+            !isCurrentConversation() ||
+            abortRef.current
+          ) {
+            return false;
+          }
+          activated = true;
+          activateStream(resumesAttemptProjection);
+          return true;
+        };
+
         let sawApprovalRequest = false;
-        const activity = convergence.openActivity(chatAtCall, reconnectCursor);
+        const activity = convergence.openActivity(chatAtCall, attemptCursor);
         let reconciliationWorker: HistoryReconciliationWorker | null = null;
         try {
-          const resumePosition = activityCursorRef.current;
-          const response = await conversationApi.openLive(
-            chatAtCall,
-            {
-              chat_id: conversationId,
-              user_id: DEFAULT_USER_ID,
-              viewer_id: browserViewerId,
-              ...(resumePosition?.generation
-                ? {
-                    activity_generation: resumePosition.generation,
-                    next_activity_sequence: resumePosition.sequence + 1,
-                  }
-                : {}),
-              channel: DEFAULT_CHANNEL,
-              stream: true,
-            },
-            controller.signal,
-          );
-          if (!response.ok) {
-            const body = await response.text().catch(() => "");
-            throw new Error(
-              `Chat reconnect failed: ${response.status}${
-                body ? ` ${body}` : ""
-              }`,
-            );
-          }
-
-          const streamIsCurrent = () =>
-            !controller.signal.aborted &&
-            conversationIdRef.current === chatAtCall &&
-            isCurrentConversation();
           const worker = new HistoryReconciliationWorker({
             refreshHistory: async () => {
               await refreshChatHistory(conversationId, streamIsCurrent);
@@ -2169,7 +2149,7 @@ export function useConversationViewRuntime({
           for await (const chunk of readSseChunks(response.body, {
             idleTimeoutMs: CONVERSATION_LIVE_READ_IDLE_TIMEOUT_MS,
           })) {
-            if (!streamIsCurrent()) return;
+            if (!streamIsCurrent() || attemptSignal.aborted) return;
             const update = activity.consume(
               parseConversationStreamChunk(chunk.data),
               {
@@ -2464,19 +2444,15 @@ export function useConversationViewRuntime({
               }
             }
           }
+          // Keep the shared entry's failure backoff honest: only a stream
+          // that actually ends completes normally.
+          throw err;
         } finally {
           reconciliationWorker?.cancel();
-          if (abortRef.current === controller) {
+          if (abortRef.current === controller && !controller.signal.aborted) {
             abortRef.current = null;
           }
-          if (reconnectInFlightRef.current === controller) {
-            reconnectInFlightRef.current = null;
-          }
-          if (
-            !controller.signal.aborted &&
-            conversationIdRef.current === chatAtCall &&
-            isCurrentConversation()
-          ) {
+          if (streamIsCurrent()) {
             if (activated) {
               setContextCompactionStatus(null);
               setStatus("idle");
@@ -2484,20 +2460,47 @@ export function useConversationViewRuntime({
             if (activated && fold.status === "completed") {
               setReloadKey((key) => key + 1);
             }
-            if (liveActivityRetryTimerRef.current === null) {
-              liveActivityRetryTimerRef.current = window.setTimeout(() => {
-                liveActivityRetryTimerRef.current = null;
-                if (
-                  conversationIdRef.current === chatAtCall &&
-                  isCurrentConversation()
-                ) {
-                  setLiveActivityWakeSeq((seq) => seq + 1);
-                }
-              }, CONVERSATION_LIVE_RECONNECT_DELAY_MS);
-            }
           }
         }
-      })();
+      };
+
+      const subscription = subscribeConsoleResponse(
+        chatApi.livePath(chatAtCall),
+        runAttachment,
+        {
+          signal: controller.signal,
+          request: (attemptSignal) => {
+            const resumePosition = activityCursorRef.current;
+            return conversationApi.openLive(
+              chatAtCall,
+              {
+                chat_id: chatAtCall,
+                user_id: DEFAULT_USER_ID,
+                viewer_id: browserViewerId,
+                ...(resumePosition?.generation
+                  ? {
+                      activity_generation: resumePosition.generation,
+                      next_activity_sequence: resumePosition.sequence + 1,
+                    }
+                  : {}),
+                channel: DEFAULT_CHANNEL,
+                stream: true,
+              },
+              attemptSignal,
+            );
+          },
+          onStateChange: (state) => {
+            liveConnectionStateRef.current = state;
+            if (state !== "stopped") return;
+            if (abortRef.current === controller) abortRef.current = null;
+            if (reconnectInFlightRef.current === controller) {
+              reconnectInFlightRef.current = null;
+              liveSubscriptionRef.current = null;
+            }
+          },
+        },
+      );
+      liveSubscriptionRef.current = subscription;
 
       return true;
     },
@@ -2577,6 +2580,12 @@ export function useConversationViewRuntime({
 
     if (!abortRef.current && !reconnectInFlightRef.current) {
       startReconnectStream({ passive: true });
+      return;
+    }
+    // A wake is a request to re-attach the one logical subscription, not to
+    // open a second channel. Leave an already-open attach alone.
+    if (liveConnectionStateRef.current !== "open") {
+      liveSubscriptionRef.current?.reconnect();
     }
   }, [activityWakeSeq, conversationId, startReconnectStream]);
 
@@ -2722,7 +2731,8 @@ export function useConversationViewRuntime({
     let taskApprovalTimer: number | undefined;
     const current = () => !cancelled;
     retryInitialApprovalRead.current = () => {
-      // Initial and Live reads share one retry while the configuration syncs.
+      // Approval snapshot reads share one retry while config syncs; this is
+      // not Chat's Live stream recovery.
       if (retryTimer !== undefined) return;
       retryTimer = window.setTimeout(() => {
         if (!retryInitialApprovalRead.current) return;
