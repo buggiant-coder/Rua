@@ -113,9 +113,10 @@ export type ConversationStreamEvent =
     }
   | {
       kind: "device_delivery_accepted";
-      chatId: string;
-      deviceDeliveryId: string;
-      targetDeviceId: string;
+      /** Null when the acceptance is conversation-level and has no device identity. */
+      chatId: string | null;
+      deviceDeliveryId: string | null;
+      targetDeviceId: string | null;
       deviceDeliverySequence: number;
       acceptedAt?: string;
       raw: Record<string, unknown>;
@@ -154,6 +155,7 @@ export type ConversationStreamEvent =
       kind: "history_refresh_required";
       reason: "live_activity_gap";
       chatId?: string;
+      authorityEpoch: string | null;
       requestedAfterSequence: number;
       firstAvailableSequence: number;
       raw: Record<string, unknown>;
@@ -994,6 +996,7 @@ export function parseConversationStreamChunk(
         kind: "history_refresh_required",
         reason,
         chatId: stringField(payload, "chat_id"),
+        authorityEpoch: stringField(payload, "authority_epoch") || null,
         requestedAfterSequence,
         firstAvailableSequence,
         raw: payload,
@@ -1206,9 +1209,9 @@ export function parseConversationStreamChunk(
   if (type === "device_delivery_accepted") {
     return {
       kind: "device_delivery_accepted",
-      chatId: stringField(payload, "chat_id") || "",
-      deviceDeliveryId: stringField(payload, "device_delivery_id") || "",
-      targetDeviceId: stringField(payload, "target_device_id") || "",
+      chatId: stringField(payload, "chat_id") || null,
+      deviceDeliveryId: stringField(payload, "device_delivery_id") || null,
+      targetDeviceId: stringField(payload, "target_device_id") || null,
       deviceDeliverySequence: numberField(payload, "device_delivery_sequence"),
       acceptedAt: stringField(payload, "accepted_at"),
       raw: payload,

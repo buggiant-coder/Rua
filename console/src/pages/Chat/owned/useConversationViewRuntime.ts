@@ -80,10 +80,12 @@ import {
 import {
   ConversationConvergence,
   activeRunCoveredByHistory,
-  type ConversationActivityCursor,
+  gapResultIsStale,
+  reconcileStableConversationHistory as mergeStableHistory,
   type ActivityUpdate,
-} from "./conversationConvergence";
-import { reconcileStableConversationHistory as mergeStableHistory } from "./conversationStateConvergence";
+  type ConversationActivityCursor,
+  type ConversationGap,
+} from "./conversationStateConvergence";
 import type { ConversationActivityWake } from "./useConversationActivityWake";
 import {
   joinHistoryWindow,
@@ -1456,6 +1458,13 @@ export function useConversationViewRuntime({
   const abortRef = useRef<AbortController | null>(null);
   const submitAbortRef = useRef<AbortController | null>(null);
   const reconnectInFlightRef = useRef<AbortController | null>(null);
+  /**
+   * Identity of the live subscription attempt currently allowed to land
+   * history. A catch-up started on an older attempt must not mix into a newer
+   * connection for the same Chat.
+   */
+  const liveConnectionIdentityRef = useRef<string | null>(null);
+  const liveConnectionIdentitySeq = useRef(0);
   const liveSubscriptionRef = useRef<{
     reconnect: () => void;
   } | null>(null);
@@ -1809,13 +1818,26 @@ export function useConversationViewRuntime({
   );
 
   const loadStableHistory = useCallback(
-    async (chatId: string) => {
+    async (chatId: string, gap?: ConversationGap) => {
       const mutationVersion = convergence.beginHistoryRead();
       const nextHistory = await conversationApi.getHistory(chatId, {
         turnLimit: INITIAL_CHAT_TURN_PAGE_SIZE,
       });
       if (!isCurrentConversation()) return null;
       if (!validChatHistory(nextHistory)) return null;
+      if (gap) {
+        const resultEpoch =
+          chatHistoryAuthorityPlacement(nextHistory)?.authorityEpoch ?? null;
+        if (gapResultIsStale(gap, resultEpoch)) {
+          convergence.recordGapResultDiscard("authority_epoch_mismatch", gap);
+          console.warn("conversation_gap_recovery_discarded", {
+            reason: "authority_epoch_mismatch",
+            chatId: gap.chatId,
+            authorityEpoch: gap.authorityEpoch,
+          });
+          return null;
+        }
+      }
       if (!convergence.acceptHistory(mutationVersion, nextHistory)) return null;
       return nextHistory;
     },
@@ -1913,8 +1935,8 @@ export function useConversationViewRuntime({
   );
 
   const refreshChatHistory = useCallback(
-    async (chatId: string, current?: () => boolean) => {
-      const nextHistory = await loadStableHistory(chatId);
+    async (chatId: string, current?: () => boolean, gap?: ConversationGap) => {
+      const nextHistory = await loadStableHistory(chatId, gap);
       if (current && !current()) return null;
       if (!nextHistory) return null;
       applyStableHistorySnapshot(nextHistory);
@@ -2083,7 +2105,14 @@ export function useConversationViewRuntime({
         reconnected: boolean,
         attemptSignal: AbortSignal,
       ) => {
-        if (!streamIsCurrent()) return;
+        const connectionIdentity = `conn-${++liveConnectionIdentitySeq.current}`;
+        liveConnectionIdentityRef.current = connectionIdentity;
+        // A catch-up read belongs to this physical attempt: a newer attach for
+        // the same Chat must not accept a result started by an older one.
+        const attemptIsCurrent = () =>
+          streamIsCurrent() &&
+          liveConnectionIdentityRef.current === connectionIdentity;
+        if (!attemptIsCurrent()) return;
         const attemptCursor = activityCursorRef.current;
         const attemptFold = streamFoldRef.current;
         const resumesAttemptProjection = Boolean(
@@ -2111,17 +2140,25 @@ export function useConversationViewRuntime({
         };
 
         let sawApprovalRequest = false;
-        const activity = convergence.openActivity(chatAtCall, attemptCursor);
+        const activity = convergence.openActivity(
+          chatAtCall,
+          attemptCursor,
+          connectionIdentity,
+        );
         let reconciliationWorker: HistoryReconciliationWorker | null = null;
+        // The worker coalesces refreshes, so the newest Gap identity wins.
+        let pendingGap: ConversationGap | undefined;
         try {
           const worker = new HistoryReconciliationWorker({
             refreshHistory: async () => {
-              await refreshChatHistory(conversationId, streamIsCurrent);
+              const gap = pendingGap;
+              pendingGap = undefined;
+              await refreshChatHistory(conversationId, attemptIsCurrent, gap);
             },
             refreshApproval: () =>
-              refreshApprovalSnapshot(conversationId, streamIsCurrent),
+              refreshApprovalSnapshot(conversationId, attemptIsCurrent),
             onError: (_kind, error) => {
-              if (streamIsCurrent()) {
+              if (attemptIsCurrent()) {
                 setError(
                   error instanceof Error ? error.message : String(error),
                 );
@@ -2131,6 +2168,25 @@ export function useConversationViewRuntime({
           reconciliationWorker = worker;
 
           const requestReconciliation = (decision: ActivityUpdate) => {
+            const gap = decision.gap;
+            if (gap) {
+              const outcome = convergence.applyGapRecovery(gap, {
+                chatId: chatAtCall,
+                authorityEpoch:
+                  historyRef.current?.control?.placement?.authority_epoch ??
+                  null,
+                connectionIdentity,
+              });
+              if (outcome.kind === "discard") {
+                console.warn("conversation_gap_recovery_discarded", {
+                  reason: outcome.reason,
+                  chatId: gap.chatId,
+                  connectionIdentity,
+                });
+                return;
+              }
+              pendingGap = gap;
+            }
             if (decision.refreshHistory) {
               if (decision.hydrationDevices.size) {
                 void Promise.allSettled(
@@ -2149,7 +2205,7 @@ export function useConversationViewRuntime({
           for await (const chunk of readSseChunks(response.body, {
             idleTimeoutMs: CONVERSATION_LIVE_READ_IDLE_TIMEOUT_MS,
           })) {
-            if (!streamIsCurrent() || attemptSignal.aborted) return;
+            if (!attemptIsCurrent() || attemptSignal.aborted) return;
             const update = activity.consume(
               parseConversationStreamChunk(chunk.data),
               {
@@ -2362,7 +2418,7 @@ export function useConversationViewRuntime({
             return;
           }
           fold = finishConversationStream(fold);
-          if (!streamIsCurrent()) return;
+          if (!attemptIsCurrent()) return;
           if (activated) {
             const activeRegenerationTarget = activeRegenerationRef.current;
             if (activeRegenerationTarget) {
@@ -2452,7 +2508,7 @@ export function useConversationViewRuntime({
           if (abortRef.current === controller && !controller.signal.aborted) {
             abortRef.current = null;
           }
-          if (streamIsCurrent()) {
+          if (attemptIsCurrent()) {
             if (activated) {
               setContextCompactionStatus(null);
               setStatus("idle");

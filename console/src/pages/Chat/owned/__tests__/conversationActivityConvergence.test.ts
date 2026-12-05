@@ -7,7 +7,7 @@ import type {
 import {
   ConversationConvergence,
   activeRunCoveredByHistory,
-} from "../conversationConvergence";
+} from "../conversationStateConvergence";
 import {
   initialConversationStreamFold,
   type ConversationStreamEvent,
