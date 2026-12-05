@@ -131,14 +131,14 @@ impl ChatCommandToolService {
         let ended = CancellationToken::new();
         let guard = ended.clone().drop_guard();
         let finished = CancellationToken::new();
-        let pending_adoption = Arc::new(AtomicBool::new(false));
+        let task_adoption_pending = Arc::new(AtomicBool::new(false));
         let prepared_for_cleanup = Arc::new(OnceLock::<ChatCommandPreparation>::new());
         let cleanup = {
             let service = self.clone();
             let context = context.clone();
             let channel = channel.clone();
             let finished = finished.clone();
-            let pending_adoption = pending_adoption.clone();
+            let task_adoption_pending = task_adoption_pending.clone();
             let prepared_for_cleanup = prepared_for_cleanup.clone();
             tokio::spawn(async move {
                 tokio::select! {
@@ -148,12 +148,12 @@ impl ChatCommandToolService {
                         let response = service.control(&channel, &context, ChatCommandAction::Cancel).await;
                         if let Some(preparation) = prepared_for_cleanup
                             .get()
-                            .filter(|_| pending_adoption.load(Ordering::SeqCst))
+                            .filter(|_| task_adoption_pending.load(Ordering::SeqCst))
                         {
                             // The caller can disappear after its reference is
                             // durable but before adoption is accepted. Keep
                             // the same execution identity and reconcile only.
-                            service.reconcile(&channel, &context, preparation, response, &pending_adoption).await;
+                            service.reconcile(&channel, &context, preparation, response, &task_adoption_pending).await;
                         }
                     }
                 }
@@ -188,18 +188,18 @@ impl ChatCommandToolService {
             _ = cancelled(ctx) => {
                 cancel.cancel();
                 let response = self.control(&channel, &context, ChatCommandAction::Cancel).await;
-                Ok(self.reconcile(&channel, &context, &preparation, response, &pending_adoption).await)
+                Ok(self.reconcile(&channel, &context, &preparation, response, &task_adoption_pending).await)
             },
             _ = channel.closed() => {
                 cancel.cancel();
                 if started.load(Ordering::SeqCst) {
                     let response = self.control(&channel, &context, ChatCommandAction::Status).await;
-                    Ok(self.reconcile(&channel, &context, &preparation, response, &pending_adoption).await)
+                    Ok(self.reconcile(&channel, &context, &preparation, response, &task_adoption_pending).await)
                 } else {
                     Err("Execution connection closed before command start".into())
                 }
             },
-            result = self.run(&channel, &context, &preparation, ctx, &cancel, &started, &pending_adoption) => result,
+            result = self.run(&channel, &context, &preparation, ctx, &cancel, &started, &task_adoption_pending) => result,
         };
         if !started.load(Ordering::SeqCst) && !cancel.is_cancelled() {
             let _ = self
@@ -221,7 +221,7 @@ impl ChatCommandToolService {
         ctx: &ToolContext,
         cancel: &CancellationToken,
         started: &AtomicBool,
-        pending_adoption: &AtomicBool,
+        task_adoption_pending: &AtomicBool,
     ) -> Result<ToolResult, String> {
         if let Some(instructions) = &ctx.agents_instructions {
             if let AgentsInstructionDecision::Reconsider { reason } = instructions
@@ -330,7 +330,7 @@ impl ChatCommandToolService {
                         ));
                     }
                     if operation.state != ChatCommandState::Running {
-                        self.resolve_unaccepted_adoption(context, pending_adoption)
+                        self.resolve_unaccepted_adoption(context, task_adoption_pending)
                             .await;
                         if !self.invocation_active(context).await {
                             return Ok(unknown(
@@ -352,7 +352,7 @@ impl ChatCommandToolService {
                                 "Task routing is unavailable; target adoption was not requested",
                             ));
                         };
-                        pending_adoption.store(true, Ordering::SeqCst);
+                        task_adoption_pending.store(true, Ordering::SeqCst);
                         if let Err(error) = tasks.register_foreground(context, preparation).await {
                             return Ok(unknown(context, preparation, &format!("Could not retain the Task execution reference before adoption: {error}")));
                         }
@@ -366,7 +366,7 @@ impl ChatCommandToolService {
                 }
                 Ok(ChatCommandResponse::Policy { response }) => {
                     if direct_adoption_reply {
-                        self.resolve_unaccepted_adoption(context, pending_adoption)
+                        self.resolve_unaccepted_adoption(context, task_adoption_pending)
                             .await;
                     }
                     return Ok(unknown(
@@ -506,7 +506,7 @@ impl ChatCommandToolService {
         context: &ChatCommandContext,
         preparation: &ChatCommandPreparation,
         mut response: Result<ChatCommandResponse, String>,
-        pending_adoption: &AtomicBool,
+        task_adoption_pending: &AtomicBool,
     ) -> ToolResult {
         for _ in 0..3 {
             if let Ok(ChatCommandResponse::Task { task, reference }) = response {
@@ -518,7 +518,7 @@ impl ChatCommandToolService {
                 if valid_snapshot(context, preparation, &operation)
                     && operation.state != ChatCommandState::Running
                 {
-                    self.resolve_unaccepted_adoption(context, pending_adoption)
+                    self.resolve_unaccepted_adoption(context, task_adoption_pending)
                         .await;
                     return project_result(context, preparation, *operation);
                 }

@@ -662,72 +662,11 @@ async fn offline_task_device_does_not_block_cooperative_handoff_between_the_othe
     target.close().await;
 }
 
-struct PrepareBarrier {
-    entered: Notify,
-    release: Notify,
-    first: std::sync::atomic::AtomicBool,
-}
-
-struct HeldPrepareHandler {
-    inner: Arc<DeviceCommandHandler>,
-    barrier: Arc<PrepareBarrier>,
-}
-
-impl HeldPrepareHandler {
-    async fn before(&self, payload: &[u8]) {
-        let request: Value = serde_json::from_slice(payload).unwrap();
-        if request["command"] == "chat_handoff"
-            && request["payload"]["action"]["kind"] == "prepare"
-            && self.barrier.first.swap(false, Ordering::SeqCst)
-        {
-            self.barrier.entered.notify_one();
-            self.barrier.release.notified().await;
-        }
-    }
-}
-
-#[async_trait]
-impl DeviceSessionCommandHandler for HeldPrepareHandler {
-    async fn handle_command(&self, payload: &[u8]) -> Result<Vec<u8>, String> {
-        self.before(payload).await;
-        self.inner.handle_command(payload).await
-    }
-
-    async fn handle_command_from(&self, peer: &str, payload: &[u8]) -> Result<Vec<u8>, String> {
-        self.before(payload).await;
-        self.inner.handle_command_from(peer, payload).await
-    }
-
-    async fn handle_command_in_session(
-        &self,
-        peer: &str,
-        context: rua_device_network::DeviceSessionCommandContext,
-        payload: &[u8],
-    ) -> Result<Vec<u8>, String> {
-        self.before(payload).await;
-        self.inner
-            .handle_command_in_session(peer, context, payload)
-            .await
-    }
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn target_model_unavailability_aborts_handoff_without_releasing_the_source() {
+async fn target_model_unavailability_rejects_adoption_without_moving_placement() {
     let secret = NetworkSecret::generate();
     let source = Peer::new(&secret).await;
-    let barrier = Arc::new(PrepareBarrier {
-        entered: Notify::new(),
-        release: Notify::new(),
-        first: std::sync::atomic::AtomicBool::new(true),
-    });
-    let wrapper_barrier = barrier.clone();
-    let target = Peer::new_with_handler(&secret, move |inner| {
-        Arc::new(HeldPrepareHandler {
-            inner,
-            barrier: wrapper_barrier,
-        })
-    })
-    .await;
+    let target = Peer::new(&secret).await;
     source.pair(&[&target]);
     target.pair(&[&source]);
     let chat = uuid::Uuid::new_v4().to_string();
@@ -735,21 +674,8 @@ async fn target_model_unavailability_aborts_handoff_without_releasing_the_source
         .submit(&chat, "the selected model is available here")
         .await;
     let old = source.placement(&chat).await;
-    let mut request = Box::pin(source.request(
-        Method::PUT,
-        &chat,
-        "/authority-placement",
-        json!({"device_id":target.device_id}),
-    ));
-    tokio::select! {
-        result = &mut request => panic!("handoff ended before target preparation: {result:?}"),
-        entered = tokio::time::timeout(Duration::from_secs(80), barrier.entered.notified()) => {
-            entered.expect("target receives preparation after normal settings sync");
-        },
-    }
-    // The normal settings transfer has completed. Simulate the target's
-    // provider becoming unavailable by withdrawing the configuration that
-    // every execution resolves from.
+    // Withdraw the configuration that every execution resolves from, so the
+    // selected target cannot run this Chat's model.
     let withdrawn = target
         .state
         .provider_cells
@@ -765,24 +691,36 @@ async fn target_model_unavailability_aborts_handoff_without_releasing_the_source
         .delete()
         .await
         .unwrap();
-    barrier.release.notify_one();
-    let (status, body) = request.await;
+    let (status, body) = source
+        .request(
+            Method::PUT,
+            &chat,
+            "/authority-placement",
+            json!({"device_id":target.device_id}),
+        )
+        .await;
     assert_ne!(status, StatusCode::OK, "{body}");
     assert!(
         body["detail"].as_str().unwrap().contains("provider"),
         "{body}"
     );
-    assert_eq!(source.placement(&chat).await, old);
-    assert_eq!(target.placement(&chat).await, old);
     assert_eq!(
-        source
-            .store()
-            .load_chat_handoff(&chat)
-            .await
-            .unwrap()
-            .unwrap()
-            .phase,
-        rua_session::chat_handoff::ChatHandoffPhase::Aborted
+        source.placement(&chat).await,
+        old,
+        "a rejected adoption never releases the current Authority"
+    );
+    let target_placement =
+        rua_server::services::conversation_authority_target::load_optional_chat_authority_placement(
+            target.state.chat_workspace().as_path(),
+            &chat,
+        )
+        .await
+        .unwrap();
+    assert!(
+        target_placement
+            .as_ref()
+            .is_none_or(|placement| placement.device_id != target.device_id),
+        "a rejected adoption never names the selected target as Authority: {target_placement:?}"
     );
     target
         .state
@@ -796,6 +734,66 @@ async fn target_model_unavailability_aborts_handoff_without_releasing_the_source
         .await;
     assert_eq!(source.captured.requests.lock().await.len(), 2);
     assert!(target.captured.requests.lock().await.is_empty());
+    source.close().await;
+    target.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_target_adopts_through_the_same_target_owned_path() {
+    let secret = NetworkSecret::generate();
+    let source = Peer::new(&secret).await;
+    let target = Peer::new(&secret).await;
+    source.pair(&[&target]);
+    target.pair(&[&source]);
+    let chat = uuid::Uuid::new_v4().to_string();
+    source.submit(&chat, "adopt onto this controller").await;
+    target.synchronize(&source).await;
+    let old = target.placement(&chat).await;
+    assert_eq!(old.device_id, source.device_id);
+    let before = load_conversation_manifest(
+        source.state.chat_workspace().as_path(),
+        &ChatAddress::new(&chat),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+
+    // The controller is also the selected target; it must run the same
+    // target-owned adoption function the Device Command handler runs remotely.
+    let (status, body) = target
+        .request(
+            Method::PUT,
+            &chat,
+            "/authority-placement",
+            json!({"device_id":target.device_id}),
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let adopted = target.placement(&chat).await;
+    assert_eq!(adopted.device_id, target.device_id);
+    assert!(adopted.authority_epoch > old.authority_epoch);
+    let after = load_conversation_manifest(
+        target.state.chat_workspace().as_path(),
+        &ChatAddress::new(&chat),
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    assert!(after.compare(&before).matches, "history is preserved");
+
+    tokio::time::timeout(Duration::from_secs(15), async {
+        loop {
+            if source.placement(&chat).await == adopted {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("the previous Authority observes the supersession");
+    target.submit(&chat, "next Turn on the local target").await;
+    assert_eq!(target.captured.requests.lock().await.len(), 1);
+    assert_eq!(source.captured.requests.lock().await.len(), 1);
     source.close().await;
     target.close().await;
 }

@@ -517,7 +517,12 @@ impl ConversationInputIntake {
     ) -> Self {
         conversation_authority
             .bind_handoff_admission(session_sync.rua_root(), sync_device.clone());
-        let chat_configuration_state = Arc::new(Default::default());
+        // Reuse the process-wide committed configuration projection instead of
+        // taking it over: the HTTP Intake and the Device Command Intake must read
+        // one Authority snapshot.
+        let chat_configuration_state = conversation_authority
+            .existing_chat_configuration_state()
+            .unwrap_or_else(|| Arc::new(Default::default()));
         conversation_authority
             .install_chat_configuration_state(Arc::downgrade(&chat_configuration_state));
         Self {
@@ -997,7 +1002,11 @@ impl ConversationInputIntake {
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or("Source Chat unavailable")?;
-            let agent_id = header.agent_id.clone();
+            // A switched Chat keeps its creation Agent in `agent_id`; background
+            // work must address the Agent selected in the committed configuration.
+            let agent_id = crate::services::project_chat::selection_from_header(&header)
+                .map(|selection| selection.agent_id)
+                .unwrap_or_else(|_| header.agent_id.clone());
             let response = Box::pin(crate::services::conversation_control_dispatcher::dispatch_conversation_control(self, crate::services::device_command_bus::ConversationControlDeviceCommand {
                 agent_id,
                 command_id: background_delivery_command_id("background", &address, &id), source_device_id: local_device_id,

@@ -646,6 +646,19 @@ impl ConversationAuthority {
             .expect("terminal observer runtime lock poisoned") = Some(runtime);
     }
 
+    /// Every Conversation Input Intake for one process must project the same
+    /// committed Chat configuration; a later Intake must not replace the state
+    /// the Authority reads for admission.
+    pub(crate) fn existing_chat_configuration_state(
+        &self,
+    ) -> Option<Arc<crate::services::chat_configuration_capture::ChatConfigurationState>> {
+        self.chat_configuration_state
+            .lock()
+            .expect("Chat configuration state lock poisoned")
+            .as_ref()
+            .and_then(Weak::upgrade)
+    }
+
     pub fn install_chat_configuration_state(
         &self,
         state: Weak<crate::services::chat_configuration_capture::ChatConfigurationState>,
@@ -2078,14 +2091,13 @@ impl ConversationAuthority {
             .and_then(|value| value.get("selected_agent_id"))
             .and_then(serde_json::Value::as_str)
         {
-            if self
-                .chat_configuration(&address)
-                .await
-                .is_some_and(|current| current.selected_agent_id != prepared_agent_id)
-            {
-                return Err(
-                    "Chat Agent selection changed before input admission; submit again".into(),
-                );
+            if let Some(current) = self.chat_configuration(&address).await {
+                if current.selected_agent_id != prepared_agent_id {
+                    return Err(format!(
+                        "Chat Agent selection changed before input admission (prepared '{prepared_agent_id}', current '{}'); submit again",
+                        current.selected_agent_id
+                    ));
+                }
             }
         }
         if pending
