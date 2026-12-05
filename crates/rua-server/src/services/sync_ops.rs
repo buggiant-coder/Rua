@@ -107,7 +107,6 @@ async fn capture_full_export_v4_with_context(
         device_key,
         blobs_store,
         sync_key,
-        std::sync::Arc::clone(&state.provider_manager),
         std::sync::Arc::clone(&state.project_catalog),
     ) {
         Ok(registry) => registry,

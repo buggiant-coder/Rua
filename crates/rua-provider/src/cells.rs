@@ -6,7 +6,7 @@ use llm_multiplex::LlmError;
 use tracing::debug;
 
 use crate::secret_field_io::ProviderStore;
-use crate::ProviderConfig;
+use crate::{ProviderCommit, ProviderConfig};
 
 /// Domain-typed handle over provider configuration files.
 ///
@@ -58,24 +58,33 @@ impl ProviderCell<'_> {
         self.cells.store.read_sync(&self.provider_id)
     }
 
-    pub async fn write(&self, config: ProviderConfig) -> Result<(), LlmError> {
-        self.cells.store.save(&self.provider_id, &config).await?;
+    /// Commits the value and returns it together with the version assigned
+    /// inside the store lock, so callers publish the exact committed fact.
+    pub async fn write(&self, config: ProviderConfig) -> Result<ProviderCommit, LlmError> {
+        let commit = self.cells.store.save(&self.provider_id, &config).await?;
         debug!(provider_id = %self.provider_id, "wrote provider config");
-        Ok(())
+        Ok(commit)
     }
 
-    pub async fn update<F>(&self, mutator: F) -> Result<ProviderConfig, LlmError>
+    pub async fn update<F>(&self, mutator: F) -> Result<ProviderCommit, LlmError>
     where
         F: FnOnce(Option<ProviderConfig>) -> ProviderConfig + Send,
     {
-        let config = self.cells.store.update(&self.provider_id, mutator).await?;
+        let commit = self.cells.store.update(&self.provider_id, mutator).await?;
         debug!(provider_id = %self.provider_id, "updated provider config");
-        Ok(config)
+        Ok(commit)
     }
 
-    pub async fn delete(&self) -> Result<(), LlmError> {
-        self.cells.store.delete(&self.provider_id).await?;
+    /// Records an explicit delete fact with its own commit version.
+    pub async fn delete(&self) -> Result<ProviderCommit, LlmError> {
+        let commit = self.cells.store.delete(&self.provider_id).await?;
         debug!(provider_id = %self.provider_id, "deleted provider config");
-        Ok(())
+        Ok(commit)
+    }
+
+    /// True when the provider was explicitly deleted, as opposed to never
+    /// having been configured.
+    pub async fn tombstoned(&self) -> Result<bool, LlmError> {
+        self.cells.store.is_tombstoned(&self.provider_id)
     }
 }

@@ -161,10 +161,11 @@ async fn cell_delete_removes_file_and_unregisters() {
     );
 
     h.cells.cell("openai").delete().await.expect("delete");
-    assert!(
-        !path.exists(),
-        "expected {} to be removed by delete",
-        path.display()
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("tombstone file stays")).unwrap();
+    assert_eq!(
+        stored["_rua_record"]["kind"], "delete",
+        "delete must rewrite the provider document as a tombstone"
     );
     assert!(
         h.manager.get("openai").is_none(),
@@ -194,7 +195,9 @@ async fn cell_delete_unregisters_when_file_was_already_removed() {
         .await
         .expect("delete should tolerate missing file");
 
-    assert!(!path.exists(), "provider file should remain absent");
+    let stored: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).expect("delete records a tombstone")).unwrap();
+    assert_eq!(stored["_rua_record"]["kind"], "delete");
     assert!(
         h.manager.get("custom-to-remove").is_none(),
         "missing-file delete must still unregister the runtime instance"
@@ -237,7 +240,9 @@ async fn cell_update_atomic_mutator() {
             cfg
         })
         .await
-        .expect("update");
+        .expect("update")
+        .live_config()
+        .clone();
 
     let model_ids: Vec<_> = new_config.models.iter().map(|m| m.id.clone()).collect();
     assert!(model_ids.contains(&"model-a".to_string()));
@@ -404,7 +409,9 @@ async fn encrypted_cell_update_encrypts_legacy_plaintext_file() {
             config
         })
         .await
-        .expect("update legacy plaintext");
+        .expect("update legacy plaintext")
+        .live_config()
+        .clone();
     assert_eq!(updated.api_key, "legacy-secret-key");
 
     let bytes = std::fs::read(&path).expect("read updated file");

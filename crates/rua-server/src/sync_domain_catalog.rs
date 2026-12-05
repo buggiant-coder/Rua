@@ -82,7 +82,6 @@ pub fn build_export_registry(
     device_key: [u8; 32],
     blobs_store: BlobsApiStore,
     sync_key: SyncKey,
-    provider_manager: Arc<rua_provider::manager::ProviderManager>,
     project_catalog: Arc<rua_project::ProjectCatalog>,
 ) -> rua_sync::SyncResult<SyncRegistry> {
     let mut registry = SyncRegistry::new();
@@ -133,8 +132,7 @@ pub fn build_export_registry(
     ))?;
     registry.register(Arc::new(
         ProviderSecretSyncAdapter::new(secret_dir, device_id.clone())
-            .with_local_secret_key(device_key)
-            .with_provider_manager(provider_manager),
+            .with_local_secret_key(device_key),
     ))?;
     registry.register(Arc::new(
         SkillBlobManifestSyncAdapter::new(data_dir.clone(), device_id.clone())
@@ -161,7 +159,6 @@ pub fn build_apply_registry(
     secret_dir: PathBuf,
     local_device_id: String,
     device_key: [u8; 32],
-    provider_manager: Arc<rua_provider::manager::ProviderManager>,
     _security: Arc<rua_security::SecurityModule>,
     blob_context: Option<(BlobsApiStore, SyncKey)>,
     blob_download: Option<BlobDownloadContext>,
@@ -224,8 +221,7 @@ pub fn build_apply_registry(
     ))?;
     registry.register(Arc::new(
         ProviderSecretSyncAdapter::new(secret_dir, local_device_id.clone())
-            .with_local_secret_key(device_key)
-            .with_provider_manager(provider_manager),
+            .with_local_secret_key(device_key),
     ))?;
 
     if let Some((blobs_store, sync_key)) = blob_context {
@@ -259,21 +255,23 @@ pub async fn build_publication_changes(
         SyncPublicationFact::ProviderConfigCommitted {
             provider_id,
             config,
+            revision,
         } => vec![ProviderSecretSyncAdapter::upsert_change(
             ProviderSecretSyncAdapter::new_op_id(),
             provider_id,
             config,
-            sync_meta.device_id,
-            sync_meta.hlc,
+            sync_meta.device_id.clone(),
+            ProviderSecretSyncAdapter::hlc_from_revision(revision, &sync_meta.device_id),
         )],
-        SyncPublicationFact::ProviderConfigDeleted { provider_id } => {
-            vec![ProviderSecretSyncAdapter::delete_change(
-                ProviderSecretSyncAdapter::new_op_id(),
-                provider_id,
-                sync_meta.device_id,
-                sync_meta.hlc,
-            )]
-        }
+        SyncPublicationFact::ProviderConfigDeleted {
+            provider_id,
+            revision,
+        } => vec![ProviderSecretSyncAdapter::delete_change(
+            ProviderSecretSyncAdapter::new_op_id(),
+            provider_id,
+            sync_meta.device_id.clone(),
+            ProviderSecretSyncAdapter::hlc_from_revision(revision, &sync_meta.device_id),
+        )],
         SyncPublicationFact::ChatIndexUpserted { address, chat } => {
             vec![ChatIndexSyncAdapter::index_change(
                 ChatIndexSyncAdapter::new_op_id(),

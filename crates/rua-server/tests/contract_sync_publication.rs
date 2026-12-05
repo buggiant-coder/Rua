@@ -20,6 +20,14 @@ use std::sync::Arc;
 use std::time::Duration;
 use tempfile::TempDir;
 
+fn provider_revision(wall_ms: u64) -> rua_provider::ProviderRevision {
+    rua_provider::ProviderRevision {
+        wall_ms,
+        counter: 0,
+        device_id: None,
+    }
+}
+
 struct ImmediateTaskRunner;
 
 #[async_trait]
@@ -423,6 +431,7 @@ async fn provider_committed_fact_publishes_provider_v4_change_when_bound() {
                 "api_key": "sk-published",
                 "models": [{"id": "pub-model", "name": "Published Model"}]
             }),
+            revision: provider_revision(1_700_000_001_000),
         },
     )
     .await;
@@ -446,6 +455,7 @@ async fn provider_deleted_fact_publishes_provider_v4_delete_when_bound() {
         &state,
         SyncPublicationFact::ProviderConfigDeleted {
             provider_id: "deleted-provider".to_string(),
+            revision: provider_revision(1_700_000_006_000),
         },
     )
     .await;
@@ -1270,6 +1280,7 @@ async fn publication_skips_when_sync_disabled_without_error() {
         SyncPublicationFact::ProviderConfigCommitted {
             provider_id: "disabled-provider".to_string(),
             config: json!({"id": "disabled-provider", "name": "Disabled Provider"}),
+            revision: provider_revision(1_700_000_002_000),
         },
     )
     .await;
@@ -1287,6 +1298,7 @@ async fn publication_skips_when_sync_enabled_without_bound_network() {
         SyncPublicationFact::ProviderConfigCommitted {
             provider_id: "unbound-provider".to_string(),
             config: json!({"id": "unbound-provider", "name": "Unbound Provider"}),
+            revision: provider_revision(1_700_000_003_000),
         },
     )
     .await;
@@ -1505,6 +1517,7 @@ async fn successful_publication_notifies_write_coalesced_sync_trigger() {
         SyncPublicationFact::ProviderConfigCommitted {
             provider_id: "trigger-provider".to_string(),
             config: json!({"id": "trigger-provider", "name": "Trigger Provider"}),
+            revision: provider_revision(1_700_000_004_000),
         },
     )
     .await;
@@ -1556,6 +1569,7 @@ async fn skipped_publication_does_not_notify_write_coalesced_sync_trigger() {
         SyncPublicationFact::ProviderConfigCommitted {
             provider_id: "skip-trigger-provider".to_string(),
             config: json!({"id": "skip-trigger-provider", "name": "Skip Trigger Provider"}),
+            revision: provider_revision(1_700_000_005_000),
         },
     )
     .await;

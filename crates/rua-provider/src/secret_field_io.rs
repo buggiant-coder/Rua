@@ -1,14 +1,68 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, OnceLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use dashmap::DashMap;
 use llm_multiplex::LlmError;
 use rua_config::encrypted_io::{EncryptedFieldIO, EncryptedFileIO};
 use rua_config::secret_projection::{SecretFieldPolicy, SecretProjectionMatch};
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 use tracing::{debug, warn};
 
 use crate::{DefaultModel, ProviderConfig};
+
+/// Reserved key carrying the commit fact. Value and version live in the same
+/// file replaced by one atomic rename, so a crash leaves one complete record —
+/// never a value without its version.
+pub const PROVIDER_RECORD_FIELD: &str = "_rua_record";
+pub const PROVIDER_RECORD_KIND_UPSERT: &str = "upsert";
+pub const PROVIDER_RECORD_KIND_DELETE: &str = "delete";
+
+/// Version committed together with the stored value. `device_id` is `None` for
+/// a locally assigned version (the sync adapter stamps its device when it
+/// publishes); received versions keep their device id, so re-exporting them
+/// never masquerades as a new local edit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct ProviderRevision {
+    pub wall_ms: u64,
+    pub counter: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<[u8; 8]>,
+}
+
+impl ProviderRevision {
+    /// Version of a provider file written before commit metadata existed.
+    pub const LEGACY: Self = Self {
+        wall_ms: 0,
+        counter: 0,
+        device_id: None,
+    };
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ProviderRecordField {
+    kind: String,
+    revision: ProviderRevision,
+}
+
+/// One committed provider fact; `config` is `None` only for a tombstone.
+#[derive(Debug, Clone)]
+pub struct ProviderCommit {
+    pub provider_id: String,
+    pub config: Option<ProviderConfig>,
+    pub revision: ProviderRevision,
+    pub deleted: bool,
+}
+
+impl ProviderCommit {
+    /// The committed live value. `write`/`update` never return a tombstone.
+    pub fn live_config(&self) -> &ProviderConfig {
+        self.config
+            .as_ref()
+            .expect("live provider commit carries its configuration")
+    }
+}
 
 fn provider_locks() -> &'static DashMap<PathBuf, Arc<Mutex<()>>> {
     static LOCKS: OnceLock<DashMap<PathBuf, Arc<Mutex<()>>>> = OnceLock::new();
@@ -63,13 +117,15 @@ impl ProviderStore {
     /// from the current configuration for every call.
     ///
     /// No lock is taken: writes replace the file atomically, so a reader sees
-    /// either the previous or the next complete document.
+    /// either the previous or the next complete document. A tombstone reads as
+    /// "not configured"; an absent file means the provider never existed.
     pub(crate) fn read_sync(
         &self,
         provider_id: &str,
     ) -> Result<Option<ProviderConfig>, LlmError> {
-        let path = self.path_for(provider_id);
-        self.read_path(&path, provider_id)
+        Ok(self
+            .read_record(provider_id)?
+            .and_then(|record| record.config))
     }
 
     /// Synchronous listing for the execution path (see [`Self::read_sync`]).
@@ -96,7 +152,7 @@ impl ProviderStore {
             let Some(provider_id) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
-            match self.read_path(&path, provider_id) {
+            match self.read_sync(provider_id) {
                 Ok(Some(config)) => configs.push(config),
                 Ok(None) => {}
                 Err(err) => {
@@ -112,63 +168,262 @@ impl ProviderStore {
         Ok(configs)
     }
 
+    /// Commits a live value and returns it with its lock-assigned version.
     pub(crate) async fn save(
         &self,
         provider_id: &str,
         config: &ProviderConfig,
-    ) -> Result<ProviderConfig, LlmError> {
+    ) -> Result<ProviderCommit, LlmError> {
         let path = self.path_for(provider_id);
         let lock = lock_for(&path);
         let _guard = lock.lock().await;
-
-        let mut config = config.clone();
-        config.apply_model_defaults();
-        validate_provider_config(&config)?;
-        write_provider_config(&path, &config, self.key.as_ref())
-            .map_err(|err| provider_config_error("write", provider_id, &path, err))?;
-
-        debug!(provider_id, path = %path.display(), "saved provider config");
-        Ok(config)
+        let revision = self.next_revision(provider_id)?;
+        self.commit_locked(provider_id, &path, Some(config.clone()), revision)
     }
 
     pub(crate) async fn update<F>(
         &self,
         provider_id: &str,
         mutator: F,
-    ) -> Result<ProviderConfig, LlmError>
+    ) -> Result<ProviderCommit, LlmError>
     where
         F: FnOnce(Option<ProviderConfig>) -> ProviderConfig + Send,
     {
         let path = self.path_for(provider_id);
         let lock = lock_for(&path);
         let _guard = lock.lock().await;
-
-        let existing = self.read_path(&path, provider_id)?;
-        let mut config = mutator(existing);
-        config.apply_model_defaults();
-        validate_provider_config(&config)?;
-        write_provider_config(&path, &config, self.key.as_ref())
-            .map_err(|err| provider_config_error("write", provider_id, &path, err))?;
-
-        debug!(provider_id, path = %path.display(), "updated provider config");
-        Ok(config)
+        let config = mutator(self.read_sync(provider_id)?);
+        let revision = self.next_revision(provider_id)?;
+        self.commit_locked(provider_id, &path, Some(config), revision)
     }
 
-    pub(crate) async fn delete(&self, provider_id: &str) -> Result<(), LlmError> {
+    /// Rewrites the document as a tombstone carrying the deletion's version;
+    /// the file is never removed, so the delete fact cannot be lost.
+    pub(crate) async fn delete(&self, provider_id: &str) -> Result<ProviderCommit, LlmError> {
         let path = self.path_for(provider_id);
         let lock = lock_for(&path);
         let _guard = lock.lock().await;
+        let revision = self.next_revision(provider_id)?;
+        self.commit_locked(provider_id, &path, None, revision)
+    }
 
-        match tokio::fs::remove_file(&path).await {
-            Ok(()) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(provider_config_error("delete", provider_id, &path, err));
+    /// Applies an inbound record under the version the change carried, through
+    /// the same write path as local commits; never assigns a version or echoes.
+    pub(crate) async fn apply_inbound(
+        &self,
+        provider_id: &str,
+        config: Option<&ProviderConfig>,
+        revision: ProviderRevision,
+    ) -> Result<(), LlmError> {
+        let path = self.path_for(provider_id);
+        let lock = lock_for(&path);
+        let _guard = lock.lock().await;
+        self.commit_locked(provider_id, &path, config.cloned(), revision)
+            .map(|_| ())
+    }
+
+    /// Caller holds the provider lock: normalize/validate, then one atomic
+    /// replace writes value and version together.
+    fn commit_locked(
+        &self,
+        provider_id: &str,
+        path: &Path,
+        config: Option<ProviderConfig>,
+        revision: ProviderRevision,
+    ) -> Result<ProviderCommit, LlmError> {
+        let config = match config {
+            Some(mut config) => {
+                config.id = provider_id.to_string();
+                config.apply_model_defaults();
+                validate_provider_config(&config)?;
+                Some(config)
             }
-        }
+            None => None,
+        };
+        let kind = if config.is_some() {
+            PROVIDER_RECORD_KIND_UPSERT
+        } else {
+            PROVIDER_RECORD_KIND_DELETE
+        };
+        self.write_record(provider_id, path, config.as_ref(), kind, revision)?;
+        debug!(provider_id, path = %path.display(), "committed provider record");
+        Ok(ProviderCommit {
+            provider_id: provider_id.to_string(),
+            deleted: config.is_none(),
+            config,
+            revision,
+        })
+    }
 
-        debug!(provider_id, path = %path.display(), "deleted provider config");
+    /// Version of the most recent commit on this device, if any. Used by the
+    /// sync adapter to compare an inbound change against local state that has
+    /// not been applied through a cursor yet.
+    pub(crate) fn committed_revision(
+        &self,
+        provider_id: &str,
+    ) -> Result<Option<ProviderRevision>, LlmError> {
+        Ok(self.read_record(provider_id)?.map(|record| record.revision))
+    }
+
+    /// True when the provider was explicitly deleted on this device.
+    pub(crate) fn is_tombstoned(&self, provider_id: &str) -> Result<bool, LlmError> {
+        Ok(self
+            .read_record(provider_id)?
+            .is_some_and(|record| record.config.is_none()))
+    }
+
+    /// Every committed fact, tombstones included, with its version. A file
+    /// without commit metadata predates this format and reads as a live record
+    /// at [`ProviderRevision::LEGACY`]; its first local commit moves it forward.
+    pub(crate) async fn snapshot_commits(&self) -> Result<Vec<ProviderCommit>, LlmError> {
+        let entries = match std::fs::read_dir(&self.providers_dir) {
+            Ok(entries) => entries,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(err) => {
+                return Err(LlmError::Config {
+                    message: format!(
+                        "failed to read providers directory {}: {err}",
+                        self.providers_dir.display()
+                    ),
+                });
+            }
+        };
+
+        let mut provider_ids: Vec<String> = entries
+            .flatten()
+            .filter_map(|entry| {
+                let path = entry.path();
+                (path.extension()? == "json")
+                    .then(|| path.file_stem()?.to_str().map(str::to_string))?
+            })
+            .collect();
+        provider_ids.sort();
+        provider_ids.dedup();
+
+        // A file removed between listing and reading is absent, not deleted.
+        provider_ids
+            .into_iter()
+            .map(|provider_id| self.read_record(&provider_id))
+            .filter_map(Result::transpose)
+            .collect()
+    }
+
+    fn read_record(&self, provider_id: &str) -> Result<Option<ProviderCommit>, LlmError> {
+        let path = self.path_for(provider_id);
+        let bytes = match std::fs::read(&path) {
+            Ok(bytes) => bytes,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => return Err(provider_config_error("read", provider_id, &path, err)),
+        };
+
+        let value: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|err| provider_config_error("parse", provider_id, &path, err.into()))?;
+        let mut value = decrypt_secret_fields(value, self.key.as_ref())
+            .map_err(|err| provider_config_error("read", provider_id, &path, err))?
+            .value;
+
+        let record = value
+            .as_object_mut()
+            .and_then(|object| object.remove(PROVIDER_RECORD_FIELD));
+        let Some(record) = record else {
+            let config = serde_json::from_value::<ProviderConfig>(value)
+                .map_err(|err| provider_config_error("parse", provider_id, &path, err.into()))?;
+            return Ok(Some(ProviderCommit {
+                provider_id: provider_id.to_string(),
+                config: Some(config),
+                revision: ProviderRevision::LEGACY,
+                deleted: false,
+            }));
+        };
+
+        let record = serde_json::from_value::<ProviderRecordField>(record)
+            .map_err(|err| provider_config_error("parse", provider_id, &path, err.into()))?;
+        match record.kind.as_str() {
+            PROVIDER_RECORD_KIND_DELETE => Ok(Some(ProviderCommit {
+                provider_id: provider_id.to_string(),
+                config: None,
+                revision: record.revision,
+                deleted: true,
+            })),
+            PROVIDER_RECORD_KIND_UPSERT => {
+                let config = serde_json::from_value::<ProviderConfig>(value)
+                    .map_err(|err| provider_config_error("parse", provider_id, &path, err.into()))?;
+                Ok(Some(ProviderCommit {
+                    provider_id: provider_id.to_string(),
+                    config: Some(config),
+                    revision: record.revision,
+                    deleted: false,
+                }))
+            }
+            other => Err(LlmError::Config {
+                message: format!(
+                    "provider '{provider_id}' at {} has unknown commit kind '{other}'",
+                    path.display()
+                ),
+            }),
+        }
+    }
+
+    /// One atomic replace writes the value and its version together. The
+    /// reserved key is removed from any incoming document before the write so
+    /// it can never be duplicated or carried through `ProviderConfig::extra`.
+    fn write_record(
+        &self,
+        provider_id: &str,
+        path: &Path,
+        config: Option<&ProviderConfig>,
+        kind: &str,
+        revision: ProviderRevision,
+    ) -> Result<(), LlmError> {
+        let mut value = match config {
+            Some(config) => serde_json::to_value(config)
+                .map_err(|err| provider_config_error("serialize", provider_id, path, err.into()))?,
+            None => serde_json::Value::Object(Default::default()),
+        };
+        let object = value.as_object_mut().ok_or_else(|| LlmError::Config {
+            message: format!("provider '{provider_id}' did not serialize to an object"),
+        })?;
+        object.remove(PROVIDER_RECORD_FIELD);
+
+        let mut value = encrypt_secret_fields(&value, self.key.as_ref(), provider_id)
+            .map_err(|err| provider_config_error("write", provider_id, path, err))?;
+        let object = value.as_object_mut().ok_or_else(|| LlmError::Config {
+            message: format!("provider '{provider_id}' did not encrypt to an object"),
+        })?;
+        object.insert(
+            PROVIDER_RECORD_FIELD.to_string(),
+            serde_json::to_value(ProviderRecordField {
+                kind: kind.to_string(),
+                revision,
+            })
+            .map_err(|err| provider_config_error("serialize", provider_id, path, err.into()))?,
+        );
+
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|err| provider_config_error("write", provider_id, path, err))?;
+        }
+        rua_config::atomic_write_json(path, &value)
+            .map_err(|err| provider_config_error("write", provider_id, path, err))?;
+        chmod_600(path).map_err(|err| provider_config_error("write", provider_id, path, err))?;
         Ok(())
+    }
+
+    fn next_revision(&self, provider_id: &str) -> Result<ProviderRevision, LlmError> {
+        let previous = self.read_record(provider_id)?.map(|record| record.revision);
+        let wall_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|duration| duration.as_millis() as u64)
+            .unwrap_or(0)
+            .max(previous.map_or(0, |prev| prev.wall_ms));
+        Ok(ProviderRevision {
+            wall_ms,
+            counter: match previous {
+                Some(prev) if prev.wall_ms == wall_ms => prev.counter.saturating_add(1),
+                _ => 0,
+            },
+            device_id: None,
+        })
     }
 
     pub(crate) fn load_default_model_sync(&self) -> Result<DefaultModel, LlmError> {
@@ -209,18 +464,6 @@ impl ProviderStore {
         Ok(())
     }
 
-    fn read_path(
-        &self,
-        path: &Path,
-        provider_id: &str,
-    ) -> Result<Option<ProviderConfig>, LlmError> {
-        match read_provider_config(path, self.key.as_ref()) {
-            Ok(config) => Ok(Some(config)),
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(err) => Err(provider_config_error("read", provider_id, path, err)),
-        }
-    }
-
     fn default_model_path(&self) -> Result<&Path, LlmError> {
         self.default_model_path
             .as_deref()
@@ -248,29 +491,6 @@ fn provider_config_error(
             path.display()
         ),
     }
-}
-
-fn read_provider_config(path: &Path, key: Option<&[u8; 32]>) -> std::io::Result<ProviderConfig> {
-    let bytes = std::fs::read(path)?;
-    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(std::io::Error::other)?;
-    let read = decrypt_secret_fields(value, key)?;
-    serde_json::from_value(read.value).map_err(std::io::Error::other)
-}
-
-fn write_provider_config(
-    path: &Path,
-    config: &ProviderConfig,
-    key: Option<&[u8; 32]>,
-) -> std::io::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-
-    let value = serde_json::to_value(config).map_err(std::io::Error::other)?;
-    let value = encrypt_secret_fields(&value, key, &config.id)?;
-    rua_config::atomic_write_json(path, &value)?;
-    chmod_600(path)?;
-    Ok(())
 }
 
 fn decrypt_secret_fields(

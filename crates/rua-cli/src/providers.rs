@@ -271,8 +271,11 @@ async fn set_local_provider_api_key(
     let loader = local_provider_loader(paths)?;
     let mut config = loader.load_provider(provider_id).await?;
     config.api_key = api_key;
-    loader.save_provider(&config).await?;
-    println!("Provider '{provider_id}' API key updated.");
+    let commit = loader.save_provider_committed(&config).await?;
+    println!(
+        "Provider '{provider_id}' API key updated (committed version {}/{}).",
+        commit.revision.wall_ms, commit.revision.counter
+    );
     Ok(())
 }
 

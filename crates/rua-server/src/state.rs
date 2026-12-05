@@ -285,7 +285,6 @@ struct SyncRekeyRuntimeContext {
     sync_network_secret: Weak<std::sync::RwLock<Option<Arc<rua_sync::identity::NetworkSecret>>>>,
     sync_device: Weak<std::sync::RwLock<Option<Arc<rua_sync::identity::DeviceIdentity>>>>,
     sidecar_store: Weak<rua_sync::sidecar::SidecarStore>,
-    provider_manager: Weak<rua_provider::manager::ProviderManager>,
     security: Weak<rua_security::SecurityModule>,
     project_catalog: Weak<rua_project::ProjectCatalog>,
     registry: Weak<dyn WorkspaceRegistry>,
@@ -384,10 +383,6 @@ async fn remote_conversation_history_sync_from_context(
         .sidecar_store
         .upgrade()
         .ok_or_else(|| "sync sidecar store is gone".to_string())?;
-    let provider_manager = context
-        .provider_manager
-        .upgrade()
-        .ok_or_else(|| "provider manager is gone".to_string())?;
     let security = context
         .security
         .upgrade()
@@ -420,7 +415,6 @@ async fn remote_conversation_history_sync_from_context(
         sync_node,
         sync_network_secret,
         sync_device,
-        provider_manager,
         security,
         Some(registry),
         context.device_key,
@@ -564,15 +558,25 @@ impl AppState {
                         let cell = cells.cell(template.id);
                         match cell.read().await {
                             Ok(Some(_)) => {}
-                            Ok(None) => {
-                                if let Err(e) = cell.write(template.to_config()).await {
-                                    tracing::warn!(
-                                        provider_id = %template.id,
-                                        error = %e,
-                                        "failed to seed zero-config provider"
-                                    );
+                            Ok(None) => match cell.tombstoned().await {
+                                // An explicit delete is a committed fact: startup
+                                // seeding must not resurrect it.
+                                Ok(true) => {}
+                                Ok(false) => {
+                                    if let Err(e) = cell.write(template.to_config()).await {
+                                        tracing::warn!(
+                                            provider_id = %template.id,
+                                            error = %e,
+                                            "failed to seed zero-config provider"
+                                        );
+                                    }
                                 }
-                            }
+                                Err(e) => tracing::warn!(
+                                    provider_id = %template.id,
+                                    error = %e,
+                                    "failed to read zero-config provider tombstone during seed"
+                                ),
+                            },
                             Err(e) => tracing::warn!(
                                 provider_id = %template.id,
                                 error = %e,
@@ -1805,7 +1809,6 @@ impl AppState {
                 sync_network_secret: Arc::downgrade(&state.sync_network_secret),
                 sync_device: Arc::downgrade(&state.sync_device),
                 sidecar_store: Arc::downgrade(&state.sidecar_store),
-                provider_manager: Arc::downgrade(&state.provider_manager),
                 security: Arc::downgrade(&state.security),
                 project_catalog: Arc::downgrade(&state.project_catalog),
                 registry: Arc::downgrade(&state.registry),

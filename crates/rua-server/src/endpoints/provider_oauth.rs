@@ -15,7 +15,6 @@ use rua_provider::config_loader::ProviderConfig;
 
 use crate::errors::ApiError;
 use crate::state::AppState;
-use crate::sync_publication::{publish_sync_fact, SyncPublicationFact};
 
 const SESSION_TTL: Duration = Duration::from_secs(600);
 
@@ -277,7 +276,7 @@ async fn persist_provider_key(
 ) -> Result<(), String> {
     let template_config = provider_config_from_template(provider_id)
         .ok_or_else(|| format!("Provider '{provider_id}' does not support OAuth"))?;
-    let config = state
+    let commit = state
         .provider_cells
         .cell(provider_id)
         .update(|existing| {
@@ -297,16 +296,7 @@ async fn persist_provider_key(
         .await
         .map_err(|e| e.to_string())?;
 
-    let provider_id = provider_id.to_string();
-    let config_val = serde_json::to_value(&config).unwrap_or_default();
-    let _ = publish_sync_fact(
-        state,
-        SyncPublicationFact::ProviderConfigCommitted {
-            provider_id,
-            config: config_val,
-        },
-    )
-    .await;
+    crate::endpoints::models::publish_provider_commit(state, &commit).await;
     Ok(())
 }
 
