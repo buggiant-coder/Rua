@@ -387,6 +387,11 @@ pub struct ConversationAuthorityAdoptDeviceCommand {
     /// nothing was published, so the target keeps its applied rules.
     #[serde(default)]
     pub settings_published: bool,
+    /// The current Authority is unreachable. The target must converge from its
+    /// own validated replica instead of waiting for a Control answer or a
+    /// history transfer from a Device that will never respond.
+    #[serde(default)]
+    pub offline: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1257,6 +1262,12 @@ pub enum DeviceCommandDeliveryError {
 }
 
 impl DeviceCommandDeliveryError {
+    /// The target Device could not be addressed at all. Callers must converge
+    /// from local state instead of retrying the same unreachable Device.
+    pub fn is_device_offline(&self) -> bool {
+        self.failure_kind() == "device_offline"
+    }
+
     pub fn is_session_version_incompatible(&self) -> bool {
         matches!(
             self,

@@ -510,7 +510,14 @@ async fn only_prepared_requirements_can_refresh_and_unknown_journal_fields_survi
         .await
         .unwrap();
     assert_eq!(refreshed.candidate_configuration, Some(f.candidate.clone()));
-    assert_eq!(refreshed.extra, f.record.extra);
+    assert!(
+        refreshed
+            .extra
+            .get("last_transition_at")
+            .and_then(Value::as_str)
+            .is_some_and(|stamp| !stamp.is_empty()),
+        "a requirement refresh is durable progress for the handoff liveness window"
+    );
     f.store
         .release_chat_handoff("handoff-chat", "handoff-1")
         .unwrap();
@@ -527,5 +534,122 @@ async fn only_prepared_requirements_can_refresh_and_unknown_journal_fields_survi
             .unwrap()
             .requirements,
         refreshed.requirements
+    );
+}
+
+#[tokio::test]
+async fn stale_active_intent_converges_without_touching_terminal_phases() {
+    let f = Fixture::new().await;
+    f.release().await;
+    let now = chrono::Utc::now();
+    let later = now + chrono::Duration::minutes(20);
+    let record = f
+        .store
+        .load_chat_handoff("handoff-chat")
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(
+        record.is_stale_at(later),
+        "an unreleased handoff cannot stay active forever"
+    );
+    assert!(
+        !record.is_stale_at(now),
+        "a fresh intent is still within its handoff liveness window"
+    );
+    let converged = f
+        .store
+        .converge_chat_handoff("handoff-chat", "stale_active_intent")
+        .unwrap()
+        .unwrap();
+    assert_eq!(converged.phase, ChatHandoffPhase::Aborted);
+    assert_eq!(
+        converged.extra["converged_reason"],
+        json!("stale_active_intent")
+    );
+    assert!(
+        !converged.is_stale_at(later + chrono::Duration::hours(1)),
+        "terminal phases are never rewritten by a stale decision"
+    );
+    assert_eq!(
+        f.store
+            .converge_chat_handoff("handoff-chat", "second_attempt")
+            .unwrap()
+            .unwrap(),
+        converged
+    );
+}
+
+#[tokio::test]
+async fn turn_writer_interrupt_converges_a_detached_turn_with_a_visible_reason() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = WorkspaceSessionStore::new(dir.path());
+    let header = ChatSessionHeader::new(ChatMetadata {
+        chat_id: "interrupted-chat".into(),
+        agent_id: "agent-a".into(),
+        title: "interrupted".into(),
+        created_at: "2026-11-22T00:00:00Z".into(),
+        last_activity_at: "2026-11-22T00:00:00Z".into(),
+        pinned: false,
+        archived: false,
+        preview: None,
+    });
+    store.save_chat_header(&header).await.unwrap();
+    store
+        .append_conversation_turn(
+            "interrupted-chat",
+            rua_session::NewConversationTurn {
+                turn_id: "turn-detached".into(),
+                lifecycle: rua_session::TurnLifecycle {
+                    user_submitted_at: "2026-11-22T00:00:00Z".into(),
+                    assistant_started_at: Some("2026-11-22T00:00:00Z".into()),
+                    assistant_completed_at: None,
+                    status: "in_progress".into(),
+                },
+                selected_variant_id: None,
+                messages: vec![rua_session::NewConversationMessage {
+                    message_id: "user-partial".into(),
+                    role: "user".into(),
+                    created_at: "2026-11-22T00:00:00Z".into(),
+                    status: "completed".into(),
+                    content: json!([{"type":"text","text":"partial work"}]),
+                    provider: None,
+                    tool: None,
+                    metadata: Default::default(),
+                }],
+            },
+        )
+        .await
+        .unwrap();
+    let writer = rua_session::TurnWriter::new(&store, "interrupted-chat", "turn-detached");
+    let interrupted = writer
+        .interrupt(
+            "agent-a",
+            "authority_adoption",
+            "the previous Authority could not continue this Turn",
+        )
+        .await
+        .unwrap()
+        .expect("an in-progress Turn converges");
+    assert_eq!(interrupted.lifecycle.status, "interrupted");
+    assert!(interrupted.lifecycle.assistant_completed_at.is_some());
+    let messages = store
+        .read_turn_messages("interrupted-chat", "turn-detached")
+        .await
+        .unwrap();
+    assert!(
+        messages.iter().any(|message| message
+            .metadata
+            .get("runtime_note")
+            .is_some_and(|note| note.to_string().contains("authority_adoption"))),
+        "the user can see why the Turn was interrupted"
+    );
+    assert!(
+        writer
+            .interrupt("agent-a", "authority_adoption", "again")
+            .await
+            .unwrap()
+            .is_none(),
+        "an interrupted Turn is never replayed or re-terminated"
     );
 }

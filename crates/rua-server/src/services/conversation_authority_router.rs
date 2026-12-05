@@ -348,6 +348,17 @@ pub async fn verify_and_observe_authority_redirect(
     Ok(redirect.placement.clone())
 }
 
+/// An Authority named by a placement that is not this Device can only be
+/// confirmed through a Device Session. When that Device is unreachable the
+/// selected local target has to converge the takeover from its own validated
+/// replica; routing must never turn "offline" into an unbounded retry.
+pub fn placement_names_remote_authority(
+    placement: &ConversationAuthorityPlacement,
+    local_device_id: Option<&str>,
+) -> bool {
+    local_device_id != Some(placement.device_id.as_str())
+}
+
 fn route_to_device(
     device_id: &str,
     authority_epoch: ConversationAuthorityEpoch,

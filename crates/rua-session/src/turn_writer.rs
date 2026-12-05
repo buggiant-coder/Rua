@@ -1,6 +1,6 @@
 use crate::{
-    MessageLogEntry, NewConversationMessage, TurnIndexRecord, TurnLifecycle, TurnLifecycleStatus,
-    WorkspaceSessionStore,
+    ConversationRuntimeTerminalRuntimeNote, MessageLogEntry, NewConversationMessage, RuntimeNote,
+    RuntimeNotePayload, TurnIndexRecord, TurnLifecycle, TurnLifecycleStatus, WorkspaceSessionStore,
 };
 use rua_core::Result;
 
@@ -243,6 +243,60 @@ impl<'a> TurnWriter<'a> {
         let mut record = active_turn;
         record.lifecycle = lifecycle;
         Ok(record)
+    }
+
+    /// Converge a Turn whose writer can no longer continue it. The Turn keeps
+    /// its partial output, is marked `interrupted`, and receives a visible
+    /// Runtime Note that names the reason. It is never replayed or resent, and
+    /// an already terminal Turn is left untouched so convergence is idempotent.
+    pub async fn interrupt(
+        &self,
+        agent_id: &str,
+        reason: &str,
+        summary: &str,
+    ) -> Result<Option<TurnIndexRecord>> {
+        let active_turn = self.turn_record().await?;
+        if TurnLifecycleStatus::parse(&active_turn.lifecycle.status)
+            != TurnLifecycleStatus::InProgress
+        {
+            return Ok(None);
+        }
+        let now = chrono::Utc::now().to_rfc3339();
+        let lifecycle = TurnLifecycle {
+            user_submitted_at: active_turn.lifecycle.user_submitted_at.clone(),
+            assistant_started_at: active_turn
+                .lifecycle
+                .assistant_started_at
+                .clone()
+                .or_else(|| Some(now.clone())),
+            assistant_completed_at: Some(now.clone()),
+            status: "interrupted".to_string(),
+        };
+        self.store
+            .set_turn_lifecycle(self.chat_id, self.turn_id, lifecycle)
+            .await?;
+        let note = RuntimeNote {
+            runtime_note_id: format!(
+                "runtime-note:conversation:{}:{}:{reason}",
+                self.chat_id, self.turn_id
+            ),
+            created_at: now,
+            payload: RuntimeNotePayload::ConversationRuntimeTerminal(
+                ConversationRuntimeTerminalRuntimeNote {
+                    agent_id: agent_id.to_string(),
+                    chat_id: self.chat_id.to_string(),
+                    turn_id: self.turn_id.to_string(),
+                    terminal_status: "interrupted".to_string(),
+                    reason: reason.to_string(),
+                    summary: summary.to_string(),
+                },
+            ),
+        };
+        let record = self
+            .store
+            .append_runtime_note(self.chat_id, self.turn_id, note)
+            .await?;
+        Ok(Some(record))
     }
 
     pub async fn is_complete_model_call_boundary(&self) -> Result<bool> {

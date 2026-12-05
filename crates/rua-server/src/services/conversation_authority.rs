@@ -945,6 +945,14 @@ impl ConversationAuthority {
         else {
             return Ok(());
         };
+        if record.is_stale_at(chrono::Utc::now()) {
+            // The peer that could still advance this intent is gone. A durable
+            // local journal must not fence this Device forever.
+            store
+                .converge_chat_handoff(address.chat_id().as_str(), "stale_active_intent")
+                .map_err(|error| error.to_string())?;
+            return Ok(());
+        }
         use rua_session::chat_handoff::ChatHandoffPhase;
         match record.phase {
             ChatHandoffPhase::Prepared | ChatHandoffPhase::Released => Err(format!(

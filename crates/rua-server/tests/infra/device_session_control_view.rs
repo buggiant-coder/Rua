@@ -830,6 +830,7 @@ fn v8_chat_command_variants_round_trip() {
         },
         settings: serde_json::Value::Null,
         settings_published: false,
+        offline: false,
     };
     let response = ConversationAuthorityAdoptDeviceResponse {
         command_id: command.command_id.clone(),
@@ -1569,6 +1570,7 @@ fn authority_adopt_command(
         },
         settings: serde_json::Value::Null,
         settings_published: false,
+        offline: false,
     }
 }
 
