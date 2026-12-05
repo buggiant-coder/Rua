@@ -76,8 +76,7 @@ async fn set_default_model_persists_default_model_and_reload_restores_state() {
     let config = provider_config("custom-openai", "Custom OpenAI", vec!["custom-model"]);
     loader.save_provider(&config).await.expect("save provider");
 
-    let manager =
-        manager_with_saved_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
+    let manager = manager_with_saved_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
     manager
         .set_default_model(DefaultModel {
             provider_id: "custom-openai".into(),
@@ -112,8 +111,7 @@ async fn set_default_model_persists_default_model_and_reload_restores_state() {
 async fn set_default_model_validates_provider_and_model_before_persisting() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let config = provider_config("custom-openai", "Custom OpenAI", vec!["custom-model"]);
-    let manager =
-        manager_with_saved_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
+    let manager = manager_with_saved_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
 
     let missing_provider = manager
         .set_default_model(DefaultModel {
@@ -182,8 +180,7 @@ async fn clear_default_model_removes_disk_and_memory_state() {
     let config = provider_config("custom-openai", "Custom OpenAI", vec!["custom-model"]);
     loader.save_provider(&config).await.expect("save provider");
 
-    let manager =
-        manager_with_saved_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
+    let manager = manager_with_saved_provider(ProviderConfigLoader::new(tmp.path()), &config).await;
     manager
         .set_default_model(DefaultModel {
             provider_id: "custom-openai".into(),

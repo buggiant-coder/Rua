@@ -107,8 +107,7 @@ impl Upstream {
                 if bytes.len() >= end + 4 + length {
                     break (
                         headers,
-                        serde_json::from_slice::<Value>(&bytes[end + 4..end + 4 + length])
-                            .unwrap(),
+                        serde_json::from_slice::<Value>(&bytes[end + 4..end + 4 + length]).unwrap(),
                     );
                 }
             }
@@ -133,10 +132,9 @@ async fn capture(upstream: &Upstream, model: Box<dyn llm_multiplex::ChatModel>) 
     let call = async {
         model.chat(request()).await.unwrap();
     };
-    tokio::time::timeout(
-        Duration::from_secs(3),
-        async { tokio::join!(call, upstream.serve_one()) },
-    )
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::join!(call, upstream.serve_one())
+    })
     .await
     .expect("request completed")
     .1
@@ -153,9 +151,8 @@ fn authorization(headers: &str) -> Option<String> {
 #[tokio::test]
 async fn saved_configuration_drives_the_next_request_without_registration() {
     let dir = tempfile::tempdir().unwrap();
-    let manager = rua_provider::ProviderManager::with_config_loader(
-        ProviderConfigLoader::new(dir.path()),
-    );
+    let manager =
+        rua_provider::ProviderManager::with_config_loader(ProviderConfigLoader::new(dir.path()));
     let upstream = Upstream::start().await;
 
     // Writing through the store is the whole save: nothing registers a
@@ -185,9 +182,8 @@ async fn saved_configuration_drives_the_next_request_without_registration() {
 #[tokio::test]
 async fn ui_oauth_cli_and_sync_writes_produce_the_same_request() {
     let dir = tempfile::tempdir().unwrap();
-    let manager = rua_provider::ProviderManager::with_config_loader(
-        ProviderConfigLoader::new(dir.path()),
-    );
+    let manager =
+        rua_provider::ProviderManager::with_config_loader(ProviderConfigLoader::new(dir.path()));
     let upstream = Upstream::start().await;
     let base_url = upstream.base_url();
     let cells = ProviderCells::new(
@@ -199,9 +195,8 @@ async fn ui_oauth_cli_and_sync_writes_produce_the_same_request() {
     cells
         .cell("call-data")
         .update(|existing| {
-            let mut config = existing.unwrap_or_else(|| {
-                config("call-data", base_url.clone(), "", "shared-model")
-            });
+            let mut config = existing
+                .unwrap_or_else(|| config("call-data", base_url.clone(), "", "shared-model"));
             config.api_key = "sk-shared".into();
             config
         })
@@ -259,9 +254,8 @@ async fn ui_oauth_cli_and_sync_writes_produce_the_same_request() {
 async fn started_execution_keeps_its_captured_parameters() {
     let dir = tempfile::tempdir().unwrap();
     let loader = ProviderConfigLoader::new(dir.path());
-    let manager = rua_provider::ProviderManager::with_config_loader(
-        ProviderConfigLoader::new(dir.path()),
-    );
+    let manager =
+        rua_provider::ProviderManager::with_config_loader(ProviderConfigLoader::new(dir.path()));
     let upstream = Upstream::start().await;
     let base_url = upstream.base_url();
 
@@ -314,9 +308,8 @@ async fn started_execution_keeps_its_captured_parameters() {
 async fn deleted_provider_is_unavailable_without_recovering_a_stale_instance() {
     let dir = tempfile::tempdir().unwrap();
     let loader = ProviderConfigLoader::new(dir.path());
-    let manager = rua_provider::ProviderManager::with_config_loader(
-        ProviderConfigLoader::new(dir.path()),
-    );
+    let manager =
+        rua_provider::ProviderManager::with_config_loader(ProviderConfigLoader::new(dir.path()));
     loader
         .save_provider(&config(
             "call-data",
@@ -367,9 +360,7 @@ async fn concurrent_updates_keep_every_field_and_do_not_duplicate_models() {
                 .cell("call-data")
                 .update(move |existing| {
                     let mut config = existing.expect("provider exists");
-                    config
-                        .extra
-                        .insert(format!("field-{index}"), json!(index));
+                    config.extra.insert(format!("field-{index}"), json!(index));
                     if !config.models.iter().any(|model| model.id == "m1") {
                         config.models.push(config.models[0].clone());
                     }

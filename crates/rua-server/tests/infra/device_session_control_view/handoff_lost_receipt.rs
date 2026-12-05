@@ -35,14 +35,20 @@ async fn replayed_adoption_command_returns_one_confirmed_placement() {
         .clone()
         .expect("source Device Session manager");
 
-    let first =
-        deliver_conversation_authority_adopt_via_session(&manager, &command, Duration::from_secs(30))
-            .await
-            .expect("first adoption commits");
-    let second =
-        deliver_conversation_authority_adopt_via_session(&manager, &command, Duration::from_secs(30))
-            .await
-            .expect("a replayed command returns the same confirmed adoption");
+    let first = deliver_conversation_authority_adopt_via_session(
+        &manager,
+        &command,
+        Duration::from_secs(30),
+    )
+    .await
+    .expect("first adoption commits");
+    let second = deliver_conversation_authority_adopt_via_session(
+        &manager,
+        &command,
+        Duration::from_secs(30),
+    )
+    .await
+    .expect("a replayed command returns the same confirmed adoption");
 
     assert_eq!(
         first.placement, second.placement,

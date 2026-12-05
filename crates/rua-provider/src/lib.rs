@@ -33,12 +33,10 @@ pub use error::ErrorKind;
 pub use input_guard::InputLimitChatModel;
 pub use llm_multiplex::ProbeResult;
 pub use local_model_resume::{resume_local_models, LocalModelStatus, ResumedLocalModel};
-pub use manager::{
-    infer_context_window, InMemoryProviderSource, ProviderManager, ProviderSource,
-};
+pub use manager::{infer_context_window, InMemoryProviderSource, ProviderManager, ProviderSource};
 pub use model_factory::ModelFactory;
 pub use redaction::redact_provider_secret;
-pub use secret_field_io::{ProviderCommit, ProviderRevision, PROVIDER_RECORD_FIELD};
 pub use resolver::{resolve_default_model, ResolvedModel, Unavailable};
 pub use retry::{RetryChatModel, RetryPolicy};
+pub use secret_field_io::{ProviderCommit, ProviderRevision, PROVIDER_RECORD_FIELD};
 pub use usage_recording::UsageRecordingChatModel;

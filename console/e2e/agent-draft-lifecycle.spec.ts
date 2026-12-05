@@ -22,7 +22,7 @@ for (const operation of ["submit", "submit-fails", "upload", "acp"] as const) {
         JSON.stringify(model),
       );
     }, model);
-    await mockConsoleTransport(page);
+    const transport = await mockConsoleTransport(page);
     await page.route("**/api/**", async (route) => {
       const request = route.request();
       const url = new URL(request.url());
@@ -205,24 +205,48 @@ for (const operation of ["submit", "submit-fails", "upload", "acp"] as const) {
       expect(requests[0].initial_acp).toMatchObject({ runner: "test" });
     if (operation === "upload")
       expect(JSON.stringify(requests[0].input)).toContain(`media/${mediaId}`);
-    await expect(page.locator(".rua-chat-message--user")).toContainText(
-      "first input",
-    );
-    await expect(input).toHaveValue("");
-    await expect(page.locator(".rua-chat-remote-pending")).toContainText(
-      /Delivering|Sending/,
-    );
+    // Before the receipt no user message may be fabricated: the submitted text
+    // stays in the read-only editor while the composer reports Sending….
+    await expect(composer).toHaveAttribute("aria-busy", "true");
+    await expect(composer).toContainText("Sending\u2026");
+    await expect(input).toHaveValue("first input");
+    await expect(page.locator(".rua-chat-message--user")).toHaveCount(0);
     releaseSubmission();
 
     if (operation === "submit-fails") {
       await expect(input).toHaveValue("first input");
       await expect(page.locator(".rua-chat-remote-pending")).toHaveCount(0);
+      await expect(page.locator(".rua-chat-message--user")).toHaveCount(0);
       await page.reload();
       await expect(input).toHaveValue("first input");
       await expect(device).toContainText("Desktop");
     } else {
+      // Acceptance releases the editor. The tracked local delivery shows the
+      // pending label until the authority's canonical user message arrives on
+      // the live stream and replaces the placeholder.
+      await expect(input).toHaveValue("");
+      await expect(page.locator(".rua-chat-message--user")).toContainText(
+        "first input",
+      );
       await expect(page.locator(".rua-chat-remote-pending")).toContainText(
         "Delivered, waiting for result",
+      );
+      await expect(page.locator(".rua-chat-message--user")).toHaveCount(1);
+      transport.emitLive({
+        type: "user_message",
+        message: {
+          id: "canonical-user-1",
+          role: "user",
+          content: [{ type: "text", text: "first input" }],
+          metadata: {
+            submission_id: requests[0].submission_id,
+            device_delivery_id: "delivery-1",
+          },
+        },
+      });
+      await expect(page.locator(".rua-chat-remote-pending")).toHaveCount(0);
+      await expect(page.locator(".rua-chat-message--user")).toContainText(
+        "first input",
       );
       await expect(page.locator(".rua-chat-message--user")).toHaveCount(1);
     }
