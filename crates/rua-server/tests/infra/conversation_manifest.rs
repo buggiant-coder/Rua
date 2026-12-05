@@ -167,7 +167,6 @@ async fn manifest_ignores_non_conversation_header_changes() {
     header.metadata.last_activity_at = "2026-07-21T00:00:00Z".to_string();
     header.metadata.pinned = true;
     header.metadata.preview = Some(rua_session::ChatPreview {
-        last_message_sequence: Some(2),
         text: "Different local preview".to_string(),
     });
     header.extra.insert(
@@ -361,7 +360,6 @@ async fn history_readiness_ignores_header_display_metadata_changes() {
     header.metadata.title = "Local display title".to_string();
     header.metadata.last_activity_at = "2026-07-21T00:00:00Z".to_string();
     header.metadata.preview = Some(rua_session::ChatPreview {
-        last_message_sequence: Some(header.message_log.latest_sequence),
         text: "Local preview".to_string(),
     });
     header.extra.insert(

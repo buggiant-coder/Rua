@@ -27,7 +27,6 @@ fn chat_header(id: &str, title: &str, last_activity_at: &str) -> ChatSessionHead
         pinned: false,
         archived: false,
         preview: Some(ChatPreview {
-            last_message_sequence: Some(7),
             text: format!("preview for {title}"),
         }),
     })

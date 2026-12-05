@@ -536,7 +536,6 @@ async fn console_persistence_stop_repairs_legacy_sequence_reservation_gap() {
 
     let mut header = store.load_chat_header("chat-1").await.unwrap().unwrap();
     header.message_log.latest_sequence = 14;
-    header.message_log.allocated_sequence = 14;
     store.save_chat_header(&header).await.unwrap();
 
     persist_conversation_user_stop_to_session(dir.path(), "agent-1", "chat-1", "turn-first", None)
@@ -1021,13 +1020,16 @@ async fn console_chat_contributes_execution_environment_without_persisting_runti
         .await
         .unwrap()
         .expect("chat header");
+    let context_snapshot = serde_json::to_value(&header.context_snapshot).unwrap();
     assert!(
-        !header
-            .context_snapshot
-            .sys_prompt
-            .as_deref()
-            .is_some_and(|prompt| prompt.contains("## Execution environment")),
-        "runtime environment must be rebuilt for each Model Call, not persisted as Agent Prompt Context"
+        !context_snapshot
+            .to_string()
+            .contains("Execution environment"),
+        "runtime environment must be rebuilt for each Model Call, not persisted in the Chat header"
+    );
+    assert!(
+        context_snapshot.get("sys_prompt").is_none(),
+        "the effective prompt is rebuilt per Model Call, not persisted"
     );
 }
 

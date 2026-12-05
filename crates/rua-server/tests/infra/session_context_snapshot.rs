@@ -2,12 +2,11 @@ use rua_channel::core::console::SessionPersistence;
 use rua_contract::agent::AgentInputMessage;
 use rua_core::message::ContentPart;
 use rua_server::services::console_chat::{
-    build_prompt_file_snapshots, clear_pending_action_snapshot, SessionContextSnapshot,
-    WorkspaceSessionPersistence,
+    clear_pending_action_snapshot, SessionContextSnapshot, WorkspaceSessionPersistence,
 };
 
 #[tokio::test]
-async fn session_context_snapshot_persists_runtime_fields_without_prompt_file_content() {
+async fn session_context_snapshot_does_not_persist_prompt_copies() {
     let temp = tempfile::tempdir().unwrap();
     let workspace = temp.path();
     std::fs::create_dir_all(workspace.join("prompts")).unwrap();
@@ -20,11 +19,6 @@ async fn session_context_snapshot_persists_runtime_fields_without_prompt_file_co
     let store = rua_session::WorkspaceSessionStore::new(workspace);
 
     let snapshot = SessionContextSnapshot {
-        sys_prompt: Some("effective system prompt".to_string()),
-        active_prompt_files: build_prompt_file_snapshots(
-            workspace,
-            &["AGENT.md".to_string(), "MISSING.md".to_string()],
-        ),
         pending_action: Some(rua_config::SessionPendingActionSnapshot {
             action_type: "ask_user".to_string(),
             request_id: Some("ask-1".to_string()),
@@ -74,28 +68,20 @@ async fn session_context_snapshot_persists_runtime_fields_without_prompt_file_co
         .await
         .unwrap()
         .expect("Evergreen header");
-    assert_eq!(
-        header.context_snapshot.sys_prompt.as_deref(),
-        Some("effective system prompt")
-    );
     let pending = header.context_snapshot.pending_action.as_ref().unwrap();
     assert_eq!(pending["action_type"], "ask_user");
     assert_eq!(pending["status"], "waiting");
 
-    let prompt_files = &header.context_snapshot.active_prompt_files;
-    assert_eq!(prompt_files.len(), 2);
-    assert_eq!(prompt_files[0]["id"], "AGENT.md");
-    assert_eq!(prompt_files[0]["name"], "AGENT.md");
-    assert_eq!(prompt_files[0]["included"], true);
-    assert!(prompt_files[0]["content_hash"].as_str().unwrap().len() >= 64);
-    assert_eq!(prompt_files[1]["id"], "MISSING.md");
-    assert_eq!(prompt_files[1]["included"], false);
-    assert!(prompt_files[1].get("content_hash").is_none());
-
-    let serialized = serde_json::to_string(prompt_files).unwrap();
+    let serialized = serde_json::to_string(&header.context_snapshot).unwrap();
+    let snapshot: serde_json::Value = serde_json::from_str(&serialized).unwrap();
+    assert_eq!(
+        snapshot.as_object().unwrap().keys().collect::<Vec<_>>(),
+        vec!["pending_action"],
+        "only the pending action is a live Chat header projection"
+    );
     assert!(
         !serialized.contains("secret prompt body"),
-        "prompt file snapshot must not inline prompt file content"
+        "prompt file content must never be stored in the Chat header"
     );
 }
 
@@ -123,8 +109,6 @@ async fn session_context_snapshot_preserves_existing_ask_user_pending_action() {
 
     let persistence = WorkspaceSessionPersistence::new(workspace.to_path_buf())
         .with_session_context_snapshot(SessionContextSnapshot {
-            sys_prompt: Some("effective system prompt".to_string()),
-            active_prompt_files: Vec::new(),
             pending_action: None,
         });
 
@@ -204,8 +188,6 @@ async fn session_context_snapshot_clears_stale_tool_approval_pending_action() {
     let persistence = WorkspaceSessionPersistence::new(workspace.to_path_buf())
         .with_active_turn_id("turn-1".to_string())
         .with_session_context_snapshot(SessionContextSnapshot {
-            sys_prompt: Some("effective system prompt".to_string()),
-            active_prompt_files: Vec::new(),
             pending_action: None,
         });
 
@@ -274,4 +256,76 @@ async fn resolved_pending_action_snapshot_is_cleared_explicitly() {
         .unwrap()
         .expect("Evergreen header");
     assert!(saved.context_snapshot.pending_action.is_none());
+}
+
+#[tokio::test]
+async fn session_context_snapshot_persists_only_the_pending_action_projection() {
+    let temp = tempfile::tempdir().unwrap();
+    let workspace = temp.path();
+    std::fs::create_dir_all(workspace.join("prompts")).unwrap();
+    std::fs::write(
+        workspace.join("prompts").join("AGENT.md"),
+        "---\ntitle: Agent\n---\nsecret prompt body",
+    )
+    .unwrap();
+
+    let store = rua_session::WorkspaceSessionStore::new(workspace);
+    store
+        .save_chat_header(&rua_session::ChatSessionHeader::new(
+            rua_session::ChatMetadata {
+                chat_id: "sess-1".into(),
+                agent_id: "agent-1".into(),
+                title: "Context".into(),
+                created_at: "2026-06-20T00:00:00Z".into(),
+                last_activity_at: "2026-06-20T00:00:00Z".into(),
+                pinned: false,
+                archived: false,
+                preview: None,
+            },
+        ))
+        .await
+        .unwrap();
+
+    let snapshot = SessionContextSnapshot {
+        pending_action: Some(rua_config::SessionPendingActionSnapshot {
+            action_type: "ask_user".to_string(),
+            request_id: Some("ask-1".to_string()),
+            call_id: None,
+            name: None,
+            prompt: Some("Pick one".to_string()),
+            questions: None,
+            arguments: None,
+            status: "waiting".to_string(),
+            extra: serde_json::Map::new(),
+        }),
+    };
+    WorkspaceSessionPersistence::new(workspace.to_path_buf())
+        .with_session_context_snapshot(snapshot)
+        .save_messages(
+            "agent-1",
+            "sess-1",
+            &[AgentInputMessage {
+                role: "user".to_string(),
+                content: vec![ContentPart::Text {
+                    text: "hello".to_string(),
+                }],
+            }],
+        )
+        .await
+        .unwrap();
+
+    let session: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(workspace.join("sess-1/session.json")).unwrap())
+            .unwrap();
+    let context = &session["context_snapshot"];
+    assert_eq!(context["pending_action"]["action_type"], "ask_user");
+    assert!(
+        context.get("sys_prompt").is_none(),
+        "the effective prompt is rebuilt per Model Call, not stored: {session}"
+    );
+    assert!(
+        context.get("active_prompt_files").is_none(),
+        "prompt file snapshots duplicate live configuration: {session}"
+    );
+    assert!(!session.to_string().contains("secret prompt body"));
 }

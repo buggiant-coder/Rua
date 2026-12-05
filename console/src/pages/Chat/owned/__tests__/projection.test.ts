@@ -30,17 +30,12 @@ function assistantAt(
 }
 
 describe("projectConversation", () => {
-  it("labels a historical response from its accepted Turn and leaves mixed-turn output unattributed", () => {
+  it("keeps consecutive assistant messages in one response projection", () => {
     const input = {
       id: "accepted",
       role: "user",
       turn_id: "first",
       content: "First request",
-      metadata: {
-        metadata: {
-          turn_agent_assignment: { agent_id: "a", agent_name: "Origin A" },
-        },
-      },
     };
     const reply = {
       id: "answer",
@@ -48,25 +43,19 @@ describe("projectConversation", () => {
       turn_id: "first",
       content: "First result",
     };
-    const history = { agent_id: "b", messages: [input, reply] };
-    expect(
-      assistantAt(projectConversation("chat", history), 1).turn_agent_name,
-    ).toBe("Origin A");
     const taskResult = {
       id: "task",
       role: "assistant",
       turn_id: "later",
       content: "Background result",
     };
+    const projection = projectConversation("chat", {
+      messages: [input, reply, taskResult],
+    });
+    expect(projection.items).toHaveLength(2);
     expect(
-      assistantAt(
-        projectConversation("chat", {
-          ...history,
-          messages: [input, reply, taskResult],
-        }),
-        1,
-      ).turn_agent_name,
-    ).toBeUndefined();
+      assistantAt(projection, 1).output.map((message) => message.id),
+    ).toEqual(["answer", "task"]);
   });
 
   it("preserves completed response identity and objects when older turns are prepended", () => {
@@ -397,7 +386,6 @@ describe("projectConversation", () => {
     const assistant = assistantAt(projection, 1);
     expect(assistant.output).toHaveLength(1);
     expect(assistant.output[0].type).toBe("message");
-    expect(assistant.output[0].reasoning_only_fallback).toBe(true);
     expect(assistantResponseText(assistant)).toBe(
       "Visible answer trapped in thinking",
     );
