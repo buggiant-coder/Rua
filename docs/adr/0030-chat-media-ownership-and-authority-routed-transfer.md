@@ -233,3 +233,11 @@ include `crates/rua-server/tests/contract_console_http/chat_media.rs`,
 - ADR 0037: Device Network Runtime and shared Device Sessions.
 - ADR 0039: Domain sync adapters and publication seam.
 - ADR 0046: Chat deletion tombstones and storage accounting.
+
+### 2026-12-05 batch conformance record
+
+`feat-53` (`be8b799`) removed the requirement that all historical media bytes be
+available before Authority adoption. `handoff_completes_with_unreachable_media_and_fails_only_its_own_read`
+and `media_read_admission_is_scoped_to_the_chat_that_owns_the_reference` pass.
+The earlier prepare-versus-commit Epoch race described above is not closed by
+this batch and remains an accepted follow-up requirement.

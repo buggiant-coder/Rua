@@ -976,3 +976,18 @@ their presence alone does not establish idle-source Task wake or UI conformance.
 The earlier blanket statement that all adapters remain unchanged is historical,
 not a current implementation inventory. Verify each contract against current code
 and tests before marking it delivered.
+
+### 2026-12-05 batch conformance record
+
+`feat-47` (`992a438`) implemented the amendment that a collaboration child copies
+the source effective configuration only at creation and is never continuously
+re-gated or re-propagated. Passing evidence includes
+`contract_product_hooks_http/collaboration.rs`
+`new_child_copies_source_effective_configuration_and_is_never_gated` and
+`source_configuration_update_leaves_existing_child_configuration_untouched`, plus
+the collaboration drawer/activity console tests. The removed protocol included
+`propagate_source_configuration`, `ensure_configuration_ready`, and the
+`CollaborationConfigurationState/View/Status` readiness gates.
+
+D35's unified Task/collaboration continuation and visible waiting projection were
+not re-verified by this batch and remain outside this conformance record.

@@ -299,3 +299,21 @@ lower-Epoch projection exclusion, and stale terminal attempts. Relevant suites i
 - ADR 0032: Task authority routing.
 - ADR 0037: Device Network Runtime and shared Device Sessions.
 - ADR 0044: Live-assisted hydration and cross-device conversation continuation.
+
+### 2026-12-05 batch conformance record
+
+The 2026-12-04 core-state batch implemented the target-owned online adoption path
+(`feat-51`, `f558493`), offline convergence and detached-Turn interruption
+(`feat-52`, `2b9cc13`), adoption-receipt Epoch checks (`feat-54`, `ed974c3`), and
+media-missing adoption (`feat-53`, `be8b799`). Passing evidence includes
+`device_session_control_view/handoff.rs` (`target_device_commits_authority_adoption_and_supersedes_the_old_authority`,
+`reachable_authority_with_an_active_turn_rejects_adoption_immediately`,
+`local_target_adopts_through_the_same_target_owned_path`), `handoff.rs` offline
+tests, and `unit_server/adopt_receipt_epoch.rs`.
+
+Known open items from combined acceptance: four `contract_chats_http/chats_lifecycle`
+tests still assert the superseded cooperation/rejection flow; three of them receive
+`503` from the remote-Authority lookup before the local active-Turn check. Whether
+that ordering should be a definite `409` remains to be decided. The full
+authority matrix (two redirects, missing Session placement, Project member and
+standalone takeover) was not re-run in this batch.

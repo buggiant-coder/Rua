@@ -1137,3 +1137,13 @@ same-named paths on different Devices, remote photo inventory with bounded outpu
 missing runtime capability, copying an artifact for local processing, and a lost
 response after a mutation. Compare wrong-target actions, unnecessary transfers,
 repeated mutations, and successful recovery as well as completion rate.
+
+### 2026-12-05 batch conformance record
+
+The 2026-12-04 core-state batch implemented a subset of this proposal: unified
+Chat configuration ownership, direct saving with `config_revision`, target-owned
+Authority adoption (online and offline), on-demand historical media, shared
+subscription recovery, live-gap convergence, transient view removal, approval
+receipts, single search window, and Chat storage-field cleanup. This does not
+constitute acceptance of ADR-0059 as a whole; the remaining proposed schema and
+remote-resource details above stay open.
