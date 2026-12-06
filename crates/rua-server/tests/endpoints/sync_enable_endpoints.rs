@@ -1531,3 +1531,153 @@ async fn rename_persistence_failure_returns_500_without_renamed_true() {
     assert_ne!(body["renamed"], true, "got {body}");
     assert!(body["detail"].as_str().is_some(), "got {body}");
 }
+
+fn real_peer_entry(secret_byte: u8, friendly_name: &str) -> DeviceEntry {
+    let public_key = *iroh::SecretKey::from_bytes(&[secret_byte; 32])
+        .public()
+        .as_bytes();
+    let mut device_id = [0u8; 8];
+    device_id.copy_from_slice(&public_key[..8]);
+    DeviceEntry {
+        device_id,
+        public_key,
+        label: friendly_name.to_string(),
+        friendly_name: friendly_name.to_string(),
+        added_at_ms: 1_000,
+        last_seen_ms: 1_000,
+        direct_addrs: Vec::new(),
+    }
+}
+
+async fn wait_for_presence_interest(state: &AppState, peer_id: &str) {
+    for _ in 0..200 {
+        state.device_presence.reconcile().await;
+        if state
+            .device_presence
+            .diagnostics()
+            .interests
+            .iter()
+            .any(|interest| interest == peer_id)
+        {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    panic!(
+        "Device Presence never retained {peer_id}: {:?}",
+        state.device_presence.diagnostics()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn remove_device_releases_presence_demand_and_lease() {
+    let (app, tmp, state) = build_sync_enabled_app();
+    let peer = real_peer_entry(2, "old-phone");
+    let peer_id = hex::encode(peer.device_id);
+    seed_device_list(
+        tmp.path(),
+        vec![local_device_entry(&state, "desktop"), peer],
+    );
+    state.device_presence.set_global_presence(true).await;
+    state
+        .device_presence
+        .upsert_lease(
+            "picker-tab",
+            rua_server::services::device_presence::LeaseReason::DevicePicker,
+            vec![peer_id.clone()],
+            120_000,
+        )
+        .await
+        .expect("picker lease");
+    wait_for_presence_interest(&state, &peer_id).await;
+
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sync/devices/remove")
+                .header("content-type", "application/json")
+                .body(Body::from(format!(r#"{{"device_id":"{peer_id}"}}"#)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let diagnostics = state.device_presence.diagnostics();
+    assert!(
+        !diagnostics.interests.contains(&peer_id),
+        "removed Device must lose its Presence interest: {diagnostics:?}"
+    );
+    assert!(
+        !diagnostics.desired_peers.contains(&peer_id),
+        "removed Device must leave the desired set: {diagnostics:?}"
+    );
+    assert!(
+        diagnostics
+            .leases
+            .iter()
+            .all(|lease| !lease.device_ids.contains(&peer_id)),
+        "removed Device must be pruned from leases: {diagnostics:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn disable_sync_releases_every_presence_lease_and_interest() {
+    let (app, tmp, state) = build_sync_enabled_app();
+    let peer = real_peer_entry(3, "phone");
+    let peer_id = hex::encode(peer.device_id);
+    seed_device_list(
+        tmp.path(),
+        vec![local_device_entry(&state, "desktop"), peer],
+    );
+    state.device_presence.set_global_presence(true).await;
+    state
+        .device_presence
+        .upsert_lease(
+            "sync-page",
+            rua_server::services::device_presence::LeaseReason::SyncPage,
+            vec![peer_id.clone()],
+            120_000,
+        )
+        .await
+        .expect("sync page lease");
+    wait_for_presence_interest(&state, &peer_id).await;
+
+    let resp = request_empty(&app, "POST", "/api/sync/disable").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let diagnostics = state.device_presence.diagnostics();
+    assert!(diagnostics.interests.is_empty(), "{diagnostics:?}");
+    assert!(diagnostics.leases.is_empty(), "{diagnostics:?}");
+    assert!(diagnostics.desired_peers.is_empty(), "{diagnostics:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn revoked_device_status_releases_presence_demand() {
+    let (app, tmp, state) = build_sync_enabled_app();
+    let peer = real_peer_entry(4, "lost-phone");
+    let peer_id = hex::encode(peer.device_id);
+    seed_device_list(
+        tmp.path(),
+        vec![local_device_entry(&state, "desktop"), peer],
+    );
+    state.device_presence.set_global_presence(true).await;
+    wait_for_presence_interest(&state, &peer_id).await;
+
+    let mut detector = rua_sync::revocation::RevocationDetector::new();
+    detector.mark_revoked();
+    std::fs::write(
+        tmp.path().join("sync/revocation_state.json"),
+        serde_json::to_vec(&detector).expect("serialize revocation"),
+    )
+    .expect("write revocation state");
+
+    let resp = request_empty(&app, "GET", "/api/sync/devices/status").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert_eq!(json_body(resp).await["revocation_state"], "revoked");
+
+    let diagnostics = state.device_presence.diagnostics();
+    assert!(diagnostics.interests.is_empty(), "{diagnostics:?}");
+    assert!(diagnostics.desired_peers.is_empty(), "{diagnostics:?}");
+}

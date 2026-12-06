@@ -303,6 +303,10 @@ async fn remove_device(
             );
         }
     }
+    // The removed Device is no longer eligible: drop its interest/retries and
+    // prune any lease entry that still references it.
+    state.device_presence.on_device_list_changed().await;
+
     let publication = crate::sync_publication::publish_sync_fact(
         &state,
         crate::sync_publication::SyncPublicationFact::DeviceListDeviceRemoved {
@@ -428,6 +432,13 @@ async fn device_status(state: axum::extract::State<AppState>) -> Response {
         rua_sync::revocation::RevocationState::Suspected { .. } => "suspected",
         rua_sync::revocation::RevocationState::Revoked => "revoked",
     };
+
+    if detector.is_revoked() {
+        // A revoked network is the server-side revocation change point:
+        // release every lease, interest, and pending retry so lingering UI
+        // demand cannot resurrect a revoked Device.
+        state.device_presence.on_revocation_changed().await;
+    }
 
     (
         StatusCode::OK,

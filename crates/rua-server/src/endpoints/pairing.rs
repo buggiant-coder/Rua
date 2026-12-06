@@ -397,9 +397,10 @@ async fn handle_pairing_outcome(
         }
     }
 
-    // Pairing only updates eligibility. Session demand appears only when
-    // Global Presence is active for this host profile.
-    state.device_presence.reconcile().await;
+    // Pairing changes eligibility. A new Device joins an active Global
+    // Presence immediately; session demand appears only when Global Presence
+    // is active for this host profile.
+    state.device_presence.on_device_list_changed().await;
 
     match outcome {
         PairingOutcome::Joined { .. } => {

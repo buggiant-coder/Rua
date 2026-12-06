@@ -309,3 +309,289 @@ async fn sync_disabled_rejects_leases_with_detail() {
     assert_eq!(resp.status(), StatusCode::UNPROCESSABLE_ENTITY);
     assert!(read_json(resp).await["detail"].is_string());
 }
+
+fn peer_entry_for_byte(secret_byte: u8, added_at_ms: u64, last_seen_ms: u64) -> DeviceEntry {
+    let public_key = *iroh::SecretKey::from_bytes(&[secret_byte; 32])
+        .public()
+        .as_bytes();
+    let mut device_id = [0u8; 8];
+    device_id.copy_from_slice(&public_key[..8]);
+    DeviceEntry {
+        device_id,
+        public_key,
+        label: format!("device-{secret_byte}"),
+        friendly_name: format!("Device {secret_byte}"),
+        added_at_ms,
+        last_seen_ms,
+        direct_addrs: Vec::new(),
+    }
+}
+
+fn write_device_list(tmp: &TempDir, entries: Vec<DeviceEntry>) {
+    let sync_dir = tmp.path().join("sync");
+    std::fs::create_dir_all(&sync_dir).expect("sync dir");
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    store
+        .write_device_list(&DeviceList {
+            devices: entries,
+            ..Default::default()
+        })
+        .expect("write device list");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn global_presence_caps_desired_devices_at_32() {
+    let (_app, tmp, state, _peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
+    let peers = (1u8..=33)
+        .map(|byte| peer_entry_for_byte(byte, 1, 1))
+        .collect();
+    write_device_list(&tmp, peers);
+
+    let diagnostics = state.device_presence.diagnostics();
+    assert_eq!(
+        diagnostics.desired_peers.len(),
+        32,
+        "Global Presence must cap non-target devices at 32: {diagnostics:?}"
+    );
+}
+
+fn peer_id_hex(entry: &DeviceEntry) -> String {
+    hex::encode(entry.device_id)
+}
+
+fn node_id_string(entry: &DeviceEntry) -> String {
+    iroh::PublicKey::from_bytes(&entry.public_key)
+        .expect("valid peer public key")
+        .to_string()
+}
+
+fn write_peer_health(tmp: &TempDir, entries: &[(&DeviceEntry, Option<u64>)]) {
+    let sync_dir = tmp.path().join("sync");
+    std::fs::create_dir_all(&sync_dir).expect("sync dir");
+    let mut peers = serde_json::Map::new();
+    for (entry, last_success_ms) in entries {
+        let mut value = serde_json::json!({});
+        if let Some(last_success_ms) = last_success_ms {
+            value["last_success_ms"] = json!(last_success_ms);
+        }
+        peers.insert(node_id_string(entry), value);
+    }
+    std::fs::write(
+        sync_dir.join("peer_health.json"),
+        serde_json::to_vec(&json!({ "peers": peers })).expect("serialize peer health"),
+    )
+    .expect("write peer health");
+}
+
+async fn wait_for_device_network_runtime(state: &AppState) {
+    for _ in 0..400 {
+        if state.device_network.lock().await.is_some() {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    panic!("Device Network Runtime did not start");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn execution_target_is_retained_beyond_the_presence_cap() {
+    let (_app, tmp, state, _peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
+    let peers: Vec<DeviceEntry> = (1u8..=34)
+        .map(|byte| peer_entry_for_byte(byte, 1, 1))
+        .collect();
+    let mut hex_ids = peers.iter().map(peer_id_hex).collect::<Vec<_>>();
+    hex_ids.sort();
+    let target = hex_ids.last().expect("target peer").clone();
+    write_device_list(&tmp, peers);
+
+    state
+        .device_presence
+        .upsert_lease(
+            "chat-execution-target",
+            rua_server::services::device_presence::LeaseReason::ExecutionTarget,
+            vec![target.clone()],
+            600_000,
+        )
+        .await
+        .expect("execution target lease");
+
+    let diagnostics = state.device_presence.diagnostics();
+    assert!(
+        diagnostics.desired_peers.contains(&target),
+        "execution_target must bypass the cap: {diagnostics:?}"
+    );
+    assert_eq!(
+        diagnostics.desired_peers.len(),
+        33,
+        "32 non-target Devices plus the execution target must be retained: {diagnostics:?}"
+    );
+    assert_eq!(
+        diagnostics
+            .desired_peers
+            .iter()
+            .filter(|peer| **peer != target)
+            .count(),
+        32,
+        "non-target demand stays capped at 32: {diagnostics:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn presence_priority_orders_by_success_then_recency_then_device_id() {
+    let (_app, tmp, state, _peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
+    let successful_a = peer_entry_for_byte(11, 1, 1);
+    let successful_b = peer_entry_for_byte(12, 1, 20);
+    let successful_c = peer_entry_for_byte(13, 1, 10);
+    let never_a = peer_entry_for_byte(14, 1, 1);
+    let never_b = peer_entry_for_byte(15, 1, 1);
+    let never_c = peer_entry_for_byte(16, 1, 1);
+    let peers = vec![
+        successful_a.clone(),
+        successful_b.clone(),
+        successful_c.clone(),
+        never_a.clone(),
+        never_b.clone(),
+        never_c.clone(),
+    ];
+    write_device_list(&tmp, peers);
+    write_peer_health(
+        &tmp,
+        &[
+            (&successful_a, Some(100)),
+            (&successful_b, Some(50)),
+            (&successful_c, Some(50)),
+            (&never_a, None),
+            (&never_b, None),
+            (&never_c, None),
+        ],
+    );
+
+    let diagnostics = state.device_presence.diagnostics();
+    let mut never_ids = [
+        peer_id_hex(&never_a),
+        peer_id_hex(&never_b),
+        peer_id_hex(&never_c),
+    ];
+    never_ids.sort();
+    let expected = vec![
+        peer_id_hex(&successful_a),
+        peer_id_hex(&successful_b),
+        peer_id_hex(&successful_c),
+        never_ids[0].clone(),
+        never_ids[1].clone(),
+        never_ids[2].clone(),
+    ];
+    assert_eq!(
+        diagnostics.desired_peers, expected,
+        "priority must be last_success desc, last_seen desc, then device id hex: {diagnostics:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_list_changes_add_new_pairs_without_restart() {
+    let (_app, tmp, state, _peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
+    let first = peer_entry_for_byte(21, 1, 1);
+    let second = peer_entry_for_byte(22, 1, 1);
+    write_device_list(&tmp, vec![first.clone()]);
+    assert_eq!(state.device_presence.diagnostics().desired_peers.len(), 1);
+
+    write_device_list(&tmp, vec![first.clone(), second.clone()]);
+    state.device_presence.on_device_list_changed().await;
+
+    let desired = state.device_presence.diagnostics().desired_peers;
+    assert!(
+        desired.contains(&peer_id_hex(&first)) && desired.contains(&peer_id_hex(&second)),
+        "newly paired Device must join active presence without restart: {desired:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_removal_prunes_leases_and_interests() {
+    let (_app, tmp, state, peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
+    state
+        .device_presence
+        .upsert_lease(
+            "picker-tab",
+            rua_server::services::device_presence::LeaseReason::DevicePicker,
+            vec![peer_id.clone()],
+            120_000,
+        )
+        .await
+        .expect("picker lease");
+    wait_for_device_network_runtime(&state).await;
+    state.device_presence.reconcile().await;
+    assert!(
+        state
+            .device_presence
+            .diagnostics()
+            .interests
+            .contains(&peer_id),
+        "paired Device must hold demand"
+    );
+
+    write_device_list(&tmp, Vec::new());
+    state.device_presence.on_device_list_changed().await;
+
+    let diagnostics = state.device_presence.diagnostics();
+    assert!(diagnostics.desired_peers.is_empty(), "{diagnostics:?}");
+    assert!(diagnostics.interests.is_empty(), "{diagnostics:?}");
+    assert!(
+        diagnostics
+            .leases
+            .iter()
+            .all(|lease| lease.device_ids.is_empty()),
+        "removed Device must disappear from every lease: {diagnostics:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revocation_releases_all_demand() {
+    let (_app, tmp, state, peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
+    state
+        .device_presence
+        .upsert_lease(
+            "picker-tab",
+            rua_server::services::device_presence::LeaseReason::DevicePicker,
+            vec![peer_id],
+            120_000,
+        )
+        .await
+        .expect("picker lease");
+    wait_for_device_network_runtime(&state).await;
+    state.device_presence.reconcile().await;
+
+    let mut detector = rua_sync::revocation::RevocationDetector::new();
+    detector.mark_revoked();
+    std::fs::write(
+        tmp.path().join("sync/revocation_state.json"),
+        serde_json::to_vec(&detector).expect("serialize revocation"),
+    )
+    .expect("write revocation state");
+
+    state.device_presence.on_revocation_changed().await;
+
+    let diagnostics = state.device_presence.diagnostics();
+    assert!(diagnostics.desired_peers.is_empty(), "{diagnostics:?}");
+    assert!(diagnostics.interests.is_empty(), "{diagnostics:?}");
+    assert!(diagnostics.leases.is_empty(), "{diagnostics:?}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reconcile_caps_retained_interests_at_32() {
+    let (_app, tmp, state, _peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
+    let peers: Vec<DeviceEntry> = (1u8..=33)
+        .map(|byte| peer_entry_for_byte(byte, 1, 1))
+        .collect();
+    write_device_list(&tmp, peers);
+    wait_for_device_network_runtime(&state).await;
+
+    state.device_presence.reconcile().await;
+
+    let diagnostics = state.device_presence.diagnostics();
+    assert_eq!(
+        diagnostics.interests.len(),
+        32,
+        "reconcile must retain exactly 32 non-target interests: {diagnostics:?}"
+    );
+    assert_eq!(diagnostics.desired_peers.len(), 32, "{diagnostics:?}");
+}
