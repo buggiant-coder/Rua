@@ -31,6 +31,10 @@ struct DeviceDto {
     connectivity_state: rua_device_network::DeviceConnectivityState,
     session_path: Option<String>,
     session_rtt_ms: Option<u64>,
+    /// Last Device Session failure; `null` while healthy or idle.
+    last_error: Option<String>,
+    /// Absolute epoch ms of the next background Presence retry, if scheduled.
+    next_retry_ms: Option<u64>,
 }
 
 #[derive(Serialize)]
@@ -160,6 +164,8 @@ async fn list_devices(state: axum::extract::State<AppState>) -> Response {
                 connectivity_state,
                 session_path,
                 session_rtt_ms,
+                last_error: session.and_then(|session| session.last_error.clone()),
+                next_retry_ms: session.and_then(|session| session.next_retry_ms),
             }
         })
         .collect();
@@ -190,6 +196,8 @@ fn local_device_dto(state: &AppState) -> Option<DeviceDto> {
         connectivity_state: rua_device_network::DeviceConnectivityState::Connected,
         session_path: None,
         session_rtt_ms: None,
+        last_error: None,
+        next_retry_ms: None,
     })
 }
 

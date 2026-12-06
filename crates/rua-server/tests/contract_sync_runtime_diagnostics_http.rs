@@ -1106,6 +1106,43 @@ async fn desktop_global_presence_retains_paired_peers_and_projects_connecting() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[serial_test::serial(device_network_lifecycle)]
+async fn device_dto_exposes_retry_diagnostics_without_new_connectivity_states() {
+    let (app, _tmp, state, peer_device_id) = build_paired_app_with_peer(ServerProfile::Desktop);
+    state
+        .ensure_sync_runtime_active()
+        .await
+        .expect("start paired runtime");
+    wait_for_presence_interests(&state, &[peer_device_id.as_str()]).await;
+
+    let body = read_json(request(&app, Method::GET, "/api/sync/devices", None).await).await;
+    let device = body["devices"]
+        .as_array()
+        .expect("devices array")
+        .iter()
+        .find(|device| device["device_id"].as_str() == Some(peer_device_id.as_str()))
+        .expect("paired Device projection");
+    let object = device.as_object().expect("Device projection object");
+    assert!(
+        object.contains_key("last_error"),
+        "Device diagnostics must expose last_error: {device}"
+    );
+    assert!(
+        object.contains_key("next_retry_ms"),
+        "Device diagnostics must expose next_retry_ms: {device}"
+    );
+    let connectivity = device["connectivity_state"]
+        .as_str()
+        .expect("connectivity_state string");
+    assert!(
+        matches!(connectivity, "connected" | "connecting" | "not_connected"),
+        "connectivity_state must stay the three-state projection, got {connectivity}"
+    );
+
+    state.clear_sync_node().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(device_network_lifecycle)]
 async fn test_profile_global_presence_is_explicit_and_releases_on_disable() {
     let (app, _tmp, state, peer_device_id) = build_paired_app_with_peer(ServerProfile::Test);
     state

@@ -59,6 +59,7 @@ async fn handle_network_change(
         return Json(serde_json::json!({ "notified": false })).into_response();
     };
     runtime.endpoint().network_change().await;
+    state.device_presence.on_network_change().await;
     if matches!(state.sync_runtime.state().await, SyncRuntimeState::Active) {
         if let Err(error) = state.sync_runtime.trigger_app_resume().await {
             tracing::warn!(
@@ -246,6 +247,7 @@ async fn handle_mobile_foreground(
             "[platform-lifecycle] foreground Device Session recovery completed"
         );
         resume_state.device_network_availability.mark_ready();
+        resume_state.device_presence.on_network_change().await;
         resume_state.device_presence.reconcile().await;
         if let Err(error) = resume_state.repair_scan_and_drain_sync_inbox().await {
             tracing::warn!(
