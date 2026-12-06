@@ -1,10 +1,14 @@
-use std::sync::Arc;
+use std::collections::BTreeSet;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use iroh::address_lookup::memory::MemoryLookup;
-use iroh::endpoint::presets;
-use iroh::protocol::{DynProtocolHandler, Router};
-use iroh::{Endpoint, SecretKey, Watcher};
+use iroh::endpoint::{presets, Accepting, Connection};
+use iroh::protocol::{AcceptError, DynProtocolHandler, Router};
+use iroh::{Endpoint, EndpointId, SecretKey, Watcher};
 use iroh_gossip::net::Gossip;
 use iroh_mdns_address_lookup::MdnsAddressLookup;
 use serde::Serialize;
@@ -20,6 +24,177 @@ use crate::session::{
 };
 
 pub type ProtocolHandlerRegistration = (Vec<u8>, Box<dyn DynProtocolHandler>);
+
+const ADMISSION_DENIED_CODE: u32 = 0x5255_4101;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum AdmissionPolicy {
+    Enforced(BTreeSet<EndpointId>),
+    AllowAll,
+}
+
+impl Default for AdmissionPolicy {
+    fn default() -> Self {
+        Self::Enforced(BTreeSet::new())
+    }
+}
+
+/// In-memory view of the current Device Network members, keyed by transport
+/// endpoint identity.
+///
+/// The connection path consults this cache for every incoming data-protocol
+/// connection, so membership checks never touch the paired Device directory.
+/// `rua-sync` refreshes it from the active epoch manifest when the epoch
+/// advances.
+#[derive(Clone, Default)]
+pub struct TransportAdmission {
+    policy: Arc<RwLock<AdmissionPolicy>>,
+    rejections: Arc<AtomicU64>,
+}
+
+impl std::fmt::Debug for TransportAdmission {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let policy = self
+            .policy
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let (enforced, members) = match &*policy {
+            AdmissionPolicy::Enforced(members) => (true, members.len()),
+            AdmissionPolicy::AllowAll => (false, 0),
+        };
+        f.debug_struct("TransportAdmission")
+            .field("enforced", &enforced)
+            .field("members", &members)
+            .field("rejections", &self.rejections())
+            .finish()
+    }
+}
+
+impl TransportAdmission {
+    /// Admit exactly the given transport identities.
+    pub fn new(members: impl IntoIterator<Item = EndpointId>) -> Self {
+        Self {
+            policy: Arc::new(RwLock::new(AdmissionPolicy::Enforced(
+                members.into_iter().collect(),
+            ))),
+            rejections: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    /// Admit exactly the given ed25519 transport public keys.
+    ///
+    /// Invalid keys are skipped; epoch manifests are signature-verified before
+    /// they reach this constructor.
+    pub fn from_public_keys(keys: impl IntoIterator<Item = [u8; 32]>) -> Self {
+        Self::new(
+            keys.into_iter()
+                .filter_map(|key| EndpointId::from_bytes(&key).ok()),
+        )
+    }
+
+    /// Admit every peer. Only for isolated test transports and the test-only
+    /// `SyncNode::bind_local` fixture; production paths derive an enforced set.
+    #[doc(hidden)]
+    pub fn allow_all() -> Self {
+        Self {
+            policy: Arc::new(RwLock::new(AdmissionPolicy::AllowAll)),
+            rejections: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    pub fn is_admitted(&self, peer: &EndpointId) -> bool {
+        match &*self
+            .policy
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        {
+            AdmissionPolicy::Enforced(members) => members.contains(peer),
+            AdmissionPolicy::AllowAll => true,
+        }
+    }
+
+    /// Replace the cached member set. Returns `true` when the policy changed.
+    pub fn replace_members(&self, members: impl IntoIterator<Item = EndpointId>) -> bool {
+        let next: BTreeSet<EndpointId> = members.into_iter().collect();
+        let mut policy = self
+            .policy
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let changed = match &*policy {
+            AdmissionPolicy::Enforced(current) => current != &next,
+            AdmissionPolicy::AllowAll => true,
+        };
+        *policy = AdmissionPolicy::Enforced(next);
+        changed
+    }
+
+    /// Cached members, or `None` when admission is permissive.
+    pub fn members(&self) -> Option<Vec<EndpointId>> {
+        match &*self
+            .policy
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        {
+            AdmissionPolicy::Enforced(members) => Some(members.iter().copied().collect()),
+            AdmissionPolicy::AllowAll => None,
+        }
+    }
+
+    /// Number of data-protocol connections rejected by admission.
+    pub fn rejections(&self) -> u64 {
+        self.rejections.load(Ordering::SeqCst)
+    }
+
+    fn record_rejection(&self) {
+        self.rejections.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// Transport policy chosen by the caller that owns the namespace.
+#[derive(Debug, Clone)]
+pub struct DeviceTransportConfig {
+    pub admission: TransportAdmission,
+    pub gossip_topic: [u8; 32],
+}
+
+/// Gate an incoming data-protocol connection on the cached member set.
+#[derive(Debug)]
+struct AdmittedProtocolHandler {
+    alpn: Vec<u8>,
+    admission: TransportAdmission,
+    inner: Box<dyn DynProtocolHandler>,
+}
+
+impl DynProtocolHandler for AdmittedProtocolHandler {
+    fn on_accepting(
+        &self,
+        accepting: Accepting,
+    ) -> Pin<Box<dyn Future<Output = Result<Connection, AcceptError>> + Send + '_>> {
+        self.inner.on_accepting(accepting)
+    }
+
+    fn accept(
+        &self,
+        connection: Connection,
+    ) -> Pin<Box<dyn Future<Output = Result<(), AcceptError>> + Send + '_>> {
+        let remote = connection.remote_id();
+        if !self.admission.is_admitted(&remote) {
+            self.admission.record_rejection();
+            tracing::warn!(
+                peer = %remote.fmt_short(),
+                alpn = %String::from_utf8_lossy(&self.alpn),
+                "rejected non-member Device Network transport connection"
+            );
+            connection.close(ADMISSION_DENIED_CODE.into(), b"device not admitted");
+            return Box::pin(async { Ok(()) });
+        }
+        self.inner.accept(connection)
+    }
+
+    fn shutdown(&self) -> Pin<Box<dyn Future<Output = ()> + Send + '_>> {
+        self.inner.shutdown()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceNetworkPreset {
@@ -230,6 +405,31 @@ impl DeviceNetworkBootstrap {
         command_handler: Option<Arc<dyn DeviceSessionCommandHandler>>,
         session_config: DeviceSessionConfig,
     ) -> DeviceNetworkRuntime {
+        let admission = TransportAdmission::from_public_keys(
+            self.peer_directory
+                .read()
+                .map(|device_list| device_list.public_keys())
+                .unwrap_or_default(),
+        );
+        let transport = DeviceTransportConfig {
+            admission,
+            gossip_topic: crate::gossip::network_gossip_topic_id(self.membership.network_id()),
+        };
+        self.spawn_with_transport(protocols, command_handler, session_config, transport)
+    }
+
+    /// Spawn the router with an explicit transport admission set and gossip
+    /// topic. The caller that owns epoch state (`rua-sync`) refreshes both as
+    /// the active epoch advances.
+    #[doc(hidden)]
+    pub fn spawn_with_transport(
+        self,
+        protocols: Vec<ProtocolHandlerRegistration>,
+        command_handler: Option<Arc<dyn DeviceSessionCommandHandler>>,
+        session_config: DeviceSessionConfig,
+        transport: DeviceTransportConfig,
+    ) -> DeviceNetworkRuntime {
+        let admission = transport.admission;
         let session_manager = DeviceSessionManager::new(
             self.endpoint.clone(),
             self.identity.clone(),
@@ -246,12 +446,20 @@ impl DeviceNetworkBootstrap {
                 DeviceSessionProtocolHandler::new(session_manager.clone()),
             );
         for (alpn, handler) in protocols {
-            router = router.accept(alpn, handler);
+            router = router.accept(
+                alpn.clone(),
+                Box::new(AdmittedProtocolHandler {
+                    alpn,
+                    admission: admission.clone(),
+                    inner: handler,
+                }) as Box<dyn DynProtocolHandler>,
+            );
         }
         let router = router.spawn();
         let gossip_bus = DeviceNetworkGossipBus::spawn(
             self.gossip.clone(),
-            self.membership.network_id(),
+            transport.gossip_topic,
+            admission.clone(),
             self.endpoint.id(),
             self.peer_directory.clone(),
             self.peer_lookup.clone(),
@@ -267,6 +475,7 @@ impl DeviceNetworkBootstrap {
                 peer_directory: self.peer_directory,
                 peer_resolver: self.peer_resolver,
                 session_manager,
+                transport_admission: admission,
                 mdns_enabled: self.mdns_enabled,
             }),
         }
@@ -283,6 +492,7 @@ struct DeviceNetworkRuntimeInner {
     peer_directory: DevicePeerDirectory,
     peer_resolver: DevicePeerAddressResolver,
     session_manager: DeviceSessionManager,
+    transport_admission: TransportAdmission,
     mdns_enabled: bool,
 }
 
@@ -326,6 +536,10 @@ impl DeviceNetworkRuntime {
 
     pub fn session_manager(&self) -> &DeviceSessionManager {
         &self.inner.session_manager
+    }
+
+    pub fn transport_admission(&self) -> &TransportAdmission {
+        &self.inner.transport_admission
     }
 
     pub async fn resolve_peer_addr(
@@ -394,6 +608,7 @@ impl DeviceNetworkRuntime {
             home_relays,
             gossip_running: !self.inner.router.is_shutdown(),
             gossip_neighbors: self.inner.gossip_bus.neighbor_count(),
+            transport_rejections: self.inner.transport_admission.rejections(),
             connectivity,
             device_sessions,
         }
@@ -421,6 +636,7 @@ pub struct DeviceNetworkDiagnostics {
     pub home_relays: Vec<String>,
     pub gossip_running: bool,
     pub gossip_neighbors: usize,
+    pub transport_rejections: u64,
     pub connectivity: Vec<DeviceConnectivityProjection>,
     pub device_sessions: DeviceSessionManagerDiagnostics,
 }

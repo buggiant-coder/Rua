@@ -1,5 +1,5 @@
 use std::future::Future;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock, Weak};
 use std::time::Duration;
 
@@ -17,13 +17,15 @@ use iroh_docs::{Capability, NamespaceId};
 use iroh_gossip::net::Gossip;
 use rua_device_network::{
     BoundDeviceNetworkMembership, DeviceNetworkBootstrap, DeviceNetworkIdentity,
-    DeviceNetworkPreset, DeviceNetworkRuntime, DeviceSessionCommandHandler,
-    ProtocolHandlerRegistration,
+    DeviceNetworkPreset, DeviceNetworkRuntime, DeviceSessionCommandHandler, DeviceSessionConfig,
+    DeviceTransportConfig, ProtocolHandlerRegistration, TransportAdmission,
 };
+use sha2::Sha256;
 use tokio::sync::Mutex;
 use tokio_util::sync::CancellationToken;
 use tracing::{info, warn};
 
+use crate::crypto::ContentKey;
 use crate::identity::DeviceIdentity;
 use crate::opaque_replica_log::OpaqueReplicaLog;
 use crate::sync_blob_store::StatefulBlobDownloader;
@@ -146,6 +148,7 @@ pub struct SyncNode {
     external_blob_gc_task: Option<Arc<ExternalBlobGcTask>>,
     payload_gc_context: Arc<PayloadGcContext>,
     sync_key: crate::crypto::SyncKey,
+    transport_epoch_watcher: Option<Arc<TransportEpochWatcher>>,
 }
 
 impl SyncNode {
@@ -211,6 +214,13 @@ impl SyncNode {
         blob_gc_interval: Duration,
     ) -> Result<Self, SyncError> {
         crate::sync_state::bind_network(sync_dir, namespace_secret.id().as_bytes())?;
+        let control_store = crate::control_store::SyncControlStore::from_sync_dir(sync_dir);
+        let content_key_ring = control_store.ensure_content_key_ring()?;
+        let active_content_key = content_key_ring
+            .active_content_key()
+            .ok_or_else(|| SyncError::Store("content key ring has no active epoch".into()))?;
+        let gossip_topic = gossip_topic_from_content_key(active_content_key);
+        let admission = transport_admission_from_sync_dir(sync_dir, device);
         let bootstrap = bind_device_network(
             DeviceNetworkPreset::Production,
             sync_dir,
@@ -294,12 +304,17 @@ impl SyncNode {
             (iroh_blobs::ALPN.to_vec(), Box::new(blobs_protocol)),
             (iroh_docs::ALPN.to_vec(), Box::new(docs.clone())),
         ];
-        let network_runtime = match command_handler {
-            Some(command_handler) => {
-                bootstrap.spawn_with_command_handler(protocols, command_handler)
-            }
-            None => bootstrap.spawn(protocols),
-        };
+        let network_runtime = bootstrap.spawn_with_transport(
+            protocols,
+            command_handler,
+            DeviceSessionConfig::default(),
+            DeviceTransportConfig {
+                admission: admission.clone(),
+                gossip_topic,
+            },
+        );
+        let transport_epoch_watcher =
+            TransportEpochWatcher::spawn(sync_dir, network_runtime.clone(), admission);
 
         let namespace_id = namespace_secret.id();
 
@@ -314,8 +329,9 @@ impl SyncNode {
             .await
             .map_err(|e| SyncError::Store(format!("import namespace: {e}")))?;
 
-        let sync_key = crate::control_store::SyncControlStore::from_sync_dir(sync_dir)
-            .ensure_active_sync_key()?;
+        let sync_key = content_key_ring
+            .active_sync_key()
+            .ok_or_else(|| SyncError::Store("content key ring has no active epoch".into()))?;
         payload_gc_context.register(
             namespace_id,
             OpaqueReplicaLog::new(
@@ -342,6 +358,7 @@ impl SyncNode {
             external_blob_gc_task,
             payload_gc_context,
             sync_key,
+            transport_epoch_watcher: Some(transport_epoch_watcher),
         })
     }
 
@@ -439,6 +456,9 @@ impl SyncNode {
         if let Some(task) = &self.external_blob_gc_task {
             task.shutdown().await;
         }
+        if let Some(watcher) = &self.transport_epoch_watcher {
+            watcher.cancel();
+        }
         if let Err(error) = self.network_runtime.shutdown().await {
             tracing::warn!(error = %error, "failed to shut down Device Network Runtime");
         }
@@ -517,10 +537,23 @@ impl SyncNode {
             bootstrap.gossip().clone(),
         )
         .await?;
-        let network_runtime = bootstrap.spawn(vec![
-            (iroh_blobs::ALPN.to_vec(), Box::new(blobs_protocol)),
-            (iroh_docs::ALPN.to_vec(), Box::new(docs.clone())),
-        ]);
+        let network_runtime = bootstrap.spawn_with_transport(
+            vec![
+                (iroh_blobs::ALPN.to_vec(), Box::new(blobs_protocol)),
+                (iroh_docs::ALPN.to_vec(), Box::new(docs.clone())),
+            ],
+            None,
+            DeviceSessionConfig::default(),
+            DeviceTransportConfig {
+                // This test-only fixture writes peer lists asymmetrically, so it
+                // cannot model epoch admission. Production bind uses the epoch
+                // member view.
+                admission: TransportAdmission::allow_all(),
+                gossip_topic: rua_device_network::network_gossip_topic_id(
+                    *namespace_secret.id().as_bytes(),
+                ),
+            },
+        );
 
         let namespace_id = namespace_secret.id();
 
@@ -553,6 +586,7 @@ impl SyncNode {
             external_blob_gc_task: None,
             payload_gc_context: Arc::new(PayloadGcContext::default()),
             sync_key,
+            transport_epoch_watcher: None,
         })
     }
 }
@@ -652,6 +686,133 @@ async fn start_paired_document_sync(
     doc.start_sync(peers)
         .await
         .map_err(|e| SyncError::Store(format!("start sync: {e}")))
+}
+
+/// Refresh transport admission and the gossip topic from the persisted epoch
+/// state. Connection admission itself only ever reads the in-memory cache.
+struct TransportEpochWatcher {
+    cancel: CancellationToken,
+}
+
+impl TransportEpochWatcher {
+    fn spawn(
+        sync_dir: &Path,
+        runtime: DeviceNetworkRuntime,
+        admission: TransportAdmission,
+    ) -> Arc<Self> {
+        let cancel = CancellationToken::new();
+        let task_cancel = cancel.clone();
+        let sync_dir = PathBuf::from(sync_dir);
+        tokio::spawn(async move {
+            let store = crate::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+            let local_endpoint_id = runtime.endpoint().id();
+            let mut applied: Option<(u64, [u8; 32])> = None;
+            let mut ticker = tokio::time::interval(Duration::from_secs(1));
+            ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            loop {
+                tokio::select! {
+                    _ = task_cancel.cancelled() => return,
+                    _ = ticker.tick() => {}
+                }
+                let Ok(Some(chain)) = store.read_epoch_chain() else {
+                    continue;
+                };
+                let Ok(active) = chain.active() else {
+                    continue;
+                };
+                let Ok(Some(ring)) = store.read_content_key_ring() else {
+                    continue;
+                };
+                // `persist_epoch_state` writes the chain and the ring in two
+                // steps; wait for both to describe the same epoch.
+                if ring.active_epoch() != active.epoch {
+                    continue;
+                }
+                let Some(content_key) = ring.active_content_key() else {
+                    continue;
+                };
+                let topic = gossip_topic_from_content_key(content_key);
+                if applied == Some((active.epoch, topic)) {
+                    continue;
+                }
+                let members = active
+                    .members
+                    .iter()
+                    .filter_map(|member| {
+                        iroh::EndpointId::from_bytes(&member.ed25519_public_key).ok()
+                    })
+                    .chain(std::iter::once(local_endpoint_id));
+                admission.replace_members(members);
+                runtime.gossip_bus().set_topic(topic);
+                applied = Some((active.epoch, topic));
+                info!(
+                    epoch = active.epoch,
+                    topic = %hex::encode(topic),
+                    "refreshed transport admission and Device Network Gossip topic"
+                );
+            }
+        });
+        Arc::new(Self { cancel })
+    }
+
+    fn cancel(&self) {
+        self.cancel.cancel();
+    }
+}
+
+impl Drop for TransportEpochWatcher {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// Derive the swarm topic for one membership epoch.
+///
+/// The namespace id is public, so it cannot identify a swarm that excludes
+/// removed members. The epoch Content Key is known only to current members.
+fn gossip_topic_from_content_key(content_key: &ContentKey) -> [u8; 32] {
+    use hkdf::Hkdf;
+
+    let hk = Hkdf::<Sha256>::new(None, content_key.as_bytes());
+    let mut topic = [0u8; 32];
+    hk.expand(b"gossip-topic", &mut topic)
+        .expect("32-byte output is always valid for HKDF-SHA256");
+    topic
+}
+
+/// Seed the in-memory admission cache from the active epoch manifest, or from
+/// the paired Device directory for pre-epoch networks.
+fn transport_admission_from_sync_dir(
+    sync_dir: &Path,
+    device: &DeviceIdentity,
+) -> TransportAdmission {
+    let store = crate::control_store::SyncControlStore::from_sync_dir(sync_dir);
+    let mut members: Vec<[u8; 32]> = Vec::new();
+    match store.read_epoch_chain() {
+        Ok(Some(chain)) => match chain.active() {
+            Ok(active) => {
+                members.extend(
+                    active
+                        .members
+                        .iter()
+                        .map(|member| member.ed25519_public_key),
+                );
+            }
+            Err(error) => warn!(%error, "local epoch chain has no active manifest"),
+        },
+        Ok(None) => {}
+        Err(error) => warn!(%error, "failed to read local epoch chain for transport admission"),
+    }
+    if members.is_empty() {
+        match store.read_device_list() {
+            Ok(device_list) => members.extend(device_list.public_keys()),
+            Err(error) => {
+                warn!(%error, "failed to read paired Device directory for transport admission")
+            }
+        }
+    }
+    members.push(*device.public_key().as_bytes());
+    TransportAdmission::from_public_keys(members)
 }
 
 async fn bind_device_network(

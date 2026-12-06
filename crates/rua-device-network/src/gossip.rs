@@ -1,3 +1,4 @@
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
@@ -10,6 +11,7 @@ use iroh_gossip::proto::TopicId;
 use sha2::{Digest, Sha256};
 
 use crate::peer_directory::{endpoint_addr_from_entry, DevicePeerDirectory};
+use crate::runtime::TransportAdmission;
 
 const GOSSIP_MESSAGE_LIMIT: usize = 16 * 1024;
 const GOSSIP_QUEUE_CAPACITY: usize = 128;
@@ -27,6 +29,7 @@ pub struct DeviceNetworkGossipBus {
     outgoing: tokio::sync::mpsc::Sender<Vec<u8>>,
     incoming: tokio::sync::broadcast::Sender<Vec<u8>>,
     shutdown: tokio::sync::watch::Sender<bool>,
+    topic: tokio::sync::watch::Sender<[u8; 32]>,
     neighbors: Arc<AtomicUsize>,
 }
 
@@ -39,7 +42,8 @@ impl std::fmt::Debug for DeviceNetworkGossipBus {
 impl DeviceNetworkGossipBus {
     pub(crate) fn spawn(
         gossip: Gossip,
-        network_id: [u8; 32],
+        initial_topic: [u8; 32],
+        admission: TransportAdmission,
         local_endpoint_id: EndpointId,
         peer_directory: DevicePeerDirectory,
         peer_lookup: MemoryLookup,
@@ -47,11 +51,15 @@ impl DeviceNetworkGossipBus {
         let (outgoing, outgoing_rx) = tokio::sync::mpsc::channel(GOSSIP_QUEUE_CAPACITY);
         let (incoming, _) = tokio::sync::broadcast::channel(GOSSIP_QUEUE_CAPACITY);
         let (shutdown, shutdown_rx) = tokio::sync::watch::channel(false);
+        let (topic, topic_rx) = tokio::sync::watch::channel(initial_topic);
         let neighbors = Arc::new(AtomicUsize::new(0));
         tokio::spawn(
             GossipBusActor {
                 gossip,
-                topic_id: TopicId::from_bytes(gossip_topic_id(network_id)),
+                topic_id: initial_topic,
+                topic_rx,
+                admission,
+                peers: Vec::new(),
                 local_endpoint_id,
                 peer_directory,
                 peer_lookup,
@@ -66,8 +74,24 @@ impl DeviceNetworkGossipBus {
             outgoing,
             incoming,
             shutdown,
+            topic,
             neighbors,
         }
+    }
+
+    /// Switch the swarm topic, for example after the Content Key epoch rotated.
+    ///
+    /// Returns `true` when the topic changed. The actor leaves the old topic and
+    /// joins the new one without interrupting the publish/subscribe channels.
+    pub fn set_topic(&self, topic: [u8; 32]) -> bool {
+        self.topic.send_if_modified(|current| {
+            if *current == topic {
+                false
+            } else {
+                *current = topic;
+                true
+            }
+        })
     }
 
     pub async fn publish(&self, payload: Vec<u8>) -> Result<(), DeviceNetworkGossipError> {
@@ -99,7 +123,10 @@ impl DeviceNetworkGossipBus {
 
 struct GossipBusActor {
     gossip: Gossip,
-    topic_id: TopicId,
+    topic_id: [u8; 32],
+    topic_rx: tokio::sync::watch::Receiver<[u8; 32]>,
+    admission: TransportAdmission,
+    peers: Vec<EndpointId>,
     local_endpoint_id: EndpointId,
     peer_directory: DevicePeerDirectory,
     peer_lookup: MemoryLookup,
@@ -111,108 +138,146 @@ struct GossipBusActor {
 
 impl GossipBusActor {
     async fn run(mut self) {
-        let bootstrap = refresh_peer_directory(
-            &self.peer_directory,
-            &self.peer_lookup,
-            self.local_endpoint_id,
-        );
-        let topic = match self.gossip.subscribe(self.topic_id, bootstrap).await {
-            Ok(topic) => topic,
-            Err(error) => {
-                tracing::warn!(error = %error, "failed to join Device Network Gossip topic");
-                return;
-            }
-        };
-        let (sender, mut receiver) = topic.split();
-
         loop {
-            tokio::select! {
-                changed = self.shutdown.changed() => {
-                    if changed.is_err() || *self.shutdown.borrow() {
-                        return;
-                    }
-                }
-                payload = self.outgoing.recv() => {
-                    let Some(payload) = payload else {
-                        return;
-                    };
-                    let peers = refresh_peer_directory(
-                        &self.peer_directory,
-                        &self.peer_lookup,
-                        self.local_endpoint_id,
+            self.peers = admitted_gossip_peers(
+                &self.admission,
+                &self.peer_directory,
+                &self.peer_lookup,
+                self.local_endpoint_id,
+            );
+            let topic = match self
+                .gossip
+                .subscribe(TopicId::from_bytes(self.topic_id), self.peers.clone())
+                .await
+            {
+                Ok(topic) => topic,
+                Err(error) => {
+                    tracing::warn!(
+                        error = %error,
+                        topic = %hex::encode(self.topic_id),
+                        "failed to join Device Network Gossip topic"
                     );
-                    if !peers.is_empty() {
-                        let _ = sender.join_peers(peers).await;
-                    }
-                    if let Err(error) = sender.broadcast(payload.into()).await {
-                        tracing::debug!(error = %error, "Device Network Gossip broadcast failed");
-                    }
+                    return;
                 }
-                event = receiver.next() => {
-                    match event {
-                        Some(Ok(Event::Received(message)))
-                            if message.content.len() <= GOSSIP_MESSAGE_LIMIT =>
-                        {
-                            let _ = self.incoming.send(message.content.to_vec());
-                        }
-                        Some(Ok(Event::Received(_))) => {
-                            tracing::warn!("ignored oversized Device Network Gossip payload");
-                        }
-                        Some(Ok(Event::Lagged)) => {
-                            tracing::warn!("Device Network Gossip receiver lagged");
-                        }
-                        Some(Ok(Event::NeighborUp(_))) => {
-                            self.neighbors.fetch_add(1, Ordering::SeqCst);
-                        }
-                        Some(Ok(Event::NeighborDown(_))) => {
-                            // `try_update` requires Rust 1.95; workspace MSRV is 1.91.
-                            #[allow(deprecated)]
-                            self.neighbors.fetch_update(
-                                Ordering::SeqCst,
-                                Ordering::SeqCst,
-                                |count| Some(count.saturating_sub(1)),
-                            ).ok();
-                        }
-                        Some(Err(error)) => {
-                            tracing::debug!(error = %error, "Device Network Gossip receiver failed");
+            };
+            let (sender, mut receiver) = topic.split();
+            self.neighbors.store(0, Ordering::SeqCst);
+            let rotated_to = 'topic: loop {
+                tokio::select! {
+                    changed = self.shutdown.changed() => {
+                        if changed.is_err() || *self.shutdown.borrow() {
                             return;
                         }
-                        None => return,
+                    }
+                    changed = self.topic_rx.changed() => {
+                        if changed.is_err() {
+                            return;
+                        }
+                        let next = *self.topic_rx.borrow();
+                        if next != self.topic_id {
+                            self.topic_id = next;
+                            break 'topic Some(next);
+                        }
+                    }
+                    payload = self.outgoing.recv() => {
+                        let Some(payload) = payload else {
+                            return;
+                        };
+                        if !self.peers.is_empty() {
+                            let _ = sender.join_peers(self.peers.clone()).await;
+                        }
+                        if let Err(error) = sender.broadcast(payload.into()).await {
+                            tracing::debug!(error = %error, "Device Network Gossip broadcast failed");
+                        }
+                    }
+                    event = receiver.next() => {
+                        match event {
+                            Some(Ok(Event::Received(message)))
+                                if message.content.len() <= GOSSIP_MESSAGE_LIMIT =>
+                            {
+                                let _ = self.incoming.send(message.content.to_vec());
+                            }
+                            Some(Ok(Event::Received(_))) => {
+                                tracing::warn!("ignored oversized Device Network Gossip payload");
+                            }
+                            Some(Ok(Event::Lagged)) => {
+                                tracing::warn!("Device Network Gossip receiver lagged");
+                            }
+                            Some(Ok(Event::NeighborUp(_))) => {
+                                self.neighbors.fetch_add(1, Ordering::SeqCst);
+                            }
+                            Some(Ok(Event::NeighborDown(_))) => {
+                                // `try_update` requires Rust 1.95; workspace MSRV is 1.91.
+                                #[allow(deprecated)]
+                                self.neighbors.fetch_update(
+                                    Ordering::SeqCst,
+                                    Ordering::SeqCst,
+                                    |count| Some(count.saturating_sub(1)),
+                                ).ok();
+                            }
+                            Some(Err(error)) => {
+                                tracing::debug!(error = %error, "Device Network Gossip receiver failed");
+                                return;
+                            }
+                            None => return,
+                        }
                     }
                 }
-            }
+            };
+
+            drop(sender);
+            let Some(topic) = rotated_to else {
+                return;
+            };
+            tracing::info!(
+                topic = %hex::encode(topic),
+                "joined rotated Device Network Gossip topic"
+            );
         }
     }
 }
 
-fn gossip_topic_id(network_id: [u8; 32]) -> [u8; 32] {
+/// Deterministic swarm topic for callers without epoch state (isolated test
+/// transports and the test-only local bind). Production `rua-sync` derives the
+/// topic from the active epoch Content Key instead.
+pub fn network_gossip_topic_id(network_id: [u8; 32]) -> [u8; 32] {
     let mut hasher = Sha256::new();
     hasher.update(b"rua-device-network-wake-v1");
     hasher.update(network_id);
     hasher.finalize().into()
 }
 
-fn refresh_peer_directory(
+/// Resolve the peers to join once per topic subscription.
+///
+/// Member admission is a cached snapshot, so publishing never reads the paired
+/// Device directory again.
+fn admitted_gossip_peers(
+    admission: &TransportAdmission,
     peer_directory: &DevicePeerDirectory,
     peer_lookup: &MemoryLookup,
     local_endpoint_id: EndpointId,
 ) -> Vec<EndpointId> {
-    let Ok(device_list) = peer_directory.read() else {
-        return Vec::new();
-    };
-    device_list
-        .devices
-        .into_iter()
-        .filter_map(|device| {
-            let endpoint_addr = endpoint_addr_from_entry(&device).ok()?;
-            let endpoint_id = endpoint_addr.id;
-            if endpoint_id == local_endpoint_id {
-                return None;
+    let device_list = peer_directory.read().unwrap_or_default();
+    let enforced = admission.members();
+    let mut peers = BTreeSet::new();
+    for device in device_list.devices {
+        let Ok(endpoint_addr) = endpoint_addr_from_entry(&device) else {
+            continue;
+        };
+        if let Some(members) = &enforced {
+            if !members.contains(&endpoint_addr.id) {
+                continue;
             }
-            if !endpoint_addr.addrs.is_empty() {
-                peer_lookup.add_endpoint_info(endpoint_addr);
-            }
-            Some(endpoint_id)
-        })
-        .collect()
+        }
+        let endpoint_id = endpoint_addr.id;
+        if !endpoint_addr.addrs.is_empty() {
+            peer_lookup.add_endpoint_info(endpoint_addr);
+        }
+        peers.insert(endpoint_id);
+    }
+    if let Some(members) = enforced {
+        peers.extend(members);
+    }
+    peers.remove(&local_endpoint_id);
+    peers.into_iter().collect()
 }

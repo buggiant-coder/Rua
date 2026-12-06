@@ -4,12 +4,12 @@ mod peer_directory;
 mod runtime;
 mod session;
 
-pub use gossip::{DeviceNetworkGossipBus, DeviceNetworkGossipError};
+pub use gossip::{network_gossip_topic_id, DeviceNetworkGossipBus, DeviceNetworkGossipError};
 pub use peer_directory::{DevicePeerDirectory, DevicePeerDirectoryError};
 pub use runtime::{
     n0_endpoint_builder, BoundDeviceNetworkMembership, DeviceNetworkBootstrap,
     DeviceNetworkDiagnostics, DeviceNetworkError, DeviceNetworkIdentity, DeviceNetworkPreset,
-    DeviceNetworkRuntime, ProtocolHandlerRegistration,
+    DeviceNetworkRuntime, DeviceTransportConfig, ProtocolHandlerRegistration, TransportAdmission,
 };
 pub use session::{
     DeviceConnectivityProjection, DeviceConnectivityState, DeviceSessionBulkStream,
