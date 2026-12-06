@@ -1374,6 +1374,67 @@ fn seed_device_list(root: &std::path::Path, devices: Vec<DeviceEntry>) {
     .unwrap();
 }
 
+/// Write a root epoch whose member table mirrors the seeded Device List.
+///
+/// Presence derives eligibility only from the active epoch member table.
+fn seed_epoch_members_from_device_list(state: &AppState) {
+    use rua_sync::network_epoch::{EpochChain, EpochMember, EpochSigner, NetworkEpochManifest};
+
+    let sync_dir = state.rua_root.join("sync");
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    let device_list = store.read_device_list().expect("read seeded device list");
+    let local_device = state
+        .sync_device
+        .read()
+        .unwrap()
+        .as_ref()
+        .expect("local device")
+        .clone();
+    let local_id = local_device.device_id_short();
+    let mut members = vec![EpochMember::from_identity(&local_device)];
+    for entry in &device_list.devices {
+        if entry.device_id == local_id {
+            continue;
+        }
+        // Presence only needs a non-empty X25519 key; the tests never open a
+        // sealed Content Key grant.
+        let mut x25519 = [0u8; 32];
+        x25519[..8].copy_from_slice(&entry.device_id);
+        x25519[8..].copy_from_slice(&entry.public_key[..24]);
+        if x25519 == [0u8; 32] {
+            x25519 = [1u8; 32];
+        }
+        members.push(EpochMember::new(entry.device_id, entry.public_key, x25519));
+    }
+
+    let recovery = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+    let mut root = NetworkEpochManifest::root(
+        members[0].clone(),
+        *recovery.verifying_key().as_bytes(),
+        hex::encode([7u8; 16]),
+        cheap_kdf(),
+    );
+    root.sign(EpochSigner::Device(local_id), &local_device.signing_key())
+        .expect("sign root");
+    root.sign(EpochSigner::Recovery, &recovery)
+        .expect("sign root recovery");
+    let mut chain = EpochChain::new(root);
+    if members.len() > 1 {
+        let mut next = chain
+            .active()
+            .expect("root")
+            .next(members)
+            .expect("next epoch");
+        next.sign(EpochSigner::Device(local_id), &local_device.signing_key())
+            .expect("sign epoch");
+        next.sign(EpochSigner::Recovery, &recovery)
+            .expect("sign epoch recovery");
+        chain.push(next).expect("append epoch");
+    }
+    chain.verify().expect("valid root chain");
+    store.write_epoch_chain(&chain).expect("write chain");
+}
+
 fn read_device_list(root: &std::path::Path) -> DeviceList {
     serde_json::from_str(
         &std::fs::read_to_string(root.join("sync").join("device_list.json")).unwrap(),
@@ -1699,6 +1760,7 @@ async fn disable_sync_releases_every_presence_lease_and_interest() {
         tmp.path(),
         vec![local_device_entry(&state, "desktop"), peer],
     );
+    seed_epoch_members_from_device_list(&state);
     state.device_presence.set_global_presence(true).await;
     state
         .device_presence
@@ -1722,7 +1784,7 @@ async fn disable_sync_releases_every_presence_lease_and_interest() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn revoked_device_status_releases_presence_demand() {
+async fn member_removal_releases_presence_demand_and_status_drops_legacy_field() {
     let (app, tmp, state) = build_sync_enabled_app();
     let peer = real_peer_entry(4, "lost-phone");
     let peer_id = hex::encode(peer.device_id);
@@ -1730,24 +1792,29 @@ async fn revoked_device_status_releases_presence_demand() {
         tmp.path(),
         vec![local_device_entry(&state, "desktop"), peer],
     );
+    seed_epoch_members_from_device_list(&state);
     state.device_presence.set_global_presence(true).await;
     wait_for_presence_interest(&state, &peer_id).await;
 
-    let mut detector = rua_sync::revocation::RevocationDetector::new();
-    detector.mark_revoked();
-    std::fs::write(
-        tmp.path().join("sync/revocation_state.json"),
-        serde_json::to_vec(&detector).expect("serialize revocation"),
-    )
-    .expect("write revocation state");
-
-    let resp = request_empty(&app, "GET", "/api/sync/devices/status").await;
-    assert_eq!(resp.status(), StatusCode::OK);
-    assert_eq!(json_body(resp).await["revocation_state"], "revoked");
+    // The peer leaves the active epoch member table; this is the only fact
+    // that removes presence demand.
+    seed_device_list(tmp.path(), vec![local_device_entry(&state, "desktop")]);
+    seed_epoch_members_from_device_list(&state);
+    state.device_presence.on_device_list_changed().await;
 
     let diagnostics = state.device_presence.diagnostics();
     assert!(diagnostics.interests.is_empty(), "{diagnostics:?}");
     assert!(diagnostics.desired_peers.is_empty(), "{diagnostics:?}");
+
+    let resp = request_empty(&app, "GET", "/api/sync/devices/status").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    assert_eq!(body["is_revoked"], false, "{body}");
+    assert_eq!(
+        body.as_object().map(|object| object.len()),
+        Some(1),
+        "device status must expose only is_revoked: {body}"
+    );
 }
 
 // ---------------------------------------------------------------------------

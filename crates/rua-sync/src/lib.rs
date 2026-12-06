@@ -31,7 +31,6 @@ pub mod power_policy;
 pub mod project_adapter;
 pub mod prompt_adapter;
 pub mod provider_adapter;
-pub mod revocation;
 pub mod root_config_adapter;
 mod seed_filter;
 pub mod shared_mcp_adapter;

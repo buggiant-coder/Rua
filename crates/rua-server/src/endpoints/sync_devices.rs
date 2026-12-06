@@ -60,7 +60,6 @@ struct RenameDeviceRequest {
 
 #[derive(Serialize)]
 struct DeviceStatusResponse {
-    revocation_state: String,
     is_revoked: bool,
 }
 
@@ -711,53 +710,28 @@ async fn device_status(state: axum::extract::State<AppState>) -> Response {
     if let Some(r) = require_sync_enabled(&state) {
         return r;
     }
-    let sync_dir = state.rua_root.join("sync");
-    let status_path = sync_dir.join("revocation_state.json");
-
-    if !status_path.exists() {
-        return (
-            StatusCode::OK,
-            Json(DeviceStatusResponse {
-                revocation_state: "active".into(),
-                is_revoked: false,
-            }),
-        )
-            .into_response();
-    }
-
-    let content = match std::fs::read_to_string(&status_path) {
-        Ok(c) => c,
-        Err(e) => return ApiError::Internal(format!("read revocation state: {e}")).into_response(),
+    let local_device_id = state
+        .sync_device
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().map(|device| device.device_id_short()));
+    // "Revoked" has exactly one meaning now: the local Device is no longer in
+    // the active epoch's member table. There is no file-carried revocation
+    // state; membership is the single source of truth.
+    let is_revoked = match (local_device_id, state.read_verified_epoch_chain()) {
+        (Some(local_device_id), Ok(chain)) => chain
+            .active()
+            .map(|active| {
+                !active
+                    .members
+                    .iter()
+                    .any(|member| member.device_id == local_device_id)
+            })
+            .unwrap_or(false),
+        _ => false,
     };
 
-    let detector: rua_sync::revocation::RevocationDetector = match serde_json::from_str(&content) {
-        Ok(d) => d,
-        Err(e) => {
-            return ApiError::Internal(format!("parse revocation state: {e}")).into_response();
-        }
-    };
-
-    let state_str = match detector.state() {
-        rua_sync::revocation::RevocationState::Active => "active",
-        rua_sync::revocation::RevocationState::Suspected { .. } => "suspected",
-        rua_sync::revocation::RevocationState::Revoked => "revoked",
-    };
-
-    if detector.is_revoked() {
-        // A revoked network is the server-side revocation change point:
-        // release every lease, interest, and pending retry so lingering UI
-        // demand cannot resurrect a revoked Device.
-        state.device_presence.on_revocation_changed().await;
-    }
-
-    (
-        StatusCode::OK,
-        Json(DeviceStatusResponse {
-            revocation_state: state_str.into(),
-            is_revoked: detector.is_revoked(),
-        }),
-    )
-        .into_response()
+    (StatusCode::OK, Json(DeviceStatusResponse { is_revoked })).into_response()
 }
 
 fn parse_device_id(hex_str: &str) -> Result<[u8; 8], String> {
