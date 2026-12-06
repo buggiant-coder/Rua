@@ -68,8 +68,11 @@ fn build_paired_app_with_peer(profile: ServerProfile) -> (Router, TempDir, AppSt
     store.write_enabled(true).expect("enable sync");
     let peer = DeviceIdentity::generate();
     let peer_device_id = peer.device_id_short();
-    let mut device_list = DeviceList::new();
-    device_list.add_device(DeviceEntry {
+    // Seed every trust artifact before `AppState` loads: sync-enabled roots
+    // auto-start the resident runtime (and its Presence reconcile) in a
+    // detached task, so a later epoch-chain write would race with it.
+    let local_device = DeviceIdentity::generate_or_load(tmp.path()).expect("local device identity");
+    let peer_entry = DeviceEntry {
         device_id: peer_device_id,
         public_key: *peer.public_key().as_bytes(),
         label: "peer".to_string(),
@@ -77,15 +80,84 @@ fn build_paired_app_with_peer(profile: ServerProfile) -> (Router, TempDir, AppSt
         added_at_ms: 1,
         last_seen_ms: 1,
         direct_addrs: Vec::new(),
-    });
+    };
+    let mut device_list = DeviceList::new();
+    device_list.add_device(peer_entry.clone());
     store
         .write_device_list(&device_list)
         .expect("write device list");
+    write_epoch_members(&sync_dir, &local_device, std::slice::from_ref(&peer_entry));
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), profile);
     let app = Router::new()
         .nest("/api", platform_router())
         .with_state(state.clone());
     (app, tmp, state, hex::encode(peer_device_id))
+}
+
+/// Presence eligibility reads the active Network Epoch member table, not the
+/// legacy Device List, so a paired fixture must also seed an epoch chain that
+/// lists the local Device plus every peer.
+fn write_epoch_members(
+    sync_dir: &std::path::Path,
+    local_device: &DeviceIdentity,
+    entries: &[DeviceEntry],
+) {
+    use rua_sync::crypto::ContentKey;
+    use rua_sync::network_epoch::{
+        ContentKeyRing, EpochChain, EpochMember, EpochSigner, NetworkEpochManifest,
+    };
+
+    let local_id = local_device.device_id_short();
+    let mut members = vec![EpochMember::from_identity(local_device)];
+    members.extend(entries.iter().map(epoch_member_for_entry));
+
+    let recovery = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+    let mut root = NetworkEpochManifest::root(
+        members[0].clone(),
+        *recovery.verifying_key().as_bytes(),
+        hex::encode([7u8; 16]),
+        rua_sync::device_group_credential::Argon2KdfParams::recommended(),
+    );
+    root.sign(EpochSigner::Device(local_id), &local_device.signing_key())
+        .expect("sign root");
+    root.sign(EpochSigner::Recovery, &recovery)
+        .expect("sign root recovery");
+    let mut chain = EpochChain::new(root);
+    let mut ring = ContentKeyRing::generate_root();
+    if members.len() > 1 {
+        let mut next = chain
+            .active()
+            .expect("root epoch")
+            .next(members)
+            .expect("epoch 2");
+        next.sign(EpochSigner::Device(local_id), &local_device.signing_key())
+            .expect("sign epoch");
+        next.sign(EpochSigner::Recovery, &recovery)
+            .expect("sign epoch recovery");
+        let epoch = next.epoch;
+        chain.push(next).expect("append epoch");
+        ring.advance(epoch, ContentKey::generate())
+            .expect("advance content key ring");
+    }
+    chain.verify().expect("valid epoch chain");
+
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(sync_dir);
+    store.write_epoch_chain(&chain).expect("write epoch chain");
+    store
+        .write_content_key_ring(&ring)
+        .expect("write content key ring");
+}
+
+/// The member table only needs a non-empty X25519 key; these tests never open a
+/// sealed Content Key grant.
+fn epoch_member_for_entry(entry: &DeviceEntry) -> rua_sync::network_epoch::EpochMember {
+    let mut x25519 = [0u8; 32];
+    x25519[..8].copy_from_slice(&entry.device_id);
+    x25519[8..].copy_from_slice(&entry.public_key[..24]);
+    if x25519 == [0u8; 32] {
+        x25519 = [1u8; 32];
+    }
+    rua_sync::network_epoch::EpochMember::new(entry.device_id, entry.public_key, x25519)
 }
 
 async fn wait_for_presence_interests(state: &AppState, expected: &[&str]) {
