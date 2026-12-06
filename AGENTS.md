@@ -259,3 +259,17 @@ See `CONTEXT.md` for multi-device sync terminology (Master Identity, Device List
 
 - `CONTEXT.md` — canonical domain terminology
 - `docs/adr/` — current architecture decisions grouped in `README.md`; ADR-0002/0003 define the Android runtime and external-process boundary
+
+## Agent skills
+
+### Issue tracker
+
+Issues and PRDs are local markdown under `.scratch/<feature-slug>/`; GitHub Issues are not used and `gh` is not installed. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+Canonical five roles with default strings (`needs-triage` / `needs-info` / `ready-for-agent` / `ready-for-human` / `wontfix`), recorded as the `Status:` line in each issue file. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: root `CONTEXT.md` plus `docs/adr/` (indexed by `docs/adr/README.md`). See `docs/agents/domain.md`.
