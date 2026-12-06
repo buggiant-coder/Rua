@@ -52,6 +52,8 @@ const mockPairingStatus = vi.fn();
 
 const mockGetConflictPolicy = vi.fn();
 const mockSetConflictPolicy = vi.fn();
+const mockUpsertPresenceLease = vi.fn();
+const mockReleasePresenceLease = vi.fn();
 
 vi.mock("../../../api/modules/sync", () => ({
   syncApi: {
@@ -69,6 +71,9 @@ vi.mock("../../../api/modules/sync", () => ({
     removeDevice: (id: string) => mockRemoveDevice(id),
     renameDevice: (id: string, name: string) => mockRenameDevice(id, name),
   },
+  upsertPresenceLease: (leaseId: string, body: unknown) =>
+    mockUpsertPresenceLease(leaseId, body),
+  releasePresenceLease: (leaseId: string) => mockReleasePresenceLease(leaseId),
   conflictsApi: {
     getRecent: () => mockGetRecent(),
   },
@@ -243,6 +248,10 @@ describe("DeviceSyncPage", () => {
     mockPairingStatus.mockReset();
     mockGetConflictPolicy.mockReset();
     mockSetConflictPolicy.mockReset();
+    mockUpsertPresenceLease.mockReset().mockResolvedValue({});
+    mockReleasePresenceLease
+      .mockReset()
+      .mockResolvedValue({ released: true, lease_id: "" });
     mockToast.success.mockReset();
     mockToast.error.mockReset();
     window.localStorage.clear();
@@ -678,6 +687,7 @@ describe("DeviceSyncPage", () => {
     expect(screen.getByText("Disabled")).toBeInTheDocument();
     expect(screen.queryByText("Sync Power Policy")).not.toBeInTheDocument();
     expect(screen.queryByText("Devices")).not.toBeInTheDocument();
+    expect(mockUpsertPresenceLease).not.toHaveBeenCalled();
   });
 
   it("keeps gated sections hidden until status reports sync enabled", async () => {
@@ -775,6 +785,134 @@ describe("DeviceSyncPage", () => {
 
     await waitFor(() => {
       expect(mockRenameDevice).toHaveBeenCalledWith("self", "This Mac");
+    });
+  });
+
+  it("holds a sync_page lease for every remote device while the page is visible", async () => {
+    mockListDevices.mockResolvedValue([
+      {
+        device_id: "self",
+        public_key: "self-key",
+        friendly_name: "This Mac",
+        label: "desktop",
+        added_at_ms: Date.now(),
+        last_seen_ms: Date.now(),
+        is_self: true,
+        connectivity_state: "connected",
+        session_path: null,
+        session_rtt_ms: null,
+      },
+      {
+        device_id: "remote-2",
+        public_key: "remote-2-key",
+        friendly_name: "Tablet",
+        label: "android",
+        added_at_ms: Date.now(),
+        last_seen_ms: Date.now(),
+        is_self: false,
+        connectivity_state: "connecting",
+        session_path: null,
+        session_rtt_ms: null,
+      },
+      {
+        device_id: "remote-1",
+        public_key: "remote-1-key",
+        friendly_name: "Phone",
+        label: "android",
+        added_at_ms: Date.now(),
+        last_seen_ms: Date.now(),
+        is_self: false,
+        connectivity_state: "not_connected",
+        session_path: null,
+        session_rtt_ms: null,
+      },
+    ]);
+
+    const { unmount } = renderPage();
+
+    await waitFor(() =>
+      expect(mockUpsertPresenceLease).toHaveBeenCalledTimes(1),
+    );
+    const [leaseId, body] = mockUpsertPresenceLease.mock.calls[0];
+    expect(body).toEqual({
+      reason: "sync_page",
+      device_ids: ["remote-1", "remote-2"],
+      ttl_ms: 120000,
+    });
+
+    act(() => {
+      vi.advanceTimersByTime(30000);
+    });
+    await waitFor(() =>
+      expect(mockUpsertPresenceLease).toHaveBeenCalledTimes(2),
+    );
+    expect(mockUpsertPresenceLease.mock.calls[1][0]).toBe(leaseId);
+
+    unmount();
+    expect(mockReleasePresenceLease).toHaveBeenCalledWith(leaseId);
+  });
+
+  it("refresh only reloads devices without touching the sync_page lease", async () => {
+    renderPage();
+
+    await waitFor(() =>
+      expect(mockUpsertPresenceLease).toHaveBeenCalledTimes(1),
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+
+    await waitFor(() => expect(mockListDevices).toHaveBeenCalledTimes(2));
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(mockUpsertPresenceLease).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the existing three-state connectivity projection", async () => {
+    mockListDevices.mockResolvedValue([
+      {
+        device_id: "connected",
+        public_key: "connected-key",
+        friendly_name: "Connected Device",
+        label: "android",
+        added_at_ms: Date.now(),
+        last_seen_ms: Date.now(),
+        is_self: false,
+        connectivity_state: "connected",
+        session_path: "direct",
+        session_rtt_ms: 5,
+      },
+      {
+        device_id: "connecting",
+        public_key: "connecting-key",
+        friendly_name: "Connecting Device",
+        label: "android",
+        added_at_ms: Date.now(),
+        last_seen_ms: Date.now(),
+        is_self: false,
+        connectivity_state: "connecting",
+        session_path: null,
+        session_rtt_ms: null,
+      },
+      {
+        device_id: "offline",
+        public_key: "offline-key",
+        friendly_name: "Offline Device",
+        label: "android",
+        added_at_ms: Date.now(),
+        last_seen_ms: Date.now(),
+        is_self: false,
+        connectivity_state: "not_connected",
+        session_path: null,
+        session_rtt_ms: null,
+      },
+    ]);
+
+    renderPage();
+
+    await waitFor(() => {
+      expect(screen.getByText("Connected")).toHaveClass("rua-tag--success");
+      expect(screen.getByText("Connecting")).toHaveClass("rua-tag--warning");
+      expect(screen.getByText("Not connected")).toHaveClass("rua-tag--default");
     });
   });
 

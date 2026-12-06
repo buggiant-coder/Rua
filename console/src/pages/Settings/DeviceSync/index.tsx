@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useRef } from "react";
+import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type { ColumnDef } from "@/ui/Table";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
@@ -23,6 +23,8 @@ import {
   type ConflictPolicy,
 } from "../../../api/modules/sync";
 import { notifyMultiDeviceFeaturesChanged } from "../../../hooks/useMultiDeviceFeatureAvailability";
+import { usePresenceLease } from "@/hooks/usePresenceLease";
+import { useRouteViewerVisible } from "@/routes/RouteActivity";
 import { PageHeader } from "@/components/PageHeader";
 import { Page, PageBody } from "@/components/Page";
 import { EmptyState } from "@/components/EmptyState";
@@ -1148,6 +1150,20 @@ function DevicesSection({
   const [editName, setEditName] = useState("");
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [joinModalOpen, setJoinModalOpen] = useState(false);
+
+  const routeVisible = useRouteViewerVisible();
+  const presenceDeviceIds = useMemo(
+    () =>
+      devices
+        .filter((device) => !device.is_self)
+        .map((device) => device.device_id),
+    [devices],
+  );
+  usePresenceLease({
+    enabled: routeVisible,
+    deviceIds: presenceDeviceIds,
+    reason: "sync_page",
+  });
 
   const fetchDevices = useCallback(async (showLoading = true) => {
     if (showLoading) setLoading(true);
