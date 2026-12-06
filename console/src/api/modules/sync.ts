@@ -84,7 +84,6 @@ export interface DeviceDto {
 }
 
 export interface DeviceStatusResponse {
-  revocation_state: "active" | "suspected" | "revoked";
   is_revoked: boolean;
 }
 
