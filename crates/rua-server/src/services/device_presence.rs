@@ -18,6 +18,15 @@ use super::device_session_access::DeviceNetworkAccess;
 pub const LEASE_TTL_MIN_MS: u64 = 5_000;
 pub const LEASE_TTL_MAX_MS: u64 = 600_000;
 
+/// Default bound for Global Presence and non-`execution_target` UI demand.
+pub const MAX_PRESENCE_DEVICES: usize = 32;
+
+/// Maximum number of Device Sessions dialed concurrently by one reconcile pass.
+pub const PRESENCE_DIAL_CONCURRENCY: usize = 4;
+
+/// Upper bound of the random stagger applied between background dial batches.
+const PRESENCE_DIAL_JITTER_MAX_MS: u64 = 50;
+
 /// Why a UI surface is holding a Presence Demand Lease.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -207,19 +216,54 @@ impl DevicePresenceService {
         self.leases.lock().await.remove(lease_id.trim()).is_some()
     }
 
+    /// Reconciles presence after pairing or a Device List apply changed which
+    /// peers are eligible. A newly paired Device joins an active Global
+    /// Presence without restarting the resident runtime.
+    pub async fn on_device_list_changed(&self) {
+        self.reconcile().await;
+    }
+
+    /// Drops demand for revoked Devices. A full network revocation releases
+    /// every lease and interest; otherwise the next reconcile prunes peers that
+    /// are no longer eligible.
+    pub async fn on_revocation_changed(&self) {
+        let sync_dir = self.data_dir.join("sync");
+        if device_list_revoked(&sync_dir) {
+            self.release_all().await;
+        } else {
+            self.reconcile().await;
+        }
+    }
+
     /// Aligns retained Device Session demand with the current desired set.
     ///
-    /// A missing runtime, an unreadable Device List, or a single failed
-    /// `retain_peer` is recorded and retried on the next reconcile; it never
-    /// panics and never aborts the whole pass.
+    /// Global Presence and non-target UI leases are capped at
+    /// [`MAX_PRESENCE_DEVICES`]. Background dialing runs in batches of at most
+    /// [`PRESENCE_DIAL_CONCURRENCY`] with random jitter; an interactive UI
+    /// lease bypasses that stagger so the picker starts immediately. A missing
+    /// runtime, an unreadable Device List, or a single failed `retain_peer` is
+    /// recorded and retried on the next reconcile; it never panics and never
+    /// aborts the whole pass.
     pub async fn reconcile(&self) {
         let _reconcile = self.reconcile_lock.lock().await;
+        let eligible = match self.eligible_peers() {
+            Ok(eligible) => eligible,
+            Err(error) => {
+                self.record_error(error);
+                return;
+            }
+        };
         {
+            // Expired leases and Devices that left the eligible set (unpair,
+            // revocation, Device List removal) must not keep demand alive.
             let mut leases = self.leases.lock().await;
             let now = now_ms();
             leases.retain(|_, lease| lease.expires_at_ms > now);
+            for lease in leases.values_mut() {
+                lease.device_ids.retain(|peer| eligible.contains(peer));
+            }
         }
-        let desired = match self.desired_peers() {
+        let desired = match self.desired_presence_devices() {
             Ok(desired) => desired,
             Err(error) => {
                 self.record_error(error);
@@ -240,39 +284,72 @@ impl DevicePresenceService {
             self.record_error("Device Network Runtime is unavailable".to_string());
             return;
         };
-        for peer in desired {
-            // The desired set knows the demand source: Global Presence alone
-            // under Power Saver stops after the first failure, while any UI
-            // lease keeps retrying.
-            let policy = self.retry_policy_for(&peer);
-            match manager.retain_peer_with_policy(&peer, policy).await {
-                Ok(interest) => {
-                    // Demand may have been released (lease DELETE, Global
-                    // Presence off, sync disabled) while the peer address was
-                    // resolving. Do not resurrect it behind the caller.
-                    let still_desired = self
-                        .desired_peers()
-                        .map(|desired| desired.contains(&peer))
-                        .unwrap_or(false);
-                    if !still_desired {
-                        drop(interest);
-                        continue;
-                    }
-                    let mut interests = self.interests.lock().await;
-                    if let std::collections::hash_map::Entry::Vacant(entry) = interests.entry(peer)
-                    {
-                        entry.insert(interest);
-                    } else {
-                        // Existing demand: the acquire above hot-swapped the
-                        // retry policy and address; release the extra count.
-                        drop(interest);
-                    }
+        // UI leases are scheduled ahead of background Global Presence so a
+        // device-picker request never waits behind the dial queue.
+        let interactive = self.interactive_peers();
+        let mut scheduling = Vec::with_capacity(desired.len());
+        scheduling.extend(
+            desired
+                .iter()
+                .filter(|peer| interactive.contains(*peer))
+                .cloned(),
+        );
+        scheduling.extend(
+            desired
+                .iter()
+                .filter(|peer| !interactive.contains(*peer))
+                .cloned(),
+        );
+        for batch in scheduling.chunks(PRESENCE_DIAL_CONCURRENCY) {
+            let background_batch = batch.iter().all(|peer| !interactive.contains(peer));
+            if background_batch {
+                // Stagger background dialing so opening the app does not
+                // produce a synchronized dial storm.
+                let jitter_ms = rand::random::<u64>() % PRESENCE_DIAL_JITTER_MAX_MS;
+                tokio::time::sleep(std::time::Duration::from_millis(jitter_ms)).await;
+            }
+            let retains = batch.iter().map(|peer| {
+                let manager = manager.clone();
+                let peer = peer.clone();
+                let policy = self.retry_policy_for(&peer);
+                async move {
+                    (
+                        peer.clone(),
+                        manager.retain_peer_with_policy(&peer, policy).await,
+                    )
                 }
-                Err(error) => {
-                    self.retain_failures.fetch_add(1, Ordering::SeqCst);
-                    self.record_error(format!(
-                        "retain Device Session interest for {peer}: {error}"
-                    ));
+            });
+            for (peer, result) in futures::future::join_all(retains).await {
+                match result {
+                    Ok(interest) => {
+                        // Demand may have been released (lease DELETE, Global
+                        // Presence off, sync disabled) while the peer address
+                        // was resolving. Do not resurrect it behind the caller.
+                        let still_desired = self
+                            .desired_presence_devices()
+                            .map(|desired| desired.contains(&peer))
+                            .unwrap_or(false);
+                        if !still_desired {
+                            drop(interest);
+                            continue;
+                        }
+                        let mut interests = self.interests.lock().await;
+                        if let std::collections::hash_map::Entry::Vacant(entry) =
+                            interests.entry(peer)
+                        {
+                            entry.insert(interest);
+                        } else {
+                            // Existing demand: the acquire above hot-swapped the
+                            // retry policy and address; release the extra count.
+                            drop(interest);
+                        }
+                    }
+                    Err(error) => {
+                        self.retain_failures.fetch_add(1, Ordering::SeqCst);
+                        self.record_error(format!(
+                            "retain Device Session interest for {peer}: {error}"
+                        ));
+                    }
                 }
             }
         }
@@ -313,7 +390,7 @@ impl DevicePresenceService {
         let Some(manager) = self.session_manager().await else {
             return;
         };
-        let desired = self.desired_peers().unwrap_or_default();
+        let desired = self.desired_presence_devices().unwrap_or_default();
         let peers = {
             let interests = self.interests.lock().await;
             interests
@@ -373,7 +450,7 @@ impl DevicePresenceService {
                 views
             })
             .unwrap_or_default();
-        let desired_peers = self.desired_peers().unwrap_or_default();
+        let desired_peers = self.desired_presence_devices().unwrap_or_default();
         let last_error = self
             .last_error
             .lock()
@@ -428,26 +505,103 @@ impl DevicePresenceService {
         Ok(peers)
     }
 
-    /// Global Presence ∪ live UI Demand Leases, intersected with eligibility.
-    fn desired_peers(&self) -> Result<Vec<String>, String> {
+    /// Global Presence ∪ live UI Demand Leases, intersected with eligibility and
+    /// bounded by [`MAX_PRESENCE_DEVICES`] for every demand source except an
+    /// `execution_target` lease, whose Devices are always retained.
+    fn desired_presence_devices(&self) -> Result<Vec<String>, String> {
         let eligible = self.eligible_peers()?;
-        let mut desired = Vec::new();
+        if eligible.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut target_peers = Vec::new();
+        let mut background_peers = Vec::new();
         if self.global_presence.load(Ordering::SeqCst) {
-            desired.extend(eligible.iter().cloned());
+            background_peers.extend(eligible.iter().cloned());
         }
         let now = now_ms();
         if let Ok(leases) = self.leases.try_lock() {
             for lease in leases.values().filter(|lease| lease.expires_at_ms > now) {
+                let is_target = lease.reason == LeaseReason::ExecutionTarget;
                 for device_id in &lease.device_ids {
-                    if eligible.contains(device_id) && !desired.contains(device_id) {
-                        desired.push(device_id.clone());
+                    if !eligible.contains(device_id) {
+                        continue;
+                    }
+                    if is_target {
+                        if !target_peers.contains(device_id) {
+                            target_peers.push(device_id.clone());
+                        }
+                    } else if !target_peers.contains(device_id)
+                        && !background_peers.contains(device_id)
+                    {
+                        background_peers.push(device_id.clone());
                     }
                 }
             }
         }
-        desired.sort();
-        desired.dedup();
+        background_peers.retain(|peer| !target_peers.contains(peer));
+        let mut desired = self.order_by_presence_priority(&target_peers);
+        desired.extend(
+            self.order_by_presence_priority(&background_peers)
+                .into_iter()
+                .take(MAX_PRESENCE_DEVICES),
+        );
         Ok(desired)
+    }
+
+    /// Stable Presence priority: most recent successful Sync first, then most
+    /// recently added/seen, then Device ID hex. An `execution_target` is
+    /// ordered separately by its caller and never capped.
+    fn order_by_presence_priority(&self, peers: &[String]) -> Vec<String> {
+        if peers.is_empty() {
+            return Vec::new();
+        }
+        let mut rank: HashMap<String, (u64, u64)> = HashMap::new();
+        let self_public_key = self.sync_device.read().ok().and_then(|identity| {
+            identity
+                .as_ref()
+                .map(|device| *device.public_key().as_bytes())
+        });
+        if let Some(self_public_key) = self_public_key {
+            let diagnostics = crate::sync_peer_directory::load_peer_health_diagnostics(
+                &self.data_dir.join("sync"),
+                &self_public_key,
+            );
+            for entry in diagnostics.peers {
+                rank.insert(
+                    entry.device_id_hex,
+                    (
+                        entry.last_success_ms.unwrap_or(0),
+                        entry.last_seen_or_added_ms,
+                    ),
+                );
+            }
+        }
+        let mut ordered = peers.to_vec();
+        ordered.sort_by(|left, right| {
+            let (left_success, left_seen) = rank.get(left).copied().unwrap_or((0, 0));
+            let (right_success, right_seen) = rank.get(right).copied().unwrap_or((0, 0));
+            right_success
+                .cmp(&left_success)
+                .then_with(|| right_seen.cmp(&left_seen))
+                .then_with(|| left.cmp(right))
+        });
+        ordered
+    }
+
+    /// Device ids held by any live UI Demand Lease, including the execution
+    /// target. These bypass the staggered background dial queue.
+    fn interactive_peers(&self) -> std::collections::HashSet<String> {
+        let now = now_ms();
+        self.leases
+            .try_lock()
+            .map(|leases| {
+                leases
+                    .values()
+                    .filter(|lease| lease.expires_at_ms > now)
+                    .flat_map(|lease| lease.device_ids.iter().cloned())
+                    .collect()
+            })
+            .unwrap_or_default()
     }
 
     async fn session_manager(&self) -> Option<DeviceSessionManager> {
@@ -468,7 +622,7 @@ impl DevicePresenceService {
 
     fn clear_error_if_settled(&self) {
         let settled = self
-            .desired_peers()
+            .desired_presence_devices()
             .map(|desired| {
                 let interests = self.interests.try_lock();
                 match interests {

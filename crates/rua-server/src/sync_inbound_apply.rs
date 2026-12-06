@@ -976,7 +976,7 @@ async fn apply_readable_inbound_change(
                         .as_ref()
                         .and_then(|presence| presence.upgrade())
                     {
-                        device_presence.reconcile().await;
+                        device_presence.on_device_list_changed().await;
                     }
                     if let Some(session_manager) = context.device_session_manager {
                         match session_manager.reconcile_peer_directory() {
