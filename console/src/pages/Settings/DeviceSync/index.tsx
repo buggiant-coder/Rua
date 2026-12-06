@@ -884,9 +884,7 @@ function DeviceGroupSection({
       }
       setPassword("");
       setPasswordConfirm("");
-      toast.success(
-        t("deviceSync.deviceGroupCreated", "Device group created"),
-      );
+      toast.success(t("deviceSync.deviceGroupCreated", "Device group created"));
     } catch (err) {
       setError(
         err instanceof Error ? err.message : "Failed to create device group",
@@ -945,9 +943,13 @@ function DeviceGroupSection({
                 estimatedBits >= 50 ? "var(--text-muted)" : "var(--danger)",
             }}
           >
-            {t("deviceSync.passwordStrength", "Estimated strength: {{bits}} bits", {
-              bits: estimatedBits,
-            })}
+            {t(
+              "deviceSync.passwordStrength",
+              "Estimated strength: {{bits}} bits",
+              {
+                bits: estimatedBits,
+              },
+            )}
           </span>
         )}
         {passwordTooWeak && (
@@ -973,10 +975,7 @@ function DeviceGroupSection({
         </label>
         {passwordMismatch && (
           <span role="alert" style={{ color: "var(--danger)" }}>
-            {t(
-              "deviceSync.passwordMismatch",
-              "The two passwords do not match",
-            )}
+            {t("deviceSync.passwordMismatch", "The two passwords do not match")}
           </span>
         )}
         {error && (
@@ -985,7 +984,11 @@ function DeviceGroupSection({
           </span>
         )}
         <div>
-          <Btn loading={submitting} disabled={!canSubmit} onClick={handleCreate}>
+          <Btn
+            loading={submitting}
+            disabled={!canSubmit}
+            onClick={handleCreate}
+          >
             {t("deviceSync.createDeviceGroup", "Create device group")}
           </Btn>
         </div>
@@ -1380,30 +1383,65 @@ function DevicesSection({
     return devicesApi.watchChanges?.(() => void fetchDevices(false));
   }, [fetchDevices]);
 
+  const [removeTarget, setRemoveTarget] = useState<DeviceDto | null>(null);
+  const [removePassword, setRemovePassword] = useState("");
+  const [removeError, setRemoveError] = useState("");
+  const [removing, setRemoving] = useState(false);
+
   const handleRemove = (device: DeviceDto) => {
-    Modal.confirm({
-      title: t("devices.removeTitle", "Remove Device"),
-      content: t(
-        "devices.removeConfirm",
-        "After removal, this device will no longer receive new sync data. Local data will be preserved.",
-      ),
-      okText: t("common.delete", "Remove"),
-      danger: true,
-      cancelText: t("common.cancel", "Cancel"),
-      onOk: async () => {
-        try {
-          await devicesApi.removeDevice(device.device_id);
-          notifyMultiDeviceFeaturesChanged();
-          toast.success(t("devices.removeSuccess", "Device removed"));
-          fetchDevices();
-          onDeviceChange?.();
-        } catch (err) {
-          toast.error(
-            err instanceof Error ? err.message : "Failed to remove device",
-          );
-        }
-      },
-    });
+    setRemoveTarget(device);
+    setRemovePassword("");
+    setRemoveError("");
+  };
+
+  const closeRemove = () => {
+    if (removing) return;
+    setRemoveTarget(null);
+    setRemovePassword("");
+    setRemoveError("");
+  };
+
+  const submitRemove = async () => {
+    if (!removeTarget || removing) return;
+    if (!removePassword) {
+      setRemoveError(
+        t(
+          "devices.removePasswordRequired",
+          "Enter the device group password to rotate the Content Key",
+        ),
+      );
+      return;
+    }
+    setRemoving(true);
+    setRemoveError("");
+    try {
+      // Removal rotates the epoch, which the Recovery key derived from this
+      // password signs. Nothing changes on a wrong password.
+      const result = await devicesApi.removeDevice(
+        removeTarget.device_id,
+        removePassword,
+      );
+      notifyMultiDeviceFeaturesChanged();
+      toast.success(
+        result.rotated_epoch
+          ? t(
+              "devices.removeRotated",
+              "Device removed; keys rotated to epoch {{epoch}}",
+              { epoch: result.rotated_epoch },
+            )
+          : t("devices.removeSuccess", "Device removed"),
+      );
+      setRemoveTarget(null);
+      setRemovePassword("");
+      fetchDevices();
+      onDeviceChange?.();
+    } catch (err) {
+      setRemoveError(
+        err instanceof Error ? err.message : "Failed to remove device",
+      );
+    } finally {
+      setRemoving(false);
+    }
   };
 
   const handleStartEdit = (device: DeviceDto) => {
@@ -1665,6 +1703,53 @@ function DevicesSection({
           fetchDevices();
         }}
       />
+      <Modal
+        open={removeTarget !== null}
+        onClose={closeRemove}
+        title={t("devices.removeTitle", "Remove Device")}
+        footer={
+          <>
+            <Btn variant="outline" onClick={closeRemove} disabled={removing}>
+              {t("common.cancel", "Cancel")}
+            </Btn>
+            <Btn
+              variant="danger"
+              loading={removing}
+              disabled={!removePassword}
+              onClick={() => void submitRemove()}
+            >
+              {t("common.delete", "Remove")}
+            </Btn>
+          </>
+        }
+      >
+        <p
+          style={{ marginBottom: "var(--space-3)", color: "var(--text-muted)" }}
+        >
+          {t(
+            "devices.removeConfirm",
+            "The device will be locked out immediately: a new Content Key is generated and sealed for every remaining member. Its local data is preserved, but it stops syncing.",
+          )}
+        </p>
+        <label>
+          {t("deviceSync.groupPassword", "Password")}
+          <TextInput
+            aria-label={t("devices.removePassword", "Device group password")}
+            type="password"
+            autoComplete="current-password"
+            value={removePassword}
+            onChange={(e) => setRemovePassword(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void submitRemove();
+            }}
+          />
+        </label>
+        {removeError && (
+          <span role="alert" style={{ color: "var(--danger)" }}>
+            {removeError}
+          </span>
+        )}
+      </Modal>
     </>
   );
 }
@@ -1799,7 +1884,10 @@ function AddDeviceModal({
           } else {
             setStatusError(
               status.error ||
-                t("devices.pairing_failed", "Pairing failed. Please try again."),
+                t(
+                  "devices.pairing_failed",
+                  "Pairing failed. Please try again.",
+                ),
             );
           }
         }
@@ -1932,7 +2020,9 @@ function AddDeviceModal({
             <Btn
               loading={loading}
               disabled={requiresPassword && password.length === 0}
-              onClick={() => startPairing(requiresPassword ? password : undefined)}
+              onClick={() =>
+                startPairing(requiresPassword ? password : undefined)
+              }
             >
               {requiresPassword
                 ? t("devices.start_pairing", "Start pairing")

@@ -5,8 +5,9 @@ use rua_sync::crypto::{ContentKey, SyncKey};
 use rua_sync::device_group_credential::Argon2KdfParams;
 use rua_sync::identity::DeviceIdentity;
 use rua_sync::network_epoch::{
-    epoch_manifest_key, is_epoch_manifest_entry_key, seal_content_key_for_member, verify_chain,
-    ContentKeyRing, EpochChain, EpochError, EpochMember, EpochSigner, NetworkEpochManifest,
+    adopt_epoch_state, epoch_manifest_key, is_epoch_manifest_entry_key, rotate_content_key,
+    seal_content_key_for_member, verify_chain, ContentKeyRing, EpochAdoption, EpochChain,
+    EpochError, EpochMember, EpochSigner, NetworkEpochManifest,
 };
 
 fn kdf() -> Argon2KdfParams {
@@ -346,4 +347,201 @@ fn manifest_with_sealed_grants_round_trips_through_json() {
     let decoded: NetworkEpochManifest = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, manifest);
     assert_eq!(decoded.grants, vec![grant]);
+}
+
+fn chain_with_two_devices(
+    local: &DeviceIdentity,
+    peer: &DeviceIdentity,
+    recovery: &SigningKey,
+) -> (EpochChain, ContentKeyRing) {
+    let root = signed_root(local, recovery);
+    let mut second = second_epoch_with_grants(&root, vec![member(local), member(peer)], local);
+    second
+        .sign(
+            EpochSigner::Device(local.device_id_short()),
+            &local.signing_key(),
+        )
+        .unwrap();
+    second.sign(EpochSigner::Recovery, recovery).unwrap();
+    let mut chain = EpochChain::new(root);
+    chain.push(second).unwrap();
+
+    let mut ring = ContentKeyRing::generate_root();
+    ring.advance(2, ContentKey::from_bytes([21u8; 32])).unwrap();
+    (chain, ring)
+}
+
+fn second_epoch_with_grants(
+    parent: &NetworkEpochManifest,
+    members: Vec<EpochMember>,
+    sealer: &DeviceIdentity,
+) -> NetworkEpochManifest {
+    let mut manifest = parent.next(members).unwrap();
+    let key = ContentKey::from_bytes([21u8; 32]);
+    let grants = manifest
+        .members
+        .clone()
+        .iter()
+        .map(|member| {
+            seal_content_key_for_member(&key, manifest.epoch, member, &sealer.x25519_secret())
+                .unwrap()
+        })
+        .collect();
+    manifest.grants = grants;
+    manifest
+}
+
+#[test]
+fn rotation_removes_member_keeps_retired_key_and_seals_only_remaining_members() {
+    let local = DeviceIdentity::generate();
+    let peer = DeviceIdentity::generate();
+    let recovery = recovery_key();
+    let (chain, ring) = chain_with_two_devices(&local, &peer, &recovery);
+    let retired_key = ring.key_for_epoch(2).cloned().expect("epoch 2 key");
+
+    let rotated = rotate_content_key(&chain, &ring, &local, &recovery, vec![member(&local)])
+        .expect("rotate epoch");
+
+    assert_eq!(rotated.active_epoch(), 3);
+    let manifest = rotated.active_manifest().expect("active manifest");
+    assert_eq!(manifest.epoch, 3);
+    assert_eq!(manifest.members, vec![member(&local)]);
+    assert!(manifest.grant_for(&peer.device_id_short()).is_none());
+    assert!(manifest.grant_for(&local.device_id_short()).is_some());
+
+    // The retired epoch's Content Key stays readable.
+    assert_eq!(rotated.ring.key_for_epoch(2), Some(&retired_key));
+    assert_eq!(
+        rotated.ring.retired_epochs().collect::<Vec<_>>(),
+        vec![1, 2]
+    );
+    let active_key = rotated
+        .ring
+        .active_content_key()
+        .cloned()
+        .expect("active key");
+    assert_ne!(active_key, retired_key);
+
+    // The remaining member can open its grant; the removed member has none.
+    let grant = manifest
+        .grant_for(&local.device_id_short())
+        .expect("local grant");
+    assert_eq!(
+        grant
+            .open(local.device_id_short(), &local.x25519_secret())
+            .expect("open rotated grant"),
+        active_key
+    );
+    verify_chain(&rotated.chain.manifests).expect("rotated chain verifies from root");
+}
+
+#[test]
+fn rotation_refuses_to_drop_the_local_device() {
+    let local = DeviceIdentity::generate();
+    let peer = DeviceIdentity::generate();
+    let recovery = recovery_key();
+    let (chain, ring) = chain_with_two_devices(&local, &peer, &recovery);
+
+    let err = rotate_content_key(&chain, &ring, &local, &recovery, vec![member(&peer)])
+        .expect_err("local Device must stay a member");
+    assert!(matches!(err, EpochError::LocalDeviceRemoved(id) if id == local.device_id_short()));
+}
+
+#[test]
+fn removed_device_detects_it_is_not_a_member_when_adopting() {
+    let local = DeviceIdentity::generate();
+    let peer = DeviceIdentity::generate();
+    let recovery = recovery_key();
+    let (chain, ring) = chain_with_two_devices(&local, &peer, &recovery);
+    let removed_chain = chain.clone();
+    let removed_ring = ring.clone();
+
+    let rotated = rotate_content_key(&chain, &ring, &local, &recovery, vec![member(&local)])
+        .expect("rotate epoch");
+
+    // The removed peer never sees a grant for itself.
+    let adoption = adopt_epoch_state(
+        &peer,
+        rotated.chain.manifests.clone(),
+        Some(&removed_chain),
+        Some(&removed_ring),
+    )
+    .expect("adopt");
+    assert_eq!(adoption, EpochAdoption::LocalRemoved { active_epoch: 3 });
+
+    // A remaining member adopts the chain and never loses its retired keys.
+    let local_adoption = adopt_epoch_state(
+        &local,
+        rotated.chain.manifests.clone(),
+        Some(&chain),
+        Some(&ring),
+    )
+    .expect("adopt");
+    let EpochAdoption::Adopted {
+        ring: adopted_ring, ..
+    } = local_adoption
+    else {
+        panic!("remaining member must adopt the rotated epoch");
+    };
+    assert_eq!(adopted_ring.active_epoch(), 3);
+    assert_eq!(adopted_ring.key_for_epoch(2), Some(&retired_key_of(&ring)));
+}
+
+fn retired_key_of(ring: &ContentKeyRing) -> ContentKey {
+    ring.key_for_epoch(2).cloned().expect("epoch 2 key")
+}
+
+#[test]
+fn adoption_verifies_the_chain_from_epoch_one() {
+    let local = DeviceIdentity::generate();
+    let peer = DeviceIdentity::generate();
+    let recovery = recovery_key();
+    let (chain, ring) = chain_with_two_devices(&local, &peer, &recovery);
+    let rotated = rotate_content_key(&chain, &ring, &local, &recovery, vec![member(&local)])
+        .expect("rotate epoch");
+
+    // Offering only the newest manifest is not a verifiable chain.
+    let err = adopt_epoch_state(
+        &local,
+        vec![rotated.active_manifest().expect("manifest").clone()],
+        Some(&chain),
+        Some(&ring),
+    )
+    .expect_err("a chain must start at epoch 1");
+    assert!(matches!(
+        err,
+        EpochError::NonSequentialEpoch {
+            expected: 1,
+            found: 3
+        }
+    ));
+}
+
+#[test]
+fn device_list_rows_are_pruned_to_the_epoch_members() {
+    use rua_sync::device_list::{retain_epoch_members, DeviceEntry, DeviceList};
+
+    let entry = |id: u8| DeviceEntry {
+        device_id: [id; 8],
+        public_key: [id; 32],
+        label: String::new(),
+        friendly_name: String::new(),
+        added_at_ms: 1,
+        last_seen_ms: 0,
+        direct_addrs: Vec::new(),
+    };
+    let mut list = DeviceList {
+        devices: vec![entry(1), entry(2), entry(3)],
+        ..Default::default()
+    };
+
+    let removed = retain_epoch_members(&mut list, [1; 8], &[[1; 8], [2; 8]]);
+    assert_eq!(removed, 1);
+    assert_eq!(
+        list.devices
+            .iter()
+            .map(|d| d.device_id[0])
+            .collect::<Vec<_>>(),
+        vec![1, 2]
+    );
 }

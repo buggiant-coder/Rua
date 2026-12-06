@@ -349,6 +349,62 @@ async fn debounce(
     }
 }
 
+/// Membership snapshot used to decide whether an inbound entry is acceptable.
+///
+/// The epoch chain is the authority while it exists. Legacy networks that
+/// predate epochs fall back to the Device List projection; `Unknown` accepts
+/// everything so an uncredentialed network keeps working exactly as before.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct InboundMembership {
+    members: Option<std::collections::BTreeSet<[u8; 8]>>,
+}
+
+impl InboundMembership {
+    pub fn unknown() -> Self {
+        Self { members: None }
+    }
+
+    pub fn from_device_ids<I>(device_ids: I) -> Self
+    where
+        I: IntoIterator<Item = [u8; 8]>,
+    {
+        Self {
+            members: Some(device_ids.into_iter().collect()),
+        }
+    }
+
+    pub fn from_device_list(list: &crate::device_list::DeviceList) -> Self {
+        Self::from_device_ids(list.devices.iter().map(|entry| entry.device_id))
+    }
+
+    pub fn is_known(&self) -> bool {
+        self.members.is_some()
+    }
+
+    /// The Device id encoded in the signed entry author: the first 8 bytes of
+    /// the author's public key.
+    pub fn author_device_id(author: AuthorId) -> [u8; 8] {
+        let mut device_id = [0u8; 8];
+        device_id.copy_from_slice(&author.as_bytes()[..8]);
+        device_id
+    }
+
+    /// Accept an inbound entry only when its signed author is a current member.
+    pub fn allows(&self, author: AuthorId) -> bool {
+        match &self.members {
+            None => true,
+            Some(members) => members.contains(&Self::author_device_id(author)),
+        }
+    }
+
+    /// Whether a recovered change's claimed writer matches the signed author at
+    /// all. A change may legitimately describe another Device (for example a
+    /// removal fact), so membership is decided from the author, not this field.
+    pub fn author_device_id_hex(author: AuthorId) -> String {
+        hex::encode(Self::author_device_id(author))
+    }
+}
+
 pub fn push_unique_entry_ref(pending: &mut Vec<InboundEntryRef>, entry: InboundEntryRef) {
     if pending.iter().any(|existing| existing == &entry) {
         return;

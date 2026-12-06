@@ -17,6 +17,7 @@ use rua_server::endpoints::sync::router as sync_router;
 use rua_server::endpoints::sync_devices::router as devices_router;
 use rua_server::AppState;
 use rua_sync::device_list::{DeviceEntry, DeviceList};
+use rua_sync::identity::DeviceIdentity;
 
 #[derive(Debug)]
 struct EchoDeviceSessionHandler;
@@ -239,12 +240,30 @@ async fn collect_v4_changes(state: &AppState) -> Vec<rua_sync::opaque_replica_lo
         .as_ref()
         .expect("device")
         .clone();
-    let log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
-        sync_doc.clone(),
-        device.to_iroh_author(),
-        state.active_sync_key().expect("active sync key"),
-        blobs_store,
-    );
+    // Read with the active key first, then each retired epoch key: a test that
+    // seeds a device group after startup leaves older entries on epoch 1.
+    let mut sync_keys = vec![state.active_sync_key().expect("active sync key")];
+    if let Ok(Some(ring)) =
+        rua_sync::control_store::SyncControlStore::from_sync_dir(state.rua_root.join("sync"))
+            .read_content_key_ring()
+    {
+        for epoch in ring.retired_epochs() {
+            if let Some(key) = ring.key_for_epoch(epoch) {
+                sync_keys.push(rua_sync::crypto::SyncKey::from_content_key(key));
+            }
+        }
+    }
+    let logs: Vec<_> = sync_keys
+        .into_iter()
+        .map(|sync_key| {
+            rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
+                sync_doc.clone(),
+                device.to_iroh_author(),
+                sync_key,
+                blobs_store.clone(),
+            )
+        })
+        .collect();
 
     let entries = sync_doc
         .get_many(iroh_docs::store::Query::all().build())
@@ -255,12 +274,11 @@ async fn collect_v4_changes(state: &AppState) -> Vec<rua_sync::opaque_replica_lo
         .expect("Replica Log entries");
     let mut changes = Vec::new();
     for entry in entries {
-        if let Some(frame) = log
-            .read_frame(entry.author(), entry.key())
-            .await
-            .expect("read sync frame")
-        {
-            changes.extend(frame.into_changes());
+        for log in &logs {
+            if let Ok(Some(frame)) = log.read_frame(entry.author(), entry.key()).await {
+                changes.extend(frame.into_changes());
+                break;
+            }
         }
     }
     changes
@@ -839,18 +857,9 @@ async fn remove_device_updates_local_device_list_and_publishes_tombstone() {
             sample_device(2, "old-phone"),
         ],
     );
+    seed_group_from_device_list(&state, TEST_GROUP_PASSWORD);
 
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/sync/devices/remove")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"device_id":"0202020202020202"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let resp = remove_device_request(&app, "0202020202020202", TEST_GROUP_PASSWORD).await;
 
     assert_eq!(resp.status(), StatusCode::OK);
     let body = json_body(resp).await;
@@ -940,6 +949,7 @@ async fn remove_device_closes_the_shared_session_and_prevents_new_streams() {
         direct_addrs: endpoint_direct_addrs(remote_runtime.endpoint()),
     };
     seed_device_list(tmp.path(), vec![local_device, remote_entry]);
+    seed_group_from_device_list(&state, TEST_GROUP_PASSWORD);
 
     let response = local_runtime
         .session_manager()
@@ -984,19 +994,7 @@ async fn remove_device_closes_the_shared_session_and_prevents_new_streams() {
         None => assert!(remote_device["session_rtt_ms"].is_null()),
     }
 
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/sync/devices/remove")
-                .header("content-type", "application/json")
-                .body(Body::from(
-                    serde_json::json!({ "device_id": remote_device_id }).to_string(),
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let resp = remove_device_request(&app, &remote_device_id, TEST_GROUP_PASSWORD).await;
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(local_runtime.connectivity().is_empty());
 
@@ -1045,18 +1043,9 @@ async fn remove_device_keeps_unreachable_devices_and_publishes_removed_device_to
             sample_device_with_public_key(4, local_public_key, "offline-tablet"),
         ],
     );
+    seed_group_from_device_list(&state, TEST_GROUP_PASSWORD);
 
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/sync/devices/remove")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"device_id":"0202020202020202"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let resp = remove_device_request(&app, "0202020202020202", TEST_GROUP_PASSWORD).await;
 
     assert_eq!(resp.status(), StatusCode::OK);
     let body = json_body(resp).await;
@@ -1210,18 +1199,9 @@ async fn remove_device_publishes_device_list_tombstone() {
             sample_device(2, "old-phone"),
         ],
     );
+    seed_group_from_device_list(&state, TEST_GROUP_PASSWORD);
 
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/sync/devices/remove")
-                .header("content-type", "application/json")
-                .body(Body::from(r#"{"device_id":"0202020202020202"}"#))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let resp = remove_device_request(&app, "0202020202020202", TEST_GROUP_PASSWORD).await;
 
     assert_eq!(resp.status(), StatusCode::OK);
     let changes = collect_v4_changes(&state).await;
@@ -1234,6 +1214,94 @@ async fn remove_device_publishes_device_list_tombstone() {
         remove_change.is_some_and(|change| change.payload["device_id"] == "0202020202020202"),
         "device removal must append a device_list tombstone for explicit iroh-docs fanout; got {changes:#?}"
     );
+}
+
+/// Give an already-seeded Device List a device group whose active epoch lists
+/// exactly those rows (plus the local Device).
+fn seed_group_from_device_list(state: &AppState, password: &str) -> ed25519_dalek::SigningKey {
+    use rua_sync::crypto::ContentKey;
+    use rua_sync::device_group_credential::validate_new_credential_with_salt;
+    use rua_sync::network_epoch::{
+        seal_content_key_for_member, ContentKeyRing, EpochChain, EpochMember, EpochSigner,
+        NetworkEpochManifest,
+    };
+
+    let sync_dir = state.rua_root.join("sync");
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    let device_list = store.read_device_list().expect("read seeded device list");
+    let local_device = state
+        .sync_device
+        .read()
+        .unwrap()
+        .as_ref()
+        .expect("local device")
+        .clone();
+    let local_id = local_device.device_id_short();
+    let mut members = vec![EpochMember::from_identity(&local_device)];
+    for entry in &device_list.devices {
+        if entry.device_id == local_id {
+            continue;
+        }
+        // The epoch only needs a non-empty X25519 key to seal a grant; the test
+        // never opens this Device's grant.
+        let mut x25519 = [0u8; 32];
+        x25519[..8].copy_from_slice(&entry.device_id);
+        x25519[8..].copy_from_slice(&entry.public_key[..24]);
+        if x25519 == [0u8; 32] {
+            x25519 = [1u8; 32];
+        }
+        members.push(EpochMember::new(entry.device_id, entry.public_key, x25519));
+    }
+
+    let validated =
+        validate_new_credential_with_salt("Test Group", password, password, cheap_kdf(), [4u8; 16])
+            .expect("valid credential");
+    let mut root = NetworkEpochManifest::root(
+        members[0].clone(),
+        validated.recovery_public_key(),
+        hex::encode(validated.salt),
+        validated.kdf,
+    );
+    root.sign(EpochSigner::Device(local_id), &local_device.signing_key())
+        .expect("sign root");
+    root.sign(EpochSigner::Recovery, &validated.recovery_signing_key)
+        .expect("sign root recovery");
+    let mut chain = EpochChain::new(root);
+    let mut ring = ContentKeyRing::generate_root();
+    if members.len() > 1 {
+        let mut next = chain
+            .active()
+            .expect("root")
+            .next(members)
+            .expect("epoch 2");
+        let key = ContentKey::generate();
+        let grants = next
+            .members
+            .clone()
+            .iter()
+            .map(|member| {
+                seal_content_key_for_member(&key, next.epoch, member, &local_device.x25519_secret())
+                    .expect("seal grant")
+            })
+            .collect();
+        next = next.with_grants(grants);
+        next.sign(EpochSigner::Device(local_id), &local_device.signing_key())
+            .expect("sign epoch");
+        next.sign(EpochSigner::Recovery, &validated.recovery_signing_key)
+            .expect("sign epoch recovery");
+        let epoch = next.epoch;
+        chain.push(next).expect("append epoch");
+        ring.advance(epoch, key).expect("advance ring");
+    }
+    store
+        .write_device_group(&validated.metadata(1))
+        .expect("write group");
+    store.write_epoch_chain(&chain).expect("write chain");
+    store.write_content_key_ring(&ring).expect("write ring");
+    if let Some(key) = ring.active_sync_key() {
+        *state.sync_key_cell.write().unwrap() = Some(key);
+    }
+    validated.recovery_signing_key
 }
 
 fn sample_device(id_byte: u8, friendly_name: &str) -> DeviceEntry {
@@ -1587,6 +1655,7 @@ async fn remove_device_releases_presence_demand_and_lease() {
         tmp.path(),
         vec![local_device_entry(&state, "desktop"), peer],
     );
+    seed_group_from_device_list(&state, TEST_GROUP_PASSWORD);
     state.device_presence.set_global_presence(true).await;
     state
         .device_presence
@@ -1600,17 +1669,7 @@ async fn remove_device_releases_presence_demand_and_lease() {
         .expect("picker lease");
     wait_for_presence_interest(&state, &peer_id).await;
 
-    let resp = app
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/api/sync/devices/remove")
-                .header("content-type", "application/json")
-                .body(Body::from(format!(r#"{{"device_id":"{peer_id}"}}"#)))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
+    let resp = remove_device_request(&app, &peer_id, TEST_GROUP_PASSWORD).await;
     assert_eq!(resp.status(), StatusCode::OK);
 
     let diagnostics = state.device_presence.diagnostics();
@@ -1689,4 +1748,566 @@ async fn revoked_device_status_releases_presence_demand() {
     let diagnostics = state.device_presence.diagnostics();
     assert!(diagnostics.interests.is_empty(), "{diagnostics:?}");
     assert!(diagnostics.desired_peers.is_empty(), "{diagnostics:?}");
+}
+
+// ---------------------------------------------------------------------------
+// Device removal = Content Key rotation
+// ---------------------------------------------------------------------------
+
+const TEST_GROUP_PASSWORD: &str = "correct horse battery staple removal";
+
+fn cheap_kdf() -> rua_sync::device_group_credential::Argon2KdfParams {
+    rua_sync::device_group_credential::Argon2KdfParams {
+        m_cost_kib: 8,
+        t_cost: 1,
+        p_cost: 1,
+    }
+}
+
+fn device_entry_for(identity: &DeviceIdentity) -> DeviceEntry {
+    DeviceEntry {
+        device_id: identity.device_id_short(),
+        public_key: *identity.public_key().as_bytes(),
+        label: "test".to_string(),
+        friendly_name: hex::encode(identity.device_id_short()),
+        added_at_ms: 1_000,
+        last_seen_ms: 1_000,
+        direct_addrs: Vec::new(),
+    }
+}
+
+/// Give the local Device a real device group credential plus one epoch per peer.
+///
+/// Joining reuses `authorize_member_join`, so the fixture exercises the same
+/// sealed-grant path production pairing uses.
+fn seed_credentialed_group(
+    state: &AppState,
+    peers: &[&DeviceIdentity],
+    password: &str,
+) -> ed25519_dalek::SigningKey {
+    use rua_sync::device_group_credential::validate_new_credential_with_salt;
+    use rua_sync::network_epoch::{
+        ContentKeyRing, EpochChain, EpochMember, EpochSigner, NetworkEpochManifest,
+    };
+
+    let sync_dir = state.rua_root.join("sync");
+    std::fs::create_dir_all(&sync_dir).expect("sync dir");
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    let validated =
+        validate_new_credential_with_salt("Test Group", password, password, cheap_kdf(), [3u8; 16])
+            .expect("valid credential");
+    let local_device = state
+        .sync_device
+        .read()
+        .unwrap()
+        .as_ref()
+        .expect("local device")
+        .clone();
+
+    let mut manifest = NetworkEpochManifest::root(
+        EpochMember::from_identity(&local_device),
+        validated.recovery_public_key(),
+        hex::encode(validated.salt),
+        validated.kdf,
+    );
+    manifest
+        .sign(
+            EpochSigner::Device(local_device.device_id_short()),
+            &local_device.signing_key(),
+        )
+        .expect("sign root");
+    manifest
+        .sign(EpochSigner::Recovery, &validated.recovery_signing_key)
+        .expect("sign root recovery");
+    let chain = EpochChain::new(manifest);
+    chain.verify().expect("root chain verifies");
+    store.write_device_group(&validated.metadata(1)).ok();
+    store.write_epoch_chain(&chain).expect("write chain");
+    store
+        .write_content_key_ring(&ContentKeyRing::generate_root())
+        .expect("write ring");
+
+    let mut device_list = DeviceList::new();
+    device_list.add_device(device_entry_for(&local_device));
+    for peer in peers {
+        device_list.add_device(device_entry_for(peer));
+    }
+    store.write_device_list(&device_list).expect("write list");
+
+    for peer in peers {
+        let epoch_state = rua_sync::pairing_orchestrator::authorize_member_join(
+            &sync_dir,
+            &local_device,
+            password,
+            &device_entry_for(peer),
+            *peer.x25519_public_key().as_bytes(),
+        )
+        .expect("peer joins through a sealed grant");
+        rua_sync::pairing_orchestrator::persist_epoch_state(&sync_dir, &epoch_state)
+            .expect("persist joined epoch");
+    }
+
+    if let Some(key) = store.read_active_sync_key().expect("active sync key") {
+        *state.sync_key_cell.write().unwrap() = Some(key);
+    }
+    validated.recovery_signing_key
+}
+
+async fn remove_device_request(
+    app: &Router,
+    device_id: &str,
+    password: &str,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sync/devices/remove")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "device_id": device_id,
+                        "password": password,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remove_device_without_a_device_group_is_refused() {
+    let (app, tmp, state) = build_sync_enabled_app();
+    seed_device_list(
+        tmp.path(),
+        vec![
+            local_device_entry(&state, "desktop"),
+            sample_device(2, "old-phone"),
+        ],
+    );
+
+    let resp = remove_device_request(&app, "0202020202020202", TEST_GROUP_PASSWORD).await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::CONFLICT,
+        "removal must not silently fall back to a credential-free delete"
+    );
+    assert_eq!(read_device_list(tmp.path()).devices.len(), 2);
+    assert!(
+        rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"))
+            .read_epoch_chain()
+            .expect("read chain")
+            .is_none()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remove_device_requires_the_password_and_rotates_the_content_key() {
+    use rua_sync::network_epoch::ROOT_EPOCH;
+
+    let (app, tmp, state) = build_sync_enabled_app();
+    let peer_a = DeviceIdentity::generate();
+    let peer_b = DeviceIdentity::generate();
+    let _recovery = seed_credentialed_group(&state, &[&peer_a, &peer_b], TEST_GROUP_PASSWORD);
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"));
+
+    let before_chain = store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+    assert_eq!(before_chain.active_epoch().expect("epoch"), 3);
+    let before_ring = store
+        .read_content_key_ring()
+        .expect("read ring")
+        .expect("ring");
+    let retired_key = before_ring.key_for_epoch(2).cloned().expect("epoch 2 key");
+    let target = hex::encode(peer_a.device_id_short());
+
+    // Wrong password: no epoch, no Device List change.
+    let resp = remove_device_request(&app, &target, "definitely not the password").await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        store
+            .read_epoch_chain()
+            .expect("read chain")
+            .expect("chain")
+            .active_epoch()
+            .expect("epoch"),
+        3
+    );
+    assert_eq!(read_device_list(tmp.path()).devices.len(), 3);
+
+    // Missing password is rejected too.
+    let resp = remove_device_request(&app, &target, "").await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(read_device_list(tmp.path()).devices.len(), 3);
+
+    // Correct password appends an epoch that omits the removed Device.
+    let resp = remove_device_request(&app, &target, TEST_GROUP_PASSWORD).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    assert_eq!(body["removed"], true);
+    assert_eq!(body["revoked"], true);
+    assert_eq!(body["rotated_epoch"], 4);
+
+    let after_chain = store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+    after_chain
+        .verify()
+        .expect("rotated chain verifies from root");
+    assert_eq!(after_chain.active_epoch().expect("epoch"), 4);
+    let active = after_chain.active().expect("active manifest");
+    let local_id = state
+        .sync_device
+        .read()
+        .unwrap()
+        .as_ref()
+        .expect("local device")
+        .device_id_short();
+    assert!(active
+        .members
+        .iter()
+        .all(|member| member.device_id != peer_a.device_id_short()));
+    assert!(active
+        .members
+        .iter()
+        .any(|member| member.device_id == peer_b.device_id_short()));
+    assert!(active.grant_for(&peer_a.device_id_short()).is_none());
+    assert!(active.grant_for(&local_id).is_some());
+
+    let after_ring = store
+        .read_content_key_ring()
+        .expect("read ring")
+        .expect("ring");
+    assert_eq!(after_ring.active_epoch(), 4);
+    assert_eq!(
+        after_ring.key_for_epoch(2),
+        Some(&retired_key),
+        "retired Content Keys must survive rotation so history stays readable"
+    );
+    assert_eq!(
+        after_ring.retired_epochs().collect::<Vec<_>>(),
+        vec![ROOT_EPOCH, 2, 3]
+    );
+    assert_ne!(
+        after_ring.active_content_key(),
+        Some(&retired_key),
+        "rotation must change the active Content Key"
+    );
+
+    let device_list = read_device_list(tmp.path());
+    assert_eq!(device_list.devices.len(), 2);
+    assert!(!device_list.contains_device(&peer_a.device_id_short()));
+    assert!(device_list.contains_device(&local_id));
+}
+
+async fn append_change_as_author(
+    doc: &iroh_docs::api::Doc,
+    blobs: &rua_sync::endpoint::BlobsApiStore,
+    sync_key: &rua_sync::crypto::SyncKey,
+    author: iroh_docs::AuthorId,
+    change: &rua_sync::opaque_replica_log::SyncChange,
+) {
+    let key = rua_sync::crypto::hmac_key(
+        sync_key,
+        &format!("{}\0{}", change.domain, change.record_id),
+    );
+    let plaintext = serde_json::to_vec(change).expect("serialize change");
+    let encrypted =
+        rua_sync::crypto::symmetric_encrypt(&plaintext, sync_key).expect("encrypt change");
+    let size = encrypted.len();
+    let tag = blobs
+        .add_bytes(Bytes::from(encrypted))
+        .await
+        .expect("store encrypted payload");
+    doc.set_hash(author, Bytes::from(key), tag.hash, size as u64)
+        .await
+        .expect("append replica entry");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn inbound_apply_drops_removed_members_and_reads_lagging_epoch_entries() {
+    let (_app, tmp, state) = build_sync_enabled_app();
+    let member = DeviceIdentity::generate();
+    let outsider = DeviceIdentity::generate();
+    seed_credentialed_group(&state, &[&member], TEST_GROUP_PASSWORD);
+    state
+        .ensure_device_network_runtime()
+        .await
+        .expect("start Device Network Runtime");
+    state
+        .ensure_sync_runtime_active()
+        .await
+        .expect("start Sync Runtime");
+
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"));
+    let ring = store
+        .read_content_key_ring()
+        .expect("read ring")
+        .expect("ring");
+    let active_sync_key = ring.active_sync_key().expect("active key");
+    let retired_sync_key =
+        rua_sync::crypto::SyncKey::from_content_key(ring.key_for_epoch(2).expect("epoch 2 key"));
+
+    let (doc, docs, blobs) = {
+        let guard = state.sync_node.lock().await;
+        let node = guard.as_ref().expect("sync node");
+        (
+            node.doc().clone(),
+            node.docs().clone(),
+            node.blobs_store().clone(),
+        )
+    };
+    // Direct test writes must register the remote authors, mirroring how a real
+    // SyncNode imports the remote author when its entries replicate.
+    docs.author_import(member.to_iroh_author())
+        .await
+        .expect("import member author");
+    docs.author_import(outsider.to_iroh_author())
+        .await
+        .expect("import outsider author");
+
+    // A member that has not adopted the newest epoch yet writes under epoch 2.
+    let lagging_change = rua_sync::prompt_adapter::PromptLibrarySyncAdapter::upsert_change(
+        "lagging-op",
+        "lagging.md",
+        "written by a lagging but legitimate member",
+        hex::encode(member.device_id_short()),
+        rua_sync::hlc::HlcTimestamp {
+            wall_ms: 10,
+            counter: 0,
+            device_id: member.device_id_short(),
+        },
+    );
+    append_change_as_author(
+        &doc,
+        &blobs,
+        &retired_sync_key,
+        member.to_iroh_author().id(),
+        &lagging_change,
+    )
+    .await;
+
+    // A Device outside the epoch writes under the current key.
+    let outsider_change = rua_sync::prompt_adapter::PromptLibrarySyncAdapter::upsert_change(
+        "outsider-op",
+        "outsider.md",
+        "must never apply",
+        hex::encode(outsider.device_id_short()),
+        rua_sync::hlc::HlcTimestamp {
+            wall_ms: 11,
+            counter: 0,
+            device_id: outsider.device_id_short(),
+        },
+    );
+    append_change_as_author(
+        &doc,
+        &blobs,
+        &active_sync_key,
+        outsider.to_iroh_author().id(),
+        &outsider_change,
+    )
+    .await;
+
+    state
+        .repair_scan_and_drain_sync_inbox()
+        .await
+        .expect("drain accepts the lagging member and rejects the outsider");
+
+    assert_eq!(
+        std::fs::read_to_string(state.rua_root.join("prompt_library/lagging.md"))
+            .expect("lagging member's old-epoch entry must apply"),
+        "written by a lagging but legitimate member"
+    );
+    assert!(
+        !state.rua_root.join("prompt_library/outsider.md").exists(),
+        "entries from a removed member must be discarded before they land"
+    );
+
+    state.clear_sync_node().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn removed_device_disables_sync_but_keeps_domain_data() {
+    use rua_sync::network_epoch::publish_epoch_manifest;
+
+    // Build the device group on the "removing" Device.
+    let (app, tmp, owner) = build_sync_enabled_app();
+    let removed = DeviceIdentity::generate();
+    seed_credentialed_group(&owner, &[&removed], TEST_GROUP_PASSWORD);
+    let network = owner
+        .sync_network_secret
+        .read()
+        .unwrap()
+        .as_ref()
+        .expect("network secret")
+        .to_bytes();
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"));
+    let old_chain = store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+    let old_ring = store
+        .read_content_key_ring()
+        .expect("read ring")
+        .expect("ring");
+
+    // Give the removed Device its own AppState on the same network.
+    let removed_tmp = TempDir::new().expect("removed tempdir");
+    std::fs::create_dir_all(removed_tmp.path().join("agents/default")).expect("seed dir");
+    std::fs::create_dir_all(removed_tmp.path().join("prompt_library")).expect("domain data dir");
+    std::fs::write(
+        removed_tmp.path().join("prompt_library/kept.md"),
+        "domain data survives removal",
+    )
+    .expect("write domain data");
+    let removed_sync_dir = removed_tmp.path().join("sync");
+    std::fs::create_dir_all(&removed_sync_dir).expect("removed sync dir");
+    std::fs::write(removed_sync_dir.join("enabled"), "true").expect("enabled");
+    rua_sync::identity::NetworkSecret::from_bytes(&network)
+        .save(&removed_sync_dir)
+        .expect("save network secret");
+    std::fs::write(
+        removed_tmp.path().join("device_identity.json"),
+        serde_json::to_vec_pretty(&removed).expect("serialize removed identity"),
+    )
+    .expect("write removed identity");
+    let removed_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&removed_sync_dir);
+    removed_store
+        .write_device_group(
+            &store
+                .read_device_group()
+                .expect("read group")
+                .expect("group"),
+        )
+        .expect("write removed group");
+    removed_store
+        .write_epoch_chain(&old_chain)
+        .expect("write removed chain");
+    removed_store
+        .write_content_key_ring(&old_ring)
+        .expect("write removed ring");
+    let mut removed_list = DeviceList::new();
+    removed_list.add_device(device_entry_for(&removed));
+    removed_store
+        .write_device_list(&removed_list)
+        .expect("write removed list");
+
+    // Rotate on the owner and publish the new manifest.
+    let resp = remove_device_request(
+        &app,
+        &hex::encode(removed.device_id_short()),
+        TEST_GROUP_PASSWORD,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let rotated = store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+    assert_eq!(rotated.active_epoch().expect("epoch"), 3);
+    let rotated_manifest = rotated.active().expect("manifest").clone();
+
+    let removed_state = AppState::from_tempdir(
+        removed_tmp.path().to_path_buf(),
+        rua_server::ServerProfile::Test,
+    );
+    assert!(removed_state
+        .sync_enabled
+        .load(std::sync::atomic::Ordering::SeqCst));
+    removed_state
+        .ensure_device_network_runtime()
+        .await
+        .expect("start removed Device runtime");
+    removed_state
+        .ensure_sync_runtime_active()
+        .await
+        .expect("start removed Device sync runtime");
+    let removed_network_secret = rua_sync::identity::NetworkSecret::load(&removed_sync_dir)
+        .expect("load secret")
+        .expect("secret");
+    let removed_namespace = *removed_network_secret.namespace_id().as_bytes();
+    let (removed_doc, removed_blobs) = {
+        let guard = removed_state.sync_node.lock().await;
+        let node = guard.as_ref().expect("removed sync node");
+        (node.doc().clone(), node.blobs_store().clone())
+    };
+    for manifest in old_chain
+        .manifests
+        .iter()
+        .chain(std::iter::once(&rotated_manifest))
+    {
+        let log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
+            removed_doc.clone(),
+            removed.to_iroh_author(),
+            removed_store
+                .read_active_sync_key()
+                .expect("removed active key")
+                .expect("removed key"),
+            removed_blobs.clone(),
+        );
+        publish_epoch_manifest(&log, &removed_namespace, manifest)
+            .await
+            .expect("publish manifest into removed Device doc");
+    }
+
+    // The removed Device adopts the chain, sees it is not a member, and runs
+    // the disable teardown.
+    removed_state
+        .repair_scan_and_drain_sync_inbox()
+        .await
+        .expect("removed Device drain");
+
+    // `disable_sync` flips the enabled flag before it clears persisted state,
+    // so wait for the whole teardown, not just the flag.
+    let mut disabled = false;
+    for _ in 0..200 {
+        let cleared = removed_store
+            .read_epoch_chain()
+            .expect("chain read")
+            .is_none();
+        if cleared
+            && !removed_state
+                .sync_enabled
+                .load(std::sync::atomic::Ordering::SeqCst)
+        {
+            disabled = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        disabled,
+        "removed Device must stop syncing and clear epoch state"
+    );
+    assert!(
+        removed_store
+            .read_epoch_chain()
+            .expect("chain read")
+            .is_none(),
+        "removed Device clears its epoch state"
+    );
+    assert!(
+        removed_store
+            .read_content_key_ring()
+            .expect("ring read")
+            .is_none(),
+        "removed Device drops Content Keys"
+    );
+    assert_eq!(
+        read_device_list(removed_tmp.path()).devices.len(),
+        1,
+        "only the local Device row survives"
+    );
+    assert_eq!(
+        std::fs::read_to_string(removed_tmp.path().join("prompt_library/kept.md"))
+            .expect("domain data must survive"),
+        "domain data survives removal"
+    );
+
+    owner.clear_sync_node().await;
 }
