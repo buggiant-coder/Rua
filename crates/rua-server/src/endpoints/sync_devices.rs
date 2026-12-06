@@ -15,6 +15,7 @@ pub fn router() -> Router<AppState> {
         .route("/sync/devices", get(list_devices))
         .route("/sync/devices/activity", get(device_activity))
         .route("/sync/devices/remove", post(remove_device))
+        .route("/sync/devices/leave", post(leave_device))
         .route("/sync/devices/rename", post(rename_device))
         .route("/sync/devices/status", get(device_status))
 }
@@ -356,6 +357,167 @@ async fn remove_device(
         "epoch_publication_status": format!("{:?}", epoch_publication.status),
     });
     (StatusCode::OK, Json(resp)).into_response()
+}
+
+#[derive(Deserialize)]
+struct LeaveGroupRequest {
+    /// Device group password. Leaving appends an epoch signed by the Recovery
+    /// key derived from this password.
+    #[serde(default)]
+    password: String,
+}
+
+#[derive(Serialize)]
+struct LeaveGroupResponse {
+    left: bool,
+    rotated_epoch: u64,
+    members_remaining: usize,
+    epoch_publication_status: String,
+}
+
+/// Voluntarily leave the device group.
+///
+/// This Device appends one epoch that no longer lists itself, seals the new
+/// Content Key for every remaining member, publishes it, nudges the remaining
+/// peers, and only then drops its own namespace and keys. Remaining Devices
+/// adopt the epoch on their next sync without any manual action.
+async fn leave_device(
+    state: axum::extract::State<AppState>,
+    Json(body): Json<LeaveGroupRequest>,
+) -> Response {
+    use rua_sync::network_reset::LeaveError;
+
+    if let Some(r) = require_sync_enabled(&state) {
+        return r;
+    }
+
+    let local_device = state
+        .sync_device
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().cloned());
+    let Some(local_device) = local_device else {
+        return ApiError::Internal("local Device identity is unavailable".into()).into_response();
+    };
+
+    let sync_dir = state.rua_root.join("sync");
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    let device_group = match store.read_device_group() {
+        Ok(Some(group)) => group,
+        Ok(None) => {
+            return ApiError::Conflict(
+                "device group credential is missing; create a device group before leaving".into(),
+            )
+            .into_response()
+        }
+        Err(error) => {
+            return ApiError::Internal(format!("read device group credential: {error}"))
+                .into_response()
+        }
+    };
+    let chain = match store.read_epoch_chain() {
+        Ok(Some(chain)) => chain,
+        Ok(None) => {
+            return ApiError::Conflict(
+                "epoch chain is missing; create a device group before leaving".into(),
+            )
+            .into_response()
+        }
+        Err(error) => return ApiError::Internal(format!("read epoch chain: {error}")).into_response(),
+    };
+    if let Err(error) = chain.verify() {
+        return ApiError::Internal(format!("epoch chain is invalid: {error}")).into_response();
+    }
+    let ring = match store.read_content_key_ring() {
+        Ok(Some(ring)) => ring,
+        Ok(None) => {
+            return ApiError::Conflict("Content Key ring is missing".into()).into_response()
+        }
+        Err(error) => {
+            return ApiError::Internal(format!("read Content Key ring: {error}")).into_response()
+        }
+    };
+
+    let password = body.password;
+    let leaving = tokio::task::spawn_blocking(move || {
+        rua_sync::network_reset::plan_leave_group(
+            &chain,
+            &ring,
+            &local_device,
+            &device_group,
+            &password,
+        )
+    })
+    .await;
+    let leaving = match leaving {
+        Ok(Ok(leaving)) => leaving,
+        Ok(Err(LeaveError::WrongPassword)) => {
+            return ApiError::Forbidden("device group password is incorrect".into()).into_response()
+        }
+        Ok(Err(LeaveError::LastMember)) => {
+            return ApiError::Conflict(
+                "cannot leave a device group where this is the only Device".into(),
+            )
+            .into_response()
+        }
+        Ok(Err(error)) => {
+            return ApiError::Internal(format!("prepare leave epoch: {error}")).into_response()
+        }
+        Err(error) => {
+            return ApiError::Internal(format!("prepare leave epoch: {error}")).into_response()
+        }
+    };
+
+    let rotated_epoch = leaving.active_epoch();
+    let members_remaining = leaving.remaining_members().len();
+    let Some(manifest) = leaving.active_manifest().cloned() else {
+        return ApiError::Internal("leave epoch has no active manifest".into()).into_response();
+    };
+
+    // Publish while the old namespace is still bound; the new epoch is the last
+    // thing this Device writes into it.
+    let publication = crate::sync_publication::publish_epoch_manifest(&state, &manifest).await;
+    if publication.appended == 0 {
+        return ApiError::Internal(format!(
+            "failed to publish the leave epoch: {}",
+            publication.errors.join("; ")
+        ))
+        .into_response();
+    }
+
+    // Push to every remaining Device now: this Device stops serving the
+    // namespace immediately after this handler returns.
+    match tokio::time::timeout(
+        std::time::Duration::from_secs(15),
+        crate::sync_cycle::run_sync_cycle_to_all_device_list_peers(&state.sync_node, &sync_dir),
+    )
+    .await
+    {
+        Ok(Ok(result)) => tracing::info!(
+            attempted = result.attempted,
+            succeeded = result.succeeded,
+            "[sync] leave epoch pushed to remaining peers"
+        ),
+        Ok(Err(error)) => tracing::warn!(%error, "[sync] leave epoch push failed"),
+        Err(_) => tracing::warn!("[sync] leave epoch push timed out"),
+    }
+
+    // Drop the old namespace, secret, chain, and Content Keys. Domain data and
+    // the local Device row stay.
+    if let Err(error) = crate::endpoints::sync::disable_sync_without_self_removal(&state).await {
+        return ApiError::Internal(format!("tear down local sync state: {error}")).into_response();
+    }
+
+    (
+        StatusCode::OK,
+        Json(LeaveGroupResponse {
+            left: true,
+            rotated_epoch,
+            members_remaining,
+            epoch_publication_status: format!("{:?}", publication.status),
+        }),
+    )
+        .into_response()
 }
 
 fn file_contains_device(

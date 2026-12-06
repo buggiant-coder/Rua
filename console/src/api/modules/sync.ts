@@ -218,6 +218,18 @@ export const devicesApi = {
     return res.json();
   },
 
+  leaveGroup: async (password: string): Promise<SyncLeaveGroupResponse> => {
+    const res = await fetch(getApiUrl("/sync/devices/leave"), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ password }),
+    });
+    if (!res.ok) {
+      throw await readPresenceLeaseError(res, "Failed to leave device group");
+    }
+    return res.json();
+  },
+
   getDeviceStatus: async (): Promise<DeviceStatusResponse> => {
     const res = await fetch(getApiUrl("/sync/devices/status"), {
       headers: authHeaders(),
@@ -316,6 +328,23 @@ export interface SyncCreateNetworkResponse {
 
 export interface SyncDisableResponse {
   enabled: boolean;
+}
+
+export interface SyncResetNetworkResponse {
+  reset: boolean;
+  enabled: boolean;
+  namespace_id: string;
+  active_epoch: number;
+  device_group?: DeviceGroupInfo | null;
+  epoch_publication_status?: string;
+  full_export_exported?: boolean;
+}
+
+export interface SyncLeaveGroupResponse {
+  left: boolean;
+  rotated_epoch: number;
+  members_remaining: number;
+  epoch_publication_status?: string;
 }
 
 export type SyncPowerPolicyMode =
@@ -673,6 +702,19 @@ export const syncApi = {
     });
     if (!res.ok)
       throw await readSyncError(res, "Failed to create sync network");
+    return res.json();
+  },
+
+  resetNetwork: async (
+    request: SyncCreateNetworkRequest,
+  ): Promise<SyncResetNetworkResponse> => {
+    const res = await fetch(getApiUrl("/sync/network/reset"), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify(request),
+    });
+    if (!res.ok)
+      throw await readSyncError(res, "Failed to reset the device group");
     return res.json();
   },
 

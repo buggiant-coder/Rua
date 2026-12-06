@@ -821,9 +821,13 @@ function estimatePasswordBits(password: string): number {
 function DeviceGroupSection({
   group,
   onCreated,
+  onGroupReset,
+  onLeft,
 }: {
   group: DeviceGroupInfo | null;
   onCreated: (group: DeviceGroupInfo) => void;
+  onGroupReset: (group: DeviceGroupInfo | null) => void;
+  onLeft: () => void;
 }) {
   const { t } = useTranslation();
   const [name, setName] = useState("");
@@ -831,6 +835,8 @@ function DeviceGroupSection({
   const [passwordConfirm, setPasswordConfirm] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [resetOpen, setResetOpen] = useState(false);
+  const [leaveOpen, setLeaveOpen] = useState(false);
 
   if (group) {
     return (
@@ -854,7 +860,31 @@ function DeviceGroupSection({
               epoch: group.active_epoch,
             })}
           </Tag>
+          <div
+            style={{
+              marginLeft: "auto",
+              display: "flex",
+              gap: "var(--space-2)",
+            }}
+          >
+            <Btn size="sm" variant="outline" onClick={() => setResetOpen(true)}>
+              {t("deviceSync.resetDeviceGroup", "Reset device group")}
+            </Btn>
+            <Btn size="sm" variant="danger" onClick={() => setLeaveOpen(true)}>
+              {t("deviceSync.leaveDeviceGroup", "Leave device group")}
+            </Btn>
+          </div>
         </div>
+        <ResetGroupModal
+          open={resetOpen}
+          onClose={() => setResetOpen(false)}
+          onReset={onGroupReset}
+        />
+        <LeaveGroupModal
+          open={leaveOpen}
+          onClose={() => setLeaveOpen(false)}
+          onLeft={onLeft}
+        />
       </section>
     );
   }
@@ -996,6 +1026,278 @@ function DeviceGroupSection({
         </div>
       </div>
     </section>
+  );
+}
+
+function ResetGroupModal({
+  open,
+  onClose,
+  onReset,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onReset: (group: DeviceGroupInfo | null) => void;
+}) {
+  const { t } = useTranslation();
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [passwordConfirm, setPasswordConfirm] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [result, setResult] = useState<DeviceGroupInfo | null>(null);
+  const [acknowledged, setAcknowledged] = useState(false);
+
+  const close = () => {
+    if (submitting) return;
+    onClose();
+    setName("");
+    setPassword("");
+    setPasswordConfirm("");
+    setError(null);
+    setResult(null);
+    setAcknowledged(false);
+  };
+
+  const canSubmit =
+    name.trim().length > 0 &&
+    password.length > 0 &&
+    password === passwordConfirm &&
+    !submitting;
+
+  const handleReset = async () => {
+    if (!canSubmit) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const response = await syncApi.resetNetwork({
+        group_name: name.trim(),
+        password,
+        password_confirm: passwordConfirm,
+      });
+      setPassword("");
+      setPasswordConfirm("");
+      onReset(response.device_group ?? null);
+      setResult(response.device_group ?? null);
+      toast.success(
+        t("deviceSync.resetComplete", "Device group reset; new keys created"),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to reset device group",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={close}
+      title={t("deviceSync.resetTitle", "Reset device group")}
+      footer={
+        result ? (
+          <Btn
+            disabled={!acknowledged}
+            onClick={close}
+            data-testid="reset-acknowledge"
+          >
+            {t("deviceSync.resetDone", "I have saved the new password")}
+          </Btn>
+        ) : (
+          <>
+            <Btn variant="outline" onClick={close} disabled={submitting}>
+              {t("common.cancel", "Cancel")}
+            </Btn>
+            <Btn
+              variant="danger"
+              loading={submitting}
+              disabled={!canSubmit}
+              onClick={() => void handleReset()}
+            >
+              {t("deviceSync.resetConfirm", "Reset and re-encrypt")}
+            </Btn>
+          </>
+        )
+      }
+    >
+      {result ? (
+        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+          <p style={{ color: "var(--text-muted)" }}>
+            {t(
+              "deviceSync.resetNewGroupHint",
+              "This Device now leads a brand-new group. Conversations, Agents, and memory are unchanged, but every other Device must join again with the new password.",
+            )}
+          </p>
+          <Tag color="success">
+            {`${result.name} · ${result.short_network_id}`}
+          </Tag>
+          <p style={{ color: "var(--danger)", fontWeight: 600 }}>
+            {t(
+              "deviceSync.resetPasswordNotStored",
+              "The new password is not stored anywhere. Save it now; it cannot be recovered.",
+            )}
+          </p>
+          <label style={{ display: "flex", gap: "var(--space-2)" }}>
+            <input
+              type="checkbox"
+              aria-label={t(
+                "deviceSync.resetAcknowledge",
+                "I have saved the new password",
+              )}
+              checked={acknowledged}
+              onChange={(e) => setAcknowledged(e.target.checked)}
+            />
+            {t("deviceSync.resetAcknowledge", "I have saved the new password")}
+          </label>
+        </div>
+      ) : (
+        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+          <p style={{ color: "var(--danger)" }}>
+            {t(
+              "deviceSync.resetWarning",
+              "Resetting replaces the namespace, password, epoch chain, and Content Keys. Every other Device is removed; local conversations, Agents, and memory are kept and re-exported under the new keys.",
+            )}
+          </p>
+          <label>
+            {t("deviceSync.groupName", "Group name")}
+            <TextInput
+              aria-label={t("deviceSync.resetGroupName", "New group name")}
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+            />
+          </label>
+          <label>
+            {t("deviceSync.groupPassword", "Password")}
+            <TextInput
+              aria-label={t("deviceSync.resetPassword", "New group password")}
+              type="password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+            />
+          </label>
+          <label>
+            {t("deviceSync.groupPasswordConfirm", "Confirm password")}
+            <TextInput
+              aria-label={t(
+                "deviceSync.resetPasswordConfirm",
+                "Confirm new password",
+              )}
+              type="password"
+              value={passwordConfirm}
+              onChange={(e) => setPasswordConfirm(e.target.value)}
+            />
+          </label>
+          {passwordConfirm.length > 0 && password !== passwordConfirm && (
+            <span role="alert" style={{ color: "var(--danger)" }}>
+              {t(
+                "deviceSync.passwordMismatch",
+                "The two passwords do not match",
+              )}
+            </span>
+          )}
+          {error && (
+            <span role="alert" style={{ color: "var(--danger)" }}>
+              {error}
+            </span>
+          )}
+        </div>
+      )}
+    </Modal>
+  );
+}
+
+function LeaveGroupModal({
+  open,
+  onClose,
+  onLeft,
+}: {
+  open: boolean;
+  onClose: () => void;
+  onLeft: () => void;
+}) {
+  const { t } = useTranslation();
+  const [password, setPassword] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const close = () => {
+    if (submitting) return;
+    onClose();
+    setPassword("");
+    setError(null);
+  };
+
+  const handleLeave = async () => {
+    if (!password || submitting) {
+      setError(
+        t(
+          "deviceSync.leavePasswordRequired",
+          "Enter the device group password to leave",
+        ),
+      );
+      return;
+    }
+    setSubmitting(true);
+    setError(null);
+    try {
+      await devicesApi.leaveGroup(password);
+      toast.success(
+        t("deviceSync.leftGroup", "Left the device group; sync is now disabled"),
+      );
+      onLeft();
+      close();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to leave device group",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <Modal
+      open={open}
+      onClose={close}
+      title={t("deviceSync.leaveTitle", "Leave device group")}
+      footer={
+        <>
+          <Btn variant="outline" onClick={close} disabled={submitting}>
+            {t("common.cancel", "Cancel")}
+          </Btn>
+          <Btn
+            variant="danger"
+            loading={submitting}
+            disabled={!password}
+            onClick={() => void handleLeave()}
+          >
+            {t("deviceSync.leaveConfirm", "Leave group")}
+          </Btn>
+        </>
+      }
+    >
+      <p style={{ marginBottom: "var(--space-3)", color: "var(--text-muted)" }}>
+        {t(
+          "deviceSync.leaveWarning",
+          "This Device sends every remaining Device a new epoch without itself, then stops syncing and deletes its local keys. Conversations, Agents, and memory stay on this Device.",
+        )}
+      </p>
+      <label>
+        {t("deviceSync.groupPassword", "Password")}
+        <TextInput
+          aria-label={t("deviceSync.leavePassword", "Device group password")}
+          type="password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+      </label>
+      {error && (
+        <span role="alert" style={{ color: "var(--danger)" }}>
+          {error}
+        </span>
+      )}
+    </Modal>
   );
 }
 
@@ -2626,6 +2928,14 @@ export default function DeviceSyncPage() {
                 <DeviceGroupSection
                   group={deviceGroup}
                   onCreated={setDeviceGroup}
+                  onGroupReset={setDeviceGroup}
+                  onLeft={() => {
+                    notifyMultiDeviceFeaturesChanged();
+                    writeCachedSyncEnabled(false);
+                    setDeviceGroup(null);
+                    setSyncEnabled(false);
+                    setStatusRefreshKey((k) => k + 1);
+                  }}
                 />
               )}
               <hr className="rua-divider" />
