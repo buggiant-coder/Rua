@@ -113,7 +113,7 @@ pub fn atomic_write_if_absent(path: &Path, data: &[u8]) -> std::io::Result<bool>
     })
 }
 
-fn atomic_write_locked(path: &Path, data: &[u8]) -> std::io::Result<()> {
+pub(crate) fn atomic_write_locked(path: &Path, data: &[u8]) -> std::io::Result<()> {
     let parent = path.parent().unwrap_or(Path::new("."));
 
     fs::create_dir_all(parent)?;

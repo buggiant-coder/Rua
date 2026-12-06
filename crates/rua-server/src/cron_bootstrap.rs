@@ -502,13 +502,7 @@ async fn load_schedulable_jobs(data_dir: &std::path::Path) -> Result<Vec<Schedul
 }
 
 fn load_user_timezone(data_dir: &std::path::Path) -> Result<String, String> {
-    Ok(
-        rua_config::loader::load_config(&data_dir.join("config.json"), data_dir)
-            .map_err(|e| e.to_string())?
-            .user_timezone
-            .filter(|value| !value.trim().is_empty())
-            .unwrap_or_else(crate::user_timezone::detected_user_timezone),
-    )
+    rua_config::user_timezone::effective(data_dir).map_err(|error| error.to_string())
 }
 
 async fn run_cron_scheduler(

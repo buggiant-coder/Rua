@@ -627,6 +627,7 @@ Details: [Cell Store](docs/adr/0004-config-persistence-cell-store.md).
 | **Cell Store** | Layout-agnostic atomic persistence engine; domain validation and Sync publication remain outside it. |
 | **Cells Wrapper** | Domain-typed owner of Cell layouts and handles, such as `AgentCells` or `ProviderCells`. |
 | **mtime-tagged cache / Disk-first writes** | Disk-authoritative reads invalidate on changed mtime; successful atomic disk commit precedes cache update. Failed persistence leaves cached state unchanged. |
+| **User Timezone** | Single persisted IANA timezone in `config.json`; system detection only supplies the initial value. Settings, Agent execution, `time_now`, `set_timezone` and cron defaults all read through `rua_config::user_timezone`. |
 
 ## Project resources and lifecycle
 

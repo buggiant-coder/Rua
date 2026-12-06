@@ -21,6 +21,14 @@ async fn user_timezone_roundtrips_through_root_and_agent_scoped_routes() {
             .is_some_and(|timezone| !timezone.is_empty()),
         "missing user timezone should default to the host timezone, got {initial_body:?}"
     );
+    let stored: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(app.data_dir.join("config.json")).expect("config.json"),
+    )
+    .expect("config json");
+    assert_eq!(
+        stored["user_timezone"], initial_body["timezone"],
+        "GET must persist the effective timezone to config.json"
+    );
 
     let scoped_put = request(
         &app.app,
@@ -84,6 +92,83 @@ async fn user_timezone_rejects_empty_value_with_detail_error() {
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
     let body = read_json(resp).await;
     assert_eq!(body["detail"], "timezone is required");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn user_timezone_rejects_invalid_value_without_mutating_disk() {
+    let app = build_app();
+    let path = "/api/config/user-timezone";
+
+    let saved = request(
+        &app.app,
+        Method::PUT,
+        path,
+        Some(json!({"timezone": "Asia/Shanghai"})),
+        None,
+    )
+    .await;
+    assert_eq!(saved.status(), StatusCode::OK);
+
+    let invalid = request(
+        &app.app,
+        Method::PUT,
+        path,
+        Some(json!({"timezone": "Not/AZone"})),
+        None,
+    )
+    .await;
+    assert_eq!(invalid.status(), StatusCode::BAD_REQUEST);
+    let body = read_json(invalid).await;
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("invalid IANA timezone")),
+        "got {body:?}"
+    );
+
+    let stored: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(app.data_dir.join("config.json")).expect("config.json"),
+    )
+    .expect("config json");
+    assert_eq!(stored["user_timezone"], json!("Asia/Shanghai"));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn user_timezone_write_failure_returns_server_error() {
+    let app = build_app();
+    // Materialize the default workspace runtime before making config.json unreadable,
+    // so the failure under test is the timezone write rather than runtime creation.
+    let warmup = request(
+        &app.app,
+        Method::GET,
+        "/api/config/user-timezone",
+        None,
+        None,
+    )
+    .await;
+    assert_eq!(warmup.status(), StatusCode::OK);
+
+    let config_path = app.data_dir.join("config.json");
+    std::fs::remove_file(&config_path).expect("remove config.json");
+    std::fs::create_dir(&config_path).expect("replace config.json with directory");
+
+    let resp = request(
+        &app.app,
+        Method::PUT,
+        "/api/config/user-timezone",
+        Some(json!({"timezone": "Asia/Shanghai"})),
+        None,
+    )
+    .await;
+
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = read_json(resp).await;
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|detail| detail.contains("failed to write user timezone")),
+        "got {body:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

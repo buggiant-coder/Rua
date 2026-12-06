@@ -28,6 +28,41 @@ pub fn save_config(config: &RootConfig, config_path: &Path) -> std::io::Result<(
     atomic_write(config_path, json.as_bytes())
 }
 
+/// Reads the root configuration, treating a missing or empty file as defaults.
+pub(crate) fn load_config_or_default(config_path: &Path) -> std::io::Result<RootConfig> {
+    match fs::read(config_path) {
+        Ok(bytes) if bytes.is_empty() => Ok(RootConfig::default()),
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|error| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("parse configuration {}: {error}", config_path.display()),
+            )
+        }),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(RootConfig::default()),
+        Err(error) => Err(std::io::Error::new(
+            error.kind(),
+            format!("read configuration {}: {error}", config_path.display()),
+        )),
+    }
+}
+
+/// Applies a read-modify-write to the root configuration while holding the same
+/// commit barrier as atomic writes to that path, so concurrent writers cannot
+/// replace unrelated fields with a stale snapshot.
+pub fn update_config_at_path<T>(
+    config_path: &Path,
+    update: impl FnOnce(&mut RootConfig) -> std::io::Result<T>,
+) -> std::io::Result<T> {
+    crate::atomic_write::with_commit_barrier(&[config_path.to_path_buf()], || {
+        let mut config = load_config_or_default(config_path)?;
+        let result = update(&mut config)?;
+        let json = serde_json::to_string_pretty(&config)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+        crate::atomic_write::atomic_write_locked(config_path, json.as_bytes())?;
+        Ok(result)
+    })
+}
+
 pub fn load_agent_config(
     agent_id: &str,
     rua_root: &Path,

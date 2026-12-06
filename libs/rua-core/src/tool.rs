@@ -195,6 +195,12 @@ pub struct ToolContext {
     pub local_device_id: Option<String>,
     pub working_dir: std::path::PathBuf,
 
+    /// Rua instance root holding the authoritative `config.json`.
+    pub rua_root: Option<std::path::PathBuf>,
+
+    /// Effective IANA user timezone for this execution, resolved by the runtime.
+    pub user_timezone: Option<String>,
+
     pub conversation_store_dir: Option<std::path::PathBuf>,
 
     pub tool_result_store_dir: Option<std::path::PathBuf>,
@@ -259,6 +265,8 @@ impl Default for ToolContext {
             session_id: String::new(),
             local_device_id: None,
             working_dir: std::path::PathBuf::new(),
+            rua_root: None,
+            user_timezone: None,
             conversation_store_dir: None,
             tool_result_store_dir: None,
             metadata: std::collections::HashMap::new(),

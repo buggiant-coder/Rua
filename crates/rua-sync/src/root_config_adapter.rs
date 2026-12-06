@@ -295,12 +295,12 @@ fn write_record_value(record_id: &str, path: &Path, value: &serde_json::Value) -
         return Ok(());
     }
     if record_id == ROOT_CONFIG_RECORD_USER_TIMEZONE {
-        let mut root = read_json_file(path).unwrap_or_else(|| serde_json::json!({}));
-        let root_obj = root
-            .as_object_mut()
-            .ok_or_else(|| SyncError::Store("config.json root must be object".to_string()))?;
-        root_obj.insert("user_timezone".to_string(), value.clone());
-        rua_config::atomic_write_json(path, &root)?;
+        let timezone = serde_json::from_value::<Option<String>>(value.clone())
+            .map_err(|error| SyncError::Store(format!("invalid user timezone: {error}")))?;
+        rua_config::update_config_at_path(path, |root| {
+            root.user_timezone = timezone;
+            Ok(())
+        })?;
         return Ok(());
     }
     if record_id == ROOT_CONFIG_RECORD_SECURITY {
@@ -349,14 +349,10 @@ fn delete_record_value(record_id: &str, path: &Path) -> SyncResult<()> {
         return Ok(());
     }
     if record_id == ROOT_CONFIG_RECORD_USER_TIMEZONE {
-        let Some(mut root) = read_json_file(path) else {
-            return Ok(());
-        };
-        let root_obj = root
-            .as_object_mut()
-            .ok_or_else(|| SyncError::Store("config.json root must be object".to_string()))?;
-        root_obj.remove("user_timezone");
-        rua_config::atomic_write_json(path, &root)?;
+        rua_config::update_config_at_path(path, |root| {
+            root.user_timezone = None;
+            Ok(())
+        })?;
         return Ok(());
     }
     if record_id == ROOT_CONFIG_RECORD_SECURITY {

@@ -17,6 +17,8 @@ base64.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 chrono.workspace = true
+chrono-tz = "0.10"
+thiserror.workspace = true
 tracing.workspace = true
 uuid.workspace = true
 iana-time-zone = "0.1"
@@ -56,6 +58,10 @@ path = "tests/unit_agents_config.rs"
 [[test]]
 name = "unit_security_config"
 path = "tests/unit_security_config.rs"
+
+[[test]]
+name = "unit_user_timezone"
+path = "tests/unit_user_timezone.rs"
 
 [[test]]
 name = "unit_cron_config"

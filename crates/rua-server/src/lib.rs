@@ -40,7 +40,6 @@ pub mod sync_runtime_controller;
 pub mod telemetry;
 mod tunnel_bootstrap;
 pub mod usage_stats;
-pub mod user_timezone;
 mod voice_runtime;
 
 pub mod qrcode_auth;

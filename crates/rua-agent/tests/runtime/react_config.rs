@@ -1820,10 +1820,7 @@ async fn default_and_plan_collaboration_modes_have_distinct_complete_guidance() 
 
 #[tokio::test]
 async fn time_now_uses_timezone_from_runtime_root_config() {
-    for (configured_timezone, expected_timezone) in [
-        (Some("Pacific/Kiritimati"), "Pacific/Kiritimati"),
-        (None, "UTC"),
-    ] {
+    for configured_timezone in [Some("Pacific/Kiritimati"), None] {
         let root = tempfile::tempdir().expect("tempdir");
         let workspace_dir = root.path().join("agents").join("agent");
         std::fs::create_dir_all(&workspace_dir).expect("workspace dir");
@@ -1835,6 +1832,10 @@ async fn time_now_uses_timezone_from_runtime_root_config() {
             &root.path().join("config.json"),
         )
         .expect("save root config");
+        let expected_timezone = match configured_timezone {
+            Some(timezone) => timezone.to_string(),
+            None => rua_config::user_timezone::detected_user_timezone(),
+        };
 
         let runtime = runtime_with_sequences_and_toolkit(
             vec![named_tool_round("tc-time", "time_now"), text_round("done")],
@@ -1861,6 +1862,12 @@ async fn time_now_uses_timezone_from_runtime_root_config() {
                 .as_deref()
                 .is_some_and(|text| text.contains(&format!(" {expected_timezone} ("))),
             "time_now should use the root config timezone, got: {time_result:?}"
+        );
+        let stored = rua_config::load_config(&root.path().join("config.json"), root.path())
+            .expect("load root config");
+        assert_eq!(
+            stored.user_timezone.as_deref(),
+            Some(expected_timezone.as_str())
         );
     }
 }

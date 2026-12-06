@@ -15,6 +15,7 @@ pub mod serde_helpers;
 pub mod settings_store;
 pub mod subagent_template;
 pub mod types;
+pub mod user_timezone;
 pub mod utils;
 pub use secrets::{
     is_masked_value, is_redacted, is_secret_field, mask_env_value, merge_with_redaction_safety,
@@ -50,7 +51,7 @@ pub mod migration {
 
 pub use agent_id::{generate_short_agent_id, sanitize_agent_id, validate_agent_id};
 
-pub use loader::{load_agent_config, load_config, save_config};
+pub use loader::{load_agent_config, load_config, save_config, update_config_at_path};
 pub use utils::{
     get_config_path, get_heartbeat_config, get_heartbeat_query_path, get_jobs_path,
     get_plugins_dir, is_rua_running, read_last_api, update_last_dispatch, write_last_api,

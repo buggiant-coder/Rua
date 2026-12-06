@@ -56,17 +56,6 @@ impl AgentManager {
         })
     }
 
-    fn save_config(&self, config: &rua_config::RootConfig) -> Result<()> {
-        let path = self.config_path();
-        let value = serde_json::to_value(config).map_err(|e| RuaError::Config {
-            message: format!("Failed to serialize config: {e}"),
-        })?;
-        rua_config::atomic_write_json(&path, &value).map_err(|e| RuaError::Io {
-            message: format!("Failed to write config.json: {e}"),
-        })?;
-        Ok(())
-    }
-
     fn pool_dir(&self) -> PathBuf {
         self.data_dir.join("skill_pool")
     }
@@ -580,15 +569,19 @@ impl AgentManager {
             self.install_skills_from_pool(&ws_dir, skill_names)?;
         }
 
-        let mut config = config;
         let profile_ref = serde_json::json!({
             "id": id,
             "workspace_dir": workspace_dir_str,
             "enabled": true
         });
-        config.agents.profiles.insert(id.clone(), profile_ref);
-        config.agents.agent_order = Self::normalized_agent_order(&config);
-        self.save_config(&config)?;
+        rua_config::update_config_at_path(&self.config_path(), |config| {
+            config.agents.profiles.insert(id.clone(), profile_ref);
+            config.agents.agent_order = Self::normalized_agent_order(config);
+            Ok(())
+        })
+        .map_err(|error| RuaError::Io {
+            message: format!("Failed to write config.json: {error}"),
+        })?;
 
         let mcp = self.read_mcp_value(&id).await?;
         let running = self.read_running_value(&id).await?;
@@ -831,14 +824,18 @@ impl AgentManager {
             });
         }
 
-        let mut config = self.load_config()?;
-        config.agents.profiles.remove(id);
-        config.agents.agent_order = Self::normalized_agent_order(&config);
+        rua_config::update_config_at_path(&self.config_path(), |config| {
+            config.agents.profiles.remove(id);
+            config.agents.agent_order = Self::normalized_agent_order(config);
 
-        if config.agents.active_agent == id {
-            config.agents.active_agent = "default".into();
-        }
-        self.save_config(&config)?;
+            if config.agents.active_agent == id {
+                config.agents.active_agent = "default".into();
+            }
+            Ok(())
+        })
+        .map_err(|error| RuaError::Io {
+            message: format!("Failed to write config.json: {error}"),
+        })?;
 
         if ws_dir.is_dir() {
             rua_config::with_commit_barrier(&[ws_dir.join("security.json")], || {

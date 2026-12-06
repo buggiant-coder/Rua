@@ -2065,17 +2065,11 @@ impl ReactAgentRuntime {
         let Some(working_dir) = self.rua_root.as_ref() else {
             return Ok(None);
         };
-        Ok(
-            rua_config::load_config(&working_dir.join("config.json"), working_dir)
-                .map_err(|error| RuaError::Config {
-                    message: error.to_string(),
-                })?
-                .user_timezone
-                .and_then(|timezone| {
-                    let timezone = timezone.trim();
-                    (!timezone.is_empty()).then(|| timezone.to_string())
-                }),
-        )
+        rua_config::user_timezone::effective(working_dir)
+            .map(Some)
+            .map_err(|error| RuaError::Config {
+                message: error.to_string(),
+            })
     }
 
     fn conversation_command_to_stream(
@@ -2833,6 +2827,8 @@ impl AgentRuntime for ReactAgentRuntime {
                 agent_id: req.agent_id.to_string(),
                 session_id: security_session_id.clone(),
                 working_dir: working_dir.to_path_buf(),
+                rua_root: self.rua_root.clone(),
+                user_timezone: configured_user_timezone,
                 conversation_store_dir: req.conversation_store_dir().map(Path::to_path_buf),
                 tool_result_store_dir,
                 metadata: {
@@ -2852,12 +2848,6 @@ impl AgentRuntime for ReactAgentRuntime {
                         "agent_id".to_string(),
                         serde_json::Value::String(req.agent_id.to_string()),
                     );
-                    if !m.contains_key("user_timezone") && self.rua_root.is_some() {
-                        m.insert(
-                            "user_timezone".to_string(),
-                            serde_json::json!(configured_user_timezone),
-                        );
-                    }
                     m
                 },
                 cancel: req.cancel.clone(),
