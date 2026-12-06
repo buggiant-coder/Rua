@@ -62,6 +62,68 @@ export interface DeviceStatusResponse {
   is_revoked: boolean;
 }
 
+export type PresenceLeaseReason =
+  | "device_picker"
+  | "sync_page"
+  | "execution_target";
+
+export interface PresenceLeaseRequestBody {
+  reason: PresenceLeaseReason;
+  device_ids: string[];
+  ttl_ms?: number;
+}
+
+export interface PresenceLeaseResponse {
+  lease_id: string;
+  reason: PresenceLeaseReason;
+  device_ids: string[];
+  accepted: string[];
+  expires_at_ms: number;
+  ttl_ms: number;
+}
+
+async function readPresenceLeaseError(
+  res: Response,
+  fallback: string,
+): Promise<Error> {
+  const err = await res.json().catch(() => ({}));
+  return new Error(err.detail || fallback);
+}
+
+export async function upsertPresenceLease(
+  leaseId: string,
+  body: PresenceLeaseRequestBody,
+): Promise<PresenceLeaseResponse> {
+  const res = await fetch(
+    getApiUrl(`/sync/presence/leases/${encodeURIComponent(leaseId)}`),
+    {
+      method: "PUT",
+      headers: authHeaders(),
+      body: JSON.stringify(body),
+    },
+  );
+  if (!res.ok) {
+    throw await readPresenceLeaseError(res, "Failed to acquire presence lease");
+  }
+  return res.json();
+}
+
+export async function releasePresenceLease(
+  leaseId: string,
+): Promise<{ released: boolean; lease_id: string }> {
+  const res = await fetch(
+    getApiUrl(`/sync/presence/leases/${encodeURIComponent(leaseId)}`),
+    {
+      method: "DELETE",
+      headers: authHeaders(),
+    },
+  );
+  if (!res.ok) {
+    throw await readPresenceLeaseError(res, "Failed to release presence lease");
+  }
+  return res.json();
+}
+
 export const devicesApi = {
   listDevices: async (): Promise<DeviceDto[]> => {
     const res = await fetch(getApiUrl("/sync/devices"), {

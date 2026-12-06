@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { Folder } from "lucide-react";
+import { useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import {
   executionDirectoryApi,
@@ -11,7 +10,8 @@ import type {
   ChatHistory,
   ResolvedExecutionDirectory,
 } from "@/api/types";
-import { Modal, Spinner } from "@/ui";
+import { usePresenceLease } from "@/hooks/usePresenceLease";
+import { Modal } from "@/ui";
 import { extractFriendlyMessage } from "@/utils/error";
 import ExecutionDirectoryFields from "./ExecutionDirectoryFields";
 import "./chat-device-chip.css";
@@ -83,27 +83,57 @@ export default function ExecutionDirectoryControl({
   const blockedReason = blocker
     ? t(`executionLocation.blockers.${blockerKeys[blocker]}`)
     : undefined;
-  const device = devices.find((d) => d.device_id === current?.device_id);
-  const name = device?.is_self
+  const resolvedDevice =
+    devices.find((d) => d.device_id === current?.device_id) ??
+    devices.find((d) => d.is_self) ??
+    devices[0];
+  const resolvedDeviceId = current?.device_id ?? resolvedDevice?.device_id;
+  const name = resolvedDevice?.is_self
     ? t("chat.deviceChip.localShort", "本机")
-    : device?.friendly_name?.trim() ||
-      device?.label?.trim() ||
-      current?.device_id;
-  const chipLabel = current ? name : t("chat.deviceChip.unavailable", "不可用");
-  const locationLabel = [name, resolvedPath || t("executionLocation.managed")]
+    : resolvedDevice?.friendly_name?.trim() ||
+      resolvedDevice?.label?.trim() ||
+      resolvedDevice?.device_id ||
+      resolvedDeviceId;
+  const chipLabel = name ?? t("chat.deviceChip.localShort", "本机");
+  const locationLabel = [
+    chipLabel,
+    resolvedPath || t("executionLocation.managed"),
+  ]
     .filter(Boolean)
     .join(" · ");
-  const connectivityState = device?.connectivity_state ?? "not_connected";
-  const chipState = !current
-    ? "is-unavailable"
-    : device?.is_self
+  const connectivityState =
+    resolvedDevice?.connectivity_state ?? "not_connected";
+  // UI Demand Leases make remote presence optimistic: while the picker is
+  // open (or the Device switch is pending) the chip is yellow. Only green,
+  // yellow and red exist; the local authority always stays green.
+  const chipState = loading
+    ? "is-connecting"
+    : resolvedDevice?.is_self
     ? "is-local"
-    : `is-${connectivityState.replace("_", "-")}`;
+    : editing !== null
+    ? "is-connecting"
+    : connectivityState === "connected"
+    ? "is-connected"
+    : "is-not-connected";
+  const pickerDeviceIds = useMemo(
+    () =>
+      editing
+        ? devices
+            .filter((device) => !device.is_self)
+            .map((device) => device.device_id)
+        : [],
+    [devices, editing],
+  );
+  usePresenceLease({
+    enabled: editing !== null,
+    deviceIds: pickerDeviceIds,
+    reason: "device_picker",
+  });
   function open() {
-    if (!current || disabled || blockedReason) return;
+    if (!resolvedDeviceId || disabled || blockedReason) return;
     setEditing({
-      device_id: current.device_id,
-      ...(current.path && (draft || !saved?.managed)
+      device_id: resolvedDeviceId,
+      ...(current?.path && (draft || !saved?.managed)
         ? { path: current.path }
         : {}),
     });
@@ -156,7 +186,7 @@ export default function ExecutionDirectoryControl({
             : t("executionLocation.title")
         }
         aria-disabled={
-          !current ||
+          !resolvedDeviceId ||
           Boolean(blockedReason) ||
           Boolean(disabled) ||
           Boolean(loading) ||
@@ -164,10 +194,11 @@ export default function ExecutionDirectoryControl({
         }
         data-rua-execution-location={locationLabel}
         title={blockedReason ?? chipLabel}
-        disabled={!current || Boolean(blockedReason) || disabled || loading}
+        disabled={
+          !resolvedDeviceId || Boolean(blockedReason) || disabled || loading
+        }
         onClick={open}
       >
-        {loading ? <Spinner /> : <Folder size={13} aria-hidden="true" />}
         <span className="rua-chat-execution-directory-name">{chipLabel}</span>
       </button>
       {editing && (

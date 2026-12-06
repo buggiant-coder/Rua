@@ -2,21 +2,71 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use rua_device_network::{DeviceSessionInterest, DeviceSessionManager};
 use rua_sync::identity::DeviceIdentity;
 use rua_sync::power_policy::SyncRuntimeHostProfile;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
 use super::device_session_access::DeviceNetworkAccess;
 
-/// Server-owned Global Presence demand.
+/// Upper/lower bounds for a UI Demand Lease TTL.
+pub const LEASE_TTL_MIN_MS: u64 = 5_000;
+pub const LEASE_TTL_MAX_MS: u64 = 600_000;
+
+/// Why a UI surface is holding a Presence Demand Lease.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LeaseReason {
+    DevicePicker,
+    SyncPage,
+    ExecutionTarget,
+}
+
+/// One idempotent, expiring UI Demand Lease.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PresenceLease {
+    pub reason: LeaseReason,
+    pub device_ids: Vec<String>,
+    pub expires_at_ms: u64,
+}
+
+/// Serializable projection of a lease.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PresenceLeaseView {
+    pub lease_id: String,
+    pub reason: LeaseReason,
+    pub device_ids: Vec<String>,
+    pub expires_at_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PresenceLeaseError {
+    InvalidLeaseId(String),
+}
+
+impl std::fmt::Display for PresenceLeaseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::InvalidLeaseId(detail) => write!(f, "invalid lease_id: {detail}"),
+        }
+    }
+}
+
+impl std::error::Error for PresenceLeaseError {}
+
+pub fn clamp_lease_ttl(ttl_ms: u64) -> u64 {
+    ttl_ms.clamp(LEASE_TTL_MIN_MS, LEASE_TTL_MAX_MS)
+}
+
+/// Server-owned Global Presence and UI Demand Lease demand.
 ///
 /// The service keeps one `DeviceSessionInterest` per eligible paired Device and
 /// drops the matching interest when the Device leaves the desired set. Request
-/// paths never create Device Sessions by themselves: only an active Global
-/// Presence (or a future Presence Demand Lease) can retain demand.
+/// paths never create Device Sessions by themselves: only Global Presence or an
+/// active Presence Demand Lease can retain demand.
 pub struct DevicePresenceService {
     data_dir: PathBuf,
     profile: SyncRuntimeHostProfile,
@@ -25,6 +75,7 @@ pub struct DevicePresenceService {
     sync_enabled: Arc<AtomicBool>,
     global_presence: AtomicBool,
     interests: Mutex<HashMap<String, DeviceSessionInterest>>,
+    leases: Mutex<HashMap<String, PresenceLease>>,
     reconcile_lock: Mutex<()>,
     retain_failures: AtomicU64,
     last_error: std::sync::Mutex<Option<String>>,
@@ -36,6 +87,7 @@ pub struct DevicePresenceDiagnostics {
     pub host_profile: SyncRuntimeHostProfile,
     pub desired_peers: Vec<String>,
     pub interests: Vec<String>,
+    pub leases: Vec<PresenceLeaseView>,
     pub retain_failures: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub last_error: Option<String>,
@@ -65,6 +117,7 @@ impl DevicePresenceService {
             sync_enabled,
             global_presence: AtomicBool::new(initially_active),
             interests: Mutex::new(HashMap::new()),
+            leases: Mutex::new(HashMap::new()),
             reconcile_lock: Mutex::new(()),
             retain_failures: AtomicU64::new(0),
             last_error: std::sync::Mutex::new(None),
@@ -83,6 +136,58 @@ impl DevicePresenceService {
         self.global_presence.store(active, Ordering::SeqCst);
     }
 
+    /// Creates or refreshes one idempotent UI Demand Lease.
+    ///
+    /// Device ids that are not an eligible paired peer (local, unknown, or
+    /// revoked) are dropped. Repeated calls with the same `lease_id` replace
+    /// the device set and renew the TTL instead of accumulating demand.
+    pub async fn upsert_lease(
+        &self,
+        lease_id: &str,
+        reason: LeaseReason,
+        device_ids: Vec<String>,
+        ttl_ms: u64,
+    ) -> Result<PresenceLeaseView, PresenceLeaseError> {
+        let lease_id = lease_id.trim();
+        if lease_id.is_empty() || lease_id.len() > 200 {
+            return Err(PresenceLeaseError::InvalidLeaseId(
+                "lease_id must be 1..=200 characters".to_string(),
+            ));
+        }
+        let eligible = self.eligible_peers().unwrap_or_default();
+        let mut accepted = device_ids
+            .into_iter()
+            .map(|device_id| device_id.trim().to_string())
+            .filter(|device_id| eligible.contains(device_id))
+            .collect::<Vec<_>>();
+        accepted.sort();
+        accepted.dedup();
+
+        let ttl_ms = clamp_lease_ttl(ttl_ms);
+        let expires_at_ms = now_ms().saturating_add(ttl_ms);
+        let view = PresenceLeaseView {
+            lease_id: lease_id.to_string(),
+            reason,
+            device_ids: accepted.clone(),
+            expires_at_ms,
+        };
+        self.leases.lock().await.insert(
+            lease_id.to_string(),
+            PresenceLease {
+                reason,
+                device_ids: accepted,
+                expires_at_ms,
+            },
+        );
+        Ok(view)
+    }
+
+    /// Releases one lease. Returns whether the lease existed, so DELETE stays
+    /// idempotent for multiple UI tabs or retries.
+    pub async fn release_lease(&self, lease_id: &str) -> bool {
+        self.leases.lock().await.remove(lease_id.trim()).is_some()
+    }
+
     /// Aligns retained Device Session demand with the current desired set.
     ///
     /// A missing runtime, an unreadable Device List, or a single failed
@@ -90,6 +195,11 @@ impl DevicePresenceService {
     /// panics and never aborts the whole pass.
     pub async fn reconcile(&self) {
         let _reconcile = self.reconcile_lock.lock().await;
+        {
+            let mut leases = self.leases.lock().await;
+            let now = now_ms();
+            leases.retain(|_, lease| lease.expires_at_ms > now);
+        }
         let desired = match self.desired_peers() {
             Ok(desired) => desired,
             Err(error) => {
@@ -122,11 +232,14 @@ impl DevicePresenceService {
         for peer in missing {
             match manager.retain_peer(&peer).await {
                 Ok(interest) => {
-                    // Presence may have been switched off while the peer address
-                    // was resolving. Do not resurrect demand behind the caller.
-                    if !self.global_presence.load(Ordering::SeqCst)
-                        || !self.sync_enabled.load(Ordering::SeqCst)
-                    {
+                    // Demand may have been released (lease DELETE, Global
+                    // Presence off, sync disabled) while the peer address was
+                    // resolving. Do not resurrect it behind the caller.
+                    let still_desired = self
+                        .desired_peers()
+                        .map(|desired| desired.contains(&peer))
+                        .unwrap_or(false);
+                    if !still_desired {
                         drop(interest);
                         continue;
                     }
@@ -143,11 +256,12 @@ impl DevicePresenceService {
         self.clear_error_if_settled();
     }
 
-    /// Releases every retained interest; pending establishment is canceled by
-    /// `DeviceSessionInterest`'s drop semantics.
+    /// Releases every retained interest and UI lease; pending establishment is
+    /// canceled by `DeviceSessionInterest`'s drop semantics.
     pub async fn release_all(&self) {
         let _reconcile = self.reconcile_lock.lock().await;
         self.interests.lock().await.clear();
+        self.leases.lock().await.clear();
     }
 
     pub fn diagnostics(&self) -> DevicePresenceDiagnostics {
@@ -158,6 +272,25 @@ impl DevicePresenceService {
                 let mut peers = interests.keys().cloned().collect::<Vec<_>>();
                 peers.sort();
                 peers
+            })
+            .unwrap_or_default();
+        let leases = self
+            .leases
+            .try_lock()
+            .map(|leases| {
+                let now = now_ms();
+                let mut views = leases
+                    .iter()
+                    .filter(|(_, lease)| lease.expires_at_ms > now)
+                    .map(|(lease_id, lease)| PresenceLeaseView {
+                        lease_id: lease_id.clone(),
+                        reason: lease.reason,
+                        device_ids: lease.device_ids.clone(),
+                        expires_at_ms: lease.expires_at_ms,
+                    })
+                    .collect::<Vec<_>>();
+                views.sort_by(|left, right| left.lease_id.cmp(&right.lease_id));
+                views
             })
             .unwrap_or_default();
         let desired_peers = self.desired_peers().unwrap_or_default();
@@ -171,14 +304,17 @@ impl DevicePresenceService {
             host_profile: self.profile,
             desired_peers,
             interests,
+            leases,
             retain_failures: self.retain_failures.load(Ordering::SeqCst),
             last_error,
         }
     }
 
-    fn desired_peers(&self) -> Result<Vec<String>, String> {
-        if !self.global_presence.load(Ordering::SeqCst) || !self.sync_enabled.load(Ordering::SeqCst)
-        {
+    /// Paired peers eligible for demand, independent of whether Global Presence
+    /// is currently on. Leases intersect with this set, so local/unpaired or
+    /// revoked ids can never retain a Device Session.
+    fn eligible_peers(&self) -> Result<Vec<String>, String> {
+        if !self.sync_enabled.load(Ordering::SeqCst) {
             return Ok(Vec::new());
         }
         let sync_dir = self.data_dir.join("sync");
@@ -210,6 +346,28 @@ impl DevicePresenceService {
         peers.sort();
         peers.dedup();
         Ok(peers)
+    }
+
+    /// Global Presence ∪ live UI Demand Leases, intersected with eligibility.
+    fn desired_peers(&self) -> Result<Vec<String>, String> {
+        let eligible = self.eligible_peers()?;
+        let mut desired = Vec::new();
+        if self.global_presence.load(Ordering::SeqCst) {
+            desired.extend(eligible.iter().cloned());
+        }
+        let now = now_ms();
+        if let Ok(leases) = self.leases.try_lock() {
+            for lease in leases.values().filter(|lease| lease.expires_at_ms > now) {
+                for device_id in &lease.device_ids {
+                    if eligible.contains(device_id) && !desired.contains(device_id) {
+                        desired.push(device_id.clone());
+                    }
+                }
+            }
+        }
+        desired.sort();
+        desired.dedup();
+        Ok(desired)
     }
 
     async fn session_manager(&self) -> Option<DeviceSessionManager> {
@@ -246,6 +404,13 @@ impl DevicePresenceService {
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
         }
     }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or_default()
 }
 
 fn device_list_revoked(sync_dir: &std::path::Path) -> bool {

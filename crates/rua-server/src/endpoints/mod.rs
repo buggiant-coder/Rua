@@ -70,6 +70,7 @@ pub mod memory;
 pub mod tunnel_status;
 
 pub mod sync_devices;
+pub mod sync_presence;
 pub mod sync_transfer;
 
 pub mod gap_fixes;
