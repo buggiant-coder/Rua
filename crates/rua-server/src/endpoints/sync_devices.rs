@@ -93,7 +93,22 @@ async fn list_devices(state: axum::extract::State<AppState>) -> Response {
 
     let local_device_id = local_device.device_id.clone();
     let device_network = state.device_network.lock().await.as_ref().cloned();
+    // Connectivity is the single source of the three-state projection: it
+    // already merges established sessions with pending attempts, so a Device
+    // Session being established projects as `connecting` instead of
+    // `not_connected`. Diagnostics only contributes session path/RTT details.
     let connectivity = device_network
+        .as_ref()
+        .map(|runtime| {
+            runtime
+                .session_manager()
+                .connectivity()
+                .into_iter()
+                .map(|projection| (projection.peer_device_id.clone(), projection.state))
+                .collect::<std::collections::HashMap<_, _>>()
+        })
+        .unwrap_or_default();
+    let sessions = device_network
         .as_ref()
         .map(|runtime| {
             runtime
@@ -101,7 +116,7 @@ async fn list_devices(state: axum::extract::State<AppState>) -> Response {
                 .diagnostics()
                 .sessions
                 .into_iter()
-                .map(|peer| (peer.peer_device_id.clone(), peer))
+                .map(|session| (session.peer_device_id.clone(), session))
                 .collect::<std::collections::HashMap<_, _>>()
         })
         .unwrap_or_default();
@@ -111,12 +126,13 @@ async fn list_devices(state: axum::extract::State<AppState>) -> Response {
         .map(|d| {
             let device_id = hex::encode(d.device_id);
             let is_self = local_device_id == device_id;
-            let session = connectivity.get(&device_id);
+            let session = sessions.get(&device_id);
             let connectivity_state = if is_self {
                 rua_device_network::DeviceConnectivityState::Connected
             } else {
-                session
-                    .map(|session| session.state)
+                connectivity
+                    .get(&device_id)
+                    .copied()
                     .unwrap_or(rua_device_network::DeviceConnectivityState::NotConnected)
             };
             let session_path = session

@@ -17,6 +17,8 @@ use rua_server::services::conversation_authority_placement::ConversationAuthorit
 use rua_server::services::user_notification::{UserNotificationRequest, UserNotificationSender};
 use rua_server::sync_runtime_controller::{SyncRuntimeParts, SyncRuntimeState};
 use rua_server::{AppState, ServerProfile};
+use rua_sync::device_list::{DeviceEntry, DeviceList};
+use rua_sync::identity::{DeviceIdentity, NetworkSecret};
 use rua_sync::liveactor_apply::LiveApplyHandle;
 use rua_sync::power_policy::{LoadedSyncPowerPolicy, SyncPowerPolicyConfig, SyncPowerPolicyMode};
 use rua_sync::transport::SyncCycleResult;
@@ -52,6 +54,58 @@ fn build_paired_app(profile: ServerProfile) -> (Router, TempDir, AppState) {
         .nest("/api", platform_router())
         .with_state(state.clone());
     (app, tmp, state)
+}
+
+fn build_paired_app_with_peer(profile: ServerProfile) -> (Router, TempDir, AppState, String) {
+    let tmp = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
+    let sync_dir = tmp.path().join("sync");
+    std::fs::create_dir_all(&sync_dir).expect("sync dir");
+    NetworkSecret::generate()
+        .save(&sync_dir)
+        .expect("network secret");
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    store.write_enabled(true).expect("enable sync");
+    let peer = DeviceIdentity::generate();
+    let peer_device_id = peer.device_id_short();
+    let mut device_list = DeviceList::new();
+    device_list.add_device(DeviceEntry {
+        device_id: peer_device_id,
+        public_key: *peer.public_key().as_bytes(),
+        label: "peer".to_string(),
+        friendly_name: "Peer".to_string(),
+        added_at_ms: 1,
+        last_seen_ms: 1,
+        direct_addrs: Vec::new(),
+    });
+    store
+        .write_device_list(&device_list)
+        .expect("write device list");
+    let state = AppState::from_tempdir(tmp.path().to_path_buf(), profile);
+    let app = Router::new()
+        .nest("/api", platform_router())
+        .with_state(state.clone());
+    (app, tmp, state, hex::encode(peer_device_id))
+}
+
+async fn wait_for_presence_interests(state: &AppState, expected: &[&str]) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let diagnostics = state.device_presence.diagnostics();
+        if diagnostics
+            .interests
+            .iter()
+            .map(String::as_str)
+            .eq(expected.iter().copied())
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Device Presence interests never settled on {expected:?}: {diagnostics:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
 }
 
 fn set_background_grace(state: &AppState, grace: Duration) {
@@ -980,4 +1034,32 @@ async fn network_change_keeps_the_runtime_and_does_not_resume_a_suspended_host()
             ));
         }
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial(device_network_lifecycle)]
+async fn mobile_foreground_activates_global_presence_and_background_releases_it() {
+    let (app, _tmp, state, peer_device_id) = build_paired_app_with_peer(ServerProfile::MobileApk);
+    set_background_grace(&state, Duration::ZERO);
+    state
+        .ensure_sync_runtime_active()
+        .await
+        .expect("start paired runtime");
+    assert!(!state.device_presence.global_presence());
+    assert!(state.device_presence.diagnostics().interests.is_empty());
+
+    let foreground = request(&app, "foreground").await;
+    assert_eq!(foreground.status(), StatusCode::OK);
+    wait_for_presence_interests(&state, &[peer_device_id.as_str()]).await;
+    assert!(state.device_presence.global_presence());
+
+    let background = request(&app, "background").await;
+    assert_eq!(background.status(), StatusCode::OK);
+    assert!(!state.device_presence.global_presence());
+    assert!(
+        state.device_presence.diagnostics().interests.is_empty(),
+        "background without a retained runtime must release Global Presence demand"
+    );
+
+    wait_for_network_suspended(&state).await;
 }
