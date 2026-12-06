@@ -34,11 +34,16 @@ fn network_secret_load_absent_returns_none() {
 }
 
 #[test]
-fn network_secret_derive_sync_key_deterministic() {
-    let ns = NetworkSecret::generate();
-    let k1 = ns.derive_sync_key();
-    let k2 = ns.derive_sync_key();
+fn sync_key_is_derived_from_the_content_key() {
+    use rua_sync::crypto::{ContentKey, SyncKey};
+
+    let content_key = ContentKey::from_bytes([7u8; 32]);
+    let k1 = SyncKey::from_content_key(&content_key);
+    let k2 = SyncKey::from_content_key(&content_key);
     assert_eq!(k1.as_bytes(), k2.as_bytes());
+
+    let other = SyncKey::from_content_key(&ContentKey::from_bytes([8u8; 32]));
+    assert_ne!(k1.as_bytes(), other.as_bytes());
 }
 
 #[test]

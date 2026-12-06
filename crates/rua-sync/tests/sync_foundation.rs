@@ -10,6 +10,8 @@ mod agent_template_adapter;
 mod chat_adapter;
 #[path = "sync_foundation/control_store.rs"]
 mod control_store;
+#[path = "sync_foundation/device_group_credential.rs"]
+mod device_group_credential;
 #[path = "sync_foundation/device_list_adapter.rs"]
 mod device_list_adapter;
 #[path = "sync_foundation/evergreen_chat_adapter.rs"]
@@ -32,6 +34,8 @@ mod merge_record_union;
 mod merge_store;
 #[path = "sync_foundation/merge_three_way.rs"]
 mod merge_three_way;
+#[path = "sync_foundation/network_epoch.rs"]
+mod network_epoch;
 #[path = "sync_foundation/network_migration_adapter.rs"]
 mod network_migration_adapter;
 #[path = "sync_foundation/owner_scoped_media_adapter.rs"]

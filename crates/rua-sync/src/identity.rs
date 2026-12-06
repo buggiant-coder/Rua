@@ -5,7 +5,7 @@ use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
 
-use crate::crypto::{DeviceKey, SyncKey};
+use crate::crypto::DeviceKey;
 use crate::SyncError;
 
 const NETWORK_SECRET_FILENAME: &str = "network_secret.key";
@@ -47,19 +47,6 @@ impl NetworkSecret {
 
     pub fn namespace_id(&self) -> iroh_docs::NamespaceId {
         self.inner.id()
-    }
-
-    pub fn derive_sync_key(&self) -> SyncKey {
-        use hkdf::Hkdf;
-        use sha2::Sha256;
-
-        // Current protocol salt. Previous product salts are retired with the
-        // clean storage cutover; only newly created networks use this value.
-        let hk = Hkdf::<Sha256>::new(Some(b"rua-sync-v1"), &self.to_bytes());
-        let mut okm = [0u8; 32];
-        hk.expand(b"chacha20poly1305", &mut okm)
-            .expect("32-byte output is always valid for HKDF-SHA256");
-        SyncKey::from_bytes(okm)
     }
 
     pub fn load(sync_dir: &Path) -> Result<Option<Self>, SyncError> {

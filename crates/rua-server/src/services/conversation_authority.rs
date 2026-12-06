@@ -348,7 +348,7 @@ struct HandoffAdmission {
 #[derive(Clone)]
 struct GossipBroadcastHandles {
     device_network: Arc<crate::services::device_session_access::DeviceNetworkAccess>,
-    sync_network_secret: crate::services::chat_activity_wake::SyncNetworkSecretCell,
+    sync_key_cell: crate::services::chat_activity_wake::SyncKeyCell,
 }
 
 #[derive(Debug, Clone)]
@@ -730,7 +730,7 @@ impl ConversationAuthority {
     pub fn set_gossip_broadcast(
         &self,
         device_network: Arc<crate::services::device_session_access::DeviceNetworkAccess>,
-        sync_network_secret: crate::services::chat_activity_wake::SyncNetworkSecretCell,
+        sync_key_cell: crate::services::chat_activity_wake::SyncKeyCell,
     ) {
         *self
             .gossip_broadcast
@@ -738,7 +738,7 @@ impl ConversationAuthority {
             .expect("Conversation Authority gossip broadcast lock poisoned") =
             Some(GossipBroadcastHandles {
                 device_network,
-                sync_network_secret,
+                sync_key_cell,
             });
     }
 
@@ -761,7 +761,7 @@ impl ConversationAuthority {
         };
         crate::services::chat_activity_wake::broadcast_placement_changed(
             &runtime,
-            &handles.sync_network_secret,
+            &handles.sync_key_cell,
             address.clone(),
             placement,
         )
@@ -1045,7 +1045,7 @@ impl ConversationAuthority {
             }
             pending.extra.insert(
                 configuration_key,
-                serde_json::to_value(&configuration).expect("Chat configuration serializes"),
+                serde_json::to_value(configuration).expect("Chat configuration serializes"),
             );
         }
         let turn_id = pending

@@ -10,6 +10,7 @@ import {
   conflictsApi,
   conflictPolicyApi,
   type SyncConfigResponse,
+  type DeviceGroupInfo,
   type SyncErrorReason,
   type SyncPowerPolicyConfig,
   type SyncPowerPolicyMode,
@@ -797,6 +798,201 @@ const DEFAULT_CUSTOM_POLICY: PowerPolicyForm = {
   allow_background_runtime: false,
   allow_background_scheduled_sync: false,
 };
+
+function estimatePasswordBits(password: string): number {
+  if (!password) return 0;
+  const chars = Array.from(password);
+  const unique = new Set(chars).size;
+  let charset = 0;
+  if (/[a-z]/.test(password)) charset += 26;
+  if (/[A-Z]/.test(password)) charset += 26;
+  if (/[0-9]/.test(password)) charset += 10;
+  if (/[^A-Za-z0-9]/.test(password)) charset += 33;
+  const base = chars.length * Math.log2(Math.max(charset, 2));
+  let bits = base * (0.5 + (0.5 * unique) / chars.length);
+  if (/password|123456|qwerty|letmein|admin|welcome|abc123/i.test(password)) {
+    bits -= 20;
+  }
+  return Math.max(0, bits);
+}
+
+function DeviceGroupSection({
+  group,
+  onCreated,
+}: {
+  group: DeviceGroupInfo | null;
+  onCreated: (group: DeviceGroupInfo) => void;
+}) {
+  const { t } = useTranslation();
+  const [name, setName] = useState("");
+  const [password, setPassword] = useState("");
+  const [passwordConfirm, setPasswordConfirm] = useState("");
+  const [submitting, setSubmitting] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  if (group) {
+    return (
+      <section aria-label={t("deviceSync.deviceGroup", "Device group")}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            gap: "var(--space-2)",
+            flexWrap: "wrap",
+          }}
+        >
+          <span style={{ fontWeight: 600 }}>
+            {t("deviceSync.deviceGroup", "Device group")}
+          </span>
+          <Tag color="success">
+            {`${group.name} · ${group.short_network_id}`}
+          </Tag>
+          <Tag>
+            {tr(t, "deviceSync.epoch", "epoch {{epoch}}", {
+              epoch: group.active_epoch,
+            })}
+          </Tag>
+        </div>
+      </section>
+    );
+  }
+
+  const estimatedBits = Math.round(estimatePasswordBits(password));
+  const passwordMismatch =
+    passwordConfirm.length > 0 && password !== passwordConfirm;
+  const passwordTooWeak = password.length > 0 && estimatedBits < 50;
+  const nameMissing = name.length > 0 && name.trim().length === 0;
+  const canSubmit =
+    name.trim().length > 0 &&
+    password.length > 0 &&
+    !passwordMismatch &&
+    !passwordTooWeak &&
+    !submitting;
+
+  const handleCreate = async () => {
+    if (!canSubmit) return;
+    setSubmitting(true);
+    setError(null);
+    try {
+      const response = await syncApi.createNetwork({
+        group_name: name.trim(),
+        password,
+        password_confirm: passwordConfirm,
+      });
+      if (response.device_group) {
+        onCreated(response.device_group);
+      }
+      setPassword("");
+      setPasswordConfirm("");
+      toast.success(
+        t("deviceSync.deviceGroupCreated", "Device group created"),
+      );
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : "Failed to create device group",
+      );
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  return (
+    <section aria-label={t("deviceSync.deviceGroup", "Device group")}>
+      <div style={{ fontWeight: 600, marginBottom: "var(--space-2)" }}>
+        {t("deviceSync.deviceGroup", "Device group")}
+      </div>
+      <p style={{ marginBottom: "var(--space-3)", color: "var(--text-muted)" }}>
+        {t(
+          "deviceSync.deviceGroupCreateHint",
+          "Set a device group name and password. The password protects membership changes and is never stored on any device.",
+        )}
+      </p>
+      <div
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          gap: "var(--space-2)",
+          maxWidth: 420,
+        }}
+      >
+        <label>
+          {t("deviceSync.groupName", "Group name")}
+          <TextInput
+            aria-label={t("deviceSync.groupName", "Group name")}
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder={t("deviceSync.groupNamePlaceholder", "Home devices")}
+          />
+        </label>
+        {nameMissing && (
+          <span role="alert" style={{ color: "var(--danger)" }}>
+            {t("deviceSync.groupNameRequired", "Group name is required")}
+          </span>
+        )}
+        <label>
+          {t("deviceSync.groupPassword", "Password")}
+          <TextInput
+            aria-label={t("deviceSync.groupPassword", "Password")}
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+          />
+        </label>
+        {password.length > 0 && (
+          <span
+            style={{
+              color:
+                estimatedBits >= 50 ? "var(--text-muted)" : "var(--danger)",
+            }}
+          >
+            {t("deviceSync.passwordStrength", "Estimated strength: {{bits}} bits", {
+              bits: estimatedBits,
+            })}
+          </span>
+        )}
+        {passwordTooWeak && (
+          <span role="alert" style={{ color: "var(--danger)" }}>
+            {t(
+              "deviceSync.passwordTooWeak",
+              "Password is too weak ({{bits}} bits, need at least 50)",
+              { bits: estimatedBits },
+            )}
+          </span>
+        )}
+        <label>
+          {t("deviceSync.groupPasswordConfirm", "Confirm password")}
+          <TextInput
+            aria-label={t(
+              "deviceSync.groupPasswordConfirm",
+              "Confirm password",
+            )}
+            type="password"
+            value={passwordConfirm}
+            onChange={(e) => setPasswordConfirm(e.target.value)}
+          />
+        </label>
+        {passwordMismatch && (
+          <span role="alert" style={{ color: "var(--danger)" }}>
+            {t(
+              "deviceSync.passwordMismatch",
+              "The two passwords do not match",
+            )}
+          </span>
+        )}
+        {error && (
+          <span role="alert" style={{ color: "var(--danger)" }}>
+            {error}
+          </span>
+        )}
+        <div>
+          <Btn loading={submitting} disabled={!canSubmit} onClick={handleCreate}>
+            {t("deviceSync.createDeviceGroup", "Create device group")}
+          </Btn>
+        </div>
+      </div>
+    </section>
+  );
+}
 
 function policyResponseToForm(
   response: SyncPowerPolicyResponse,
@@ -2033,10 +2229,38 @@ export default function DeviceSyncPage() {
   const [statusRefreshKey, setStatusRefreshKey] = useState(0);
   const [diagnostics, setDiagnostics] =
     useState<SyncDiagnosticsResponse | null>(null);
+  const [deviceGroup, setDeviceGroup] = useState<DeviceGroupInfo | null>(null);
+  const [deviceGroupLoaded, setDeviceGroupLoaded] = useState(false);
 
   const handleStatusChange = useCallback((enabled: boolean) => {
     setSyncEnabled(enabled);
   }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (syncEnabled !== true) {
+      setDeviceGroup(null);
+      setDeviceGroupLoaded(true);
+      return () => {
+        cancelled = true;
+      };
+    }
+    setDeviceGroupLoaded(false);
+    syncApi
+      .getConfig()
+      .then((config) => {
+        if (!cancelled) setDeviceGroup(config.device_group ?? null);
+      })
+      .catch(() => {
+        if (!cancelled) setDeviceGroup(null);
+      })
+      .finally(() => {
+        if (!cancelled) setDeviceGroupLoaded(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [syncEnabled, statusRefreshKey]);
 
   return (
     <Page>
@@ -2062,6 +2286,13 @@ export default function DeviceSyncPage() {
             <DisabledOverlay />
           ) : syncEnabled === true ? (
             <>
+              <hr className="rua-divider" />
+              {deviceGroupLoaded && (
+                <DeviceGroupSection
+                  group={deviceGroup}
+                  onCreated={setDeviceGroup}
+                />
+              )}
               <hr className="rua-divider" />
               <PowerPolicySection />
               <hr className="rua-divider" />

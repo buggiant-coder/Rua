@@ -149,7 +149,17 @@ async fn read_json(resp: axum::response::Response) -> Value {
 async fn enable_sync(app: &Router) {
     let resp = request(app, Method::POST, "/api/sync/enable", None).await;
     assert_eq!(resp.status(), StatusCode::OK);
-    let resp = request(app, Method::POST, "/api/sync/network/create", None).await;
+    let resp = request(
+        app,
+        Method::POST,
+        "/api/sync/network/create",
+        Some(serde_json::json!({
+            "group_name": "Test Group",
+            "password": "correct horse battery staple",
+            "password_confirm": "correct horse battery staple",
+        })),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
 }
 

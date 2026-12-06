@@ -71,6 +71,20 @@ async fn json_body(resp: axum::response::Response) -> Value {
     serde_json::from_slice(&bytes).expect("response is JSON")
 }
 
+async fn request_create_network(app: &Router) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sync/network/create")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"group_name":"Test Group","password":"correct horse battery staple","password_confirm":"correct horse battery staple"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
 async fn request_empty(app: &Router, method: &str, uri: &str) -> axum::response::Response {
     app.clone()
         .oneshot(
@@ -139,6 +153,15 @@ async fn attach_remote_prompt_peer(
 
     let remote_dir = tempfile::tempdir().expect("remote tempdir");
     let remote_device = rua_sync::identity::DeviceIdentity::generate();
+    // The pairing flow in this feat still transfers only the namespace secret,
+    // so the fixture shares the host's epoch ring explicitly.
+    let local_ring =
+        rua_sync::control_store::SyncControlStore::from_sync_dir(state.rua_root.join("sync"))
+            .ensure_content_key_ring()
+            .expect("local content key ring");
+    rua_sync::control_store::SyncControlStore::from_sync_dir(remote_dir.path())
+        .write_content_key_ring(&local_ring)
+        .expect("share content key ring");
     let remote_node = rua_sync::endpoint::SyncNode::bind(
         remote_dir.path(),
         network.namespace_secret(),
@@ -150,7 +173,7 @@ async fn attach_remote_prompt_peer(
     let remote_log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
         remote_node.doc().clone(),
         remote_device.to_iroh_author(),
-        network.derive_sync_key(),
+        remote_node.sync_key().clone(),
         remote_node.blobs_store().clone(),
     );
     let change = rua_sync::prompt_adapter::PromptLibrarySyncAdapter::upsert_change(
@@ -209,13 +232,6 @@ async fn collect_v4_changes(state: &AppState) -> Vec<rua_sync::opaque_replica_lo
         let node = guard.as_ref().expect("sync node");
         (node.doc().clone(), node.blobs_store().clone())
     };
-    let network_secret = state
-        .sync_network_secret
-        .read()
-        .unwrap()
-        .as_ref()
-        .expect("network secret")
-        .clone();
     let device = state
         .sync_device
         .read()
@@ -226,7 +242,7 @@ async fn collect_v4_changes(state: &AppState) -> Vec<rua_sync::opaque_replica_lo
     let log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
         sync_doc.clone(),
         device.to_iroh_author(),
-        network_secret.derive_sync_key(),
+        state.active_sync_key().expect("active sync key"),
         blobs_store,
     );
 
@@ -336,17 +352,10 @@ async fn sync_now_reports_local_inbox_drain_failure() {
     let (app, _tmp, state) = build_sync_enabled_app();
     let (_remote_dir, remote_node, _remote_node_id, remote_device) =
         attach_remote_prompt_peer(&state).await;
-    let network = state
-        .sync_network_secret
-        .read()
-        .unwrap()
-        .as_ref()
-        .cloned()
-        .expect("network secret");
     let log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
         remote_node.doc().clone(),
         remote_device.to_iroh_author(),
-        network.derive_sync_key(),
+        remote_node.sync_key().clone(),
         remote_node.blobs_store().clone(),
     );
     let key = log.record_entry_key("prompts", "unreadable.md");
@@ -741,7 +750,7 @@ async fn creating_then_disabling_network_closes_and_clears_device_runtime() {
     assert_eq!(resp.status(), StatusCode::OK);
     assert!(state.device_network.lock().await.is_none());
 
-    let resp = request_empty(&app, "POST", "/api/sync/network/create").await;
+    let resp = request_create_network(&app).await;
     assert_eq!(resp.status(), StatusCode::OK);
     let endpoint = state
         .device_network

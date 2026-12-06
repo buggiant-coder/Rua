@@ -209,7 +209,16 @@ impl BoundSyncNetwork {
             });
         }
 
-        let sync_key = network_secret.derive_sync_key();
+        let sync_key = rua_sync::control_store::SyncControlStore::from_sync_dir(sync_dir)
+            .read_active_sync_key()
+            .map_err(|error| {
+                BoundSyncNetworkError::CorruptDiskSecret(format!("content key ring: {error}"))
+            })?
+            .ok_or_else(|| {
+                BoundSyncNetworkError::CorruptDiskSecret(
+                    "content key ring has no active epoch".to_string(),
+                )
+            })?;
         Ok(Self {
             namespace_id: secret_namespace_id,
             network_secret,

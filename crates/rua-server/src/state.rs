@@ -250,6 +250,9 @@ pub struct AppState {
 
     pub sync_network_secret: Arc<std::sync::RwLock<Option<Arc<rua_sync::identity::NetworkSecret>>>>,
 
+    /// Projection of the active epoch's envelope key for gossip consumers.
+    pub sync_key_cell: crate::services::chat_activity_wake::SyncKeyCell,
+
     pub sync_device: Arc<std::sync::RwLock<Option<Arc<rua_sync::identity::DeviceIdentity>>>>,
     pub remote_history_sync_tx: tokio::sync::mpsc::UnboundedSender<
         crate::services::device_command_bus::ConversationHistorySyncRequest,
@@ -1016,6 +1019,8 @@ impl AppState {
         let sync_runtime = Arc::new(SyncRuntimeController::new(Arc::clone(&sync_trigger)));
         let sync_ns_cell: Arc<std::sync::RwLock<Option<Arc<rua_sync::identity::NetworkSecret>>>> =
             Arc::new(std::sync::RwLock::new(None));
+        let sync_key_cell: crate::services::chat_activity_wake::SyncKeyCell =
+            Arc::new(std::sync::RwLock::new(None));
         let sync_hlc_clock = Arc::new(std::sync::Mutex::new(None));
         let sync_transfer_session_manager_cell = Arc::new(std::sync::RwLock::new(
             None::<rua_device_network::DeviceSessionManager>,
@@ -1047,7 +1052,7 @@ impl AppState {
         conversation_authority
             .set_active_stream_broadcast_hub(Arc::clone(&active_stream_broadcast_hub));
         conversation_authority
-            .set_gossip_broadcast(Arc::clone(&device_network_cell), Arc::clone(&sync_ns_cell));
+            .set_gossip_broadcast(Arc::clone(&device_network_cell), Arc::clone(&sync_key_cell));
         crate::services::chat_activity_wake::spawn_chat_placement_convergence(
             Arc::clone(&chat_activity_wake_hub),
             Arc::clone(&conversation_authority),
@@ -1056,7 +1061,7 @@ impl AppState {
         crate::services::chat_activity_wake::spawn_chat_activity_gossip_publisher(
             Arc::clone(&active_stream_broadcast_hub),
             Arc::clone(&device_network_cell),
-            Arc::clone(&sync_ns_cell),
+            Arc::clone(&sync_key_cell),
             shutdown_tx.subscribe(),
         );
         let terminal_authority = Arc::new(
@@ -1086,6 +1091,12 @@ impl AppState {
 
             if let Some(ns) = ns_opt {
                 *sync_ns_cell.write().unwrap() = Some(Arc::new(ns));
+                if let Ok(sync_key) =
+                    rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir)
+                        .ensure_active_sync_key()
+                {
+                    *sync_key_cell.write().unwrap() = Some(sync_key);
+                }
             } else {
                 tracing::info!("[sync] no network secret found, sync node not started");
             }
@@ -1332,7 +1343,7 @@ impl AppState {
                 let conversation_authority_for_live = Arc::clone(&conversation_authority);
                 let conversation_input_intake_for_live = conversation_input_intake.clone();
                 let chat_activity_wake_hub_for_node = Arc::clone(&chat_activity_wake_hub);
-                let sync_ns_cell_for_node = Arc::clone(&sync_ns_cell);
+                let sync_key_cell_for_node = Arc::clone(&sync_key_cell);
                 let sync_transfer_session_manager_for_node =
                     Arc::clone(&sync_transfer_session_manager_cell);
                 let foreground_operations_for_node = Arc::clone(&foreground_operations);
@@ -1375,10 +1386,12 @@ impl AppState {
                                         bulk_for_node.as_ref().clone()
                                         .with_sync_blobs(node.blobs_store().clone()),
                                     ));
+                                *sync_key_cell_for_node.write().unwrap() =
+                                    Some(node.sync_key().clone());
                                 crate::services::chat_activity_wake::spawn_chat_activity_gossip_listener(
                                     node.network_runtime().clone(),
                                     Arc::clone(&chat_activity_wake_hub_for_node),
-                                    Arc::clone(&sync_ns_cell_for_node),
+                                    Arc::clone(&sync_key_cell_for_node),
                                 );
                                 *sync_transfer_session_manager_for_node.write().unwrap() =
                                     Some(node.network_runtime().session_manager().clone());
@@ -1797,6 +1810,7 @@ impl AppState {
             sync_control_lock: Arc::new(tokio::sync::Mutex::new(())),
             sync_power_policy,
             sync_network_secret: sync_ns_cell,
+            sync_key_cell,
             sync_device: sync_device_cell,
             remote_history_sync_tx,
             sync_hlc_clock,
@@ -2202,6 +2216,24 @@ impl AppState {
         Some(handler)
     }
 
+    /// Persisted device group metadata (name, short id, KDF parameters).
+    pub fn device_group_metadata(
+        &self,
+    ) -> Option<rua_sync::device_group_credential::DeviceGroupMetadata> {
+        rua_sync::control_store::SyncControlStore::from_sync_dir(self.rua_root.join("sync"))
+            .read_device_group()
+            .ok()
+            .flatten()
+    }
+
+    /// Active epoch Content Key projected to the envelope SyncKey.
+    pub fn active_sync_key(&self) -> Option<rua_sync::crypto::SyncKey> {
+        rua_sync::control_store::SyncControlStore::from_sync_dir(self.rua_root.join("sync"))
+            .read_active_sync_key()
+            .ok()
+            .flatten()
+    }
+
     pub async fn bound_sync_network(&self) -> Result<BoundSyncNetwork, BoundSyncNetworkError> {
         let sync_dir = self.rua_root.join("sync");
         let network_secret = self
@@ -2248,10 +2280,11 @@ impl AppState {
                         .with_sync_blobs(node.blobs_store().clone()),
                 ));
         }
+        *self.sync_key_cell.write().unwrap() = Some(node.sync_key().clone());
         crate::services::chat_activity_wake::spawn_chat_activity_gossip_listener(
             runtime.clone(),
             Arc::clone(&self.chat_activity_wake_hub),
-            Arc::clone(&self.sync_network_secret),
+            Arc::clone(&self.sync_key_cell),
         );
         let session_manager = runtime.session_manager().clone();
         let (old_runtime, old_node) = {

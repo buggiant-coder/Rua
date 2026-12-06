@@ -234,8 +234,21 @@ export interface SyncStatusResponse {
   effective_power_policy?: EffectiveSyncPowerPolicy;
 }
 
+export interface DeviceGroupInfo {
+  name: string;
+  short_network_id: string;
+  active_epoch: number;
+}
+
 export interface SyncConfigResponse {
   enabled: boolean;
+  device_group?: DeviceGroupInfo | null;
+}
+
+export interface SyncCreateNetworkRequest {
+  group_name: string;
+  password: string;
+  password_confirm: string;
 }
 
 export interface SyncEnableResponse {
@@ -262,6 +275,7 @@ export interface SyncCreateNetworkResponse {
   enabled: boolean;
   created: boolean;
   namespace_id: string;
+  device_group?: DeviceGroupInfo | null;
 }
 
 export interface SyncDisableResponse {
@@ -613,10 +627,13 @@ export const syncApi = {
     return res.json();
   },
 
-  createNetwork: async (): Promise<SyncCreateNetworkResponse> => {
+  createNetwork: async (
+    request: SyncCreateNetworkRequest,
+  ): Promise<SyncCreateNetworkResponse> => {
     const res = await fetch(getApiUrl("/sync/network/create"), {
       method: "POST",
       headers: authHeaders(),
+      body: JSON.stringify(request),
     });
     if (!res.ok)
       throw await readSyncError(res, "Failed to create sync network");

@@ -10456,10 +10456,10 @@ async fn chat_live_wake_gossip_bridge_does_not_open_device_sessions() {
             ),
         ),
     );
-    let secret_cell: rua_server::services::chat_activity_wake::SyncNetworkSecretCell =
-        Arc::new(std::sync::RwLock::new(Some(Arc::new(
-            rua_sync::identity::NetworkSecret::from_bytes(&network_secret),
-        ))));
+    let secret_cell: rua_server::services::chat_activity_wake::SyncKeyCell =
+        Arc::new(std::sync::RwLock::new(Some(
+            rua_sync::crypto::SyncKey::from_bytes(network_secret),
+        )));
     let (publisher_shutdown, publisher_shutdown_rx) = tokio::sync::watch::channel(false);
     spawn_chat_activity_gossip_publisher(
         Arc::clone(&activity_hub),
@@ -10547,10 +10547,10 @@ async fn authority_takeover_broadcasts_placement_changed_over_gossip() {
     )
     .await;
     let wake_hub = ChatActivityWakeHub::new();
-    let secret_cell: rua_server::services::chat_activity_wake::SyncNetworkSecretCell =
-        Arc::new(std::sync::RwLock::new(Some(Arc::new(
-            rua_sync::identity::NetworkSecret::from_bytes(&network_secret),
-        ))));
+    let secret_cell: rua_server::services::chat_activity_wake::SyncKeyCell =
+        Arc::new(std::sync::RwLock::new(Some(
+            rua_sync::crypto::SyncKey::from_bytes(network_secret),
+        )));
     spawn_chat_activity_gossip_listener(
         target.runtime.clone(),
         Arc::clone(&wake_hub),

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use axum::body::Bytes;
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -507,6 +508,8 @@ struct SyncStatusResponse {
 #[derive(Serialize)]
 struct SyncConfigResponse {
     enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_group: Option<DeviceGroupInfo>,
 }
 
 #[derive(Serialize)]
@@ -633,10 +636,26 @@ async fn get_sync_status(state: axum::extract::State<AppState>) -> Response {
 }
 
 async fn get_sync_config(state: axum::extract::State<AppState>) -> Response {
+    let control_store =
+        rua_sync::control_store::SyncControlStore::from_sync_dir(state.rua_root.join("sync"));
+    let device_group = control_store
+        .read_device_group()
+        .ok()
+        .flatten()
+        .map(|metadata| {
+            let active_epoch = control_store
+                .read_epoch_chain()
+                .ok()
+                .flatten()
+                .and_then(|chain| chain.active_epoch().ok())
+                .unwrap_or(rua_sync::network_epoch::ROOT_EPOCH);
+            DeviceGroupInfo::from_metadata(&metadata, active_epoch)
+        });
     (
         StatusCode::OK,
         Json(SyncConfigResponse {
             enabled: state.sync_enabled.load(Ordering::SeqCst),
+            device_group,
         }),
     )
         .into_response()
@@ -1089,11 +1108,65 @@ struct EnableResponse {
     membership: crate::sync_network::SyncNetworkMembership,
 }
 
+#[derive(Deserialize)]
+struct CreateNetworkRequest {
+    group_name: String,
+    password: String,
+    password_confirm: String,
+}
+
+#[derive(Serialize)]
+struct DeviceGroupInfo {
+    name: String,
+    short_network_id: String,
+    active_epoch: u64,
+}
+
+impl DeviceGroupInfo {
+    fn from_metadata(
+        metadata: &rua_sync::device_group_credential::DeviceGroupMetadata,
+        active_epoch: u64,
+    ) -> Self {
+        Self {
+            name: metadata.group_name.clone(),
+            short_network_id: metadata.short_network_id.clone(),
+            active_epoch,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct CreateNetworkResponse {
     enabled: bool,
     created: bool,
     namespace_id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_group: Option<DeviceGroupInfo>,
+}
+
+fn credential_error_response(
+    error: &rua_sync::device_group_credential::CredentialError,
+) -> Response {
+    use rua_sync::device_group_credential::CredentialError;
+    let reason = match error {
+        CredentialError::EmptyGroupName
+        | CredentialError::GroupNameTooLong { .. }
+        | CredentialError::GroupNameControlCharacters => "invalid_group_name",
+        CredentialError::EmptyPassword => "empty_password",
+        CredentialError::PasswordMismatch => "password_mismatch",
+        CredentialError::PasswordTooWeak { .. } => "weak_password",
+        CredentialError::InvalidKdf(_) | CredentialError::Derive(_) => {
+            "credential_derivation_failed"
+        }
+    };
+    error_response(StatusCode::UNPROCESSABLE_ENTITY, reason, error.to_string())
+}
+
+fn now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 async fn enable_sync(state: axum::extract::State<AppState>) -> Response {
@@ -1190,6 +1263,7 @@ async fn enable_sync(state: axum::extract::State<AppState>) -> Response {
     } else {
         *state.sync_device.write().unwrap() = Some(device);
         *state.sync_network_secret.write().unwrap() = None;
+        *state.sync_key_cell.write().unwrap() = None;
         state.clear_sync_node().await;
         state.sync_runtime.mark_not_paired().await;
     }
@@ -1216,14 +1290,30 @@ async fn enable_sync(state: axum::extract::State<AppState>) -> Response {
         .into_response()
 }
 
-async fn create_sync_network(state: axum::extract::State<AppState>) -> Response {
+async fn create_sync_network(state: axum::extract::State<AppState>, body: Bytes) -> Response {
     let _control = state.sync_control_lock.lock().await;
     if let Some(r) = require_sync_enabled(&state) {
         return r;
     }
 
+    let request = if body.is_empty() {
+        None
+    } else {
+        match serde_json::from_slice::<CreateNetworkRequest>(&body) {
+            Ok(request) => Some(request),
+            Err(error) => {
+                return error_response(
+                    StatusCode::BAD_REQUEST,
+                    "invalid_create_request",
+                    format!("invalid device group credential: {error}"),
+                );
+            }
+        }
+    };
+
     let sync_dir = state.rua_root.join("sync");
     std::fs::create_dir_all(&sync_dir).ok();
+    let control_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
 
     let device = match rua_sync::identity::DeviceIdentity::generate_or_load(&state.rua_root) {
         Ok(d) => d,
@@ -1234,6 +1324,54 @@ async fn create_sync_network(state: axum::extract::State<AppState>) -> Response 
                 format!("failed to load device identity: {e}"),
             );
         }
+    };
+
+    let existing_group = match control_store.read_device_group() {
+        Ok(group) => group,
+        Err(e) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "load_device_group_failed",
+                format!("failed to load device group: {e}"),
+            );
+        }
+    };
+
+    // Validate before touching persisted network state so a weak or mismatched
+    // password cannot leave a half-created network behind.
+    let validated = if existing_group.is_none() {
+        let Some(request) = request else {
+            return error_response(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "device_group_credential_required",
+                "creating a sync network requires a device group name and password".into(),
+            );
+        };
+        let group_name = request.group_name;
+        let password = request.password;
+        let password_confirm = request.password_confirm;
+        let validated = tokio::task::spawn_blocking(move || {
+            rua_sync::device_group_credential::validate_new_credential(
+                &group_name,
+                &password,
+                &password_confirm,
+                rua_sync::device_group_credential::Argon2KdfParams::recommended(),
+            )
+        })
+        .await;
+        match validated {
+            Ok(Ok(validated)) => Some(validated),
+            Ok(Err(error)) => return credential_error_response(&error),
+            Err(error) => {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "credential_derivation_failed",
+                    format!("failed to derive device group credential: {error}"),
+                );
+            }
+        }
+    } else {
+        None
     };
 
     let (ns, created) = match rua_sync::identity::NetworkSecret::load(&sync_dir) {
@@ -1257,6 +1395,91 @@ async fn create_sync_network(state: axum::extract::State<AppState>) -> Response 
             );
         }
     };
+
+    let device_group = if let Some(validated) = validated {
+        let mut manifest = rua_sync::network_epoch::NetworkEpochManifest::root(
+            rua_sync::network_epoch::EpochMember::from_identity(&device),
+            validated.recovery_public_key(),
+            hex::encode(validated.salt),
+            validated.kdf,
+        );
+        if let Err(error) = manifest.sign(
+            rua_sync::network_epoch::EpochSigner::Device(device.device_id_short()),
+            &device.signing_key(),
+        ) {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "epoch_manifest_sign_failed",
+                format!("failed to sign epoch manifest: {error}"),
+            );
+        }
+        if let Err(error) = manifest.sign(
+            rua_sync::network_epoch::EpochSigner::Recovery,
+            &validated.recovery_signing_key,
+        ) {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "epoch_manifest_sign_failed",
+                format!("failed to sign epoch manifest: {error}"),
+            );
+        }
+        let chain = rua_sync::network_epoch::EpochChain::new(manifest);
+        if let Err(error) = chain.verify() {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "epoch_chain_invalid",
+                format!("created epoch chain is invalid: {error}"),
+            );
+        }
+        let metadata = validated.metadata(now_ms());
+        if let Err(error) = control_store.write_epoch_chain(&chain) {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "save_epoch_chain_failed",
+                format!("failed to save epoch chain: {error}"),
+            );
+        }
+        if let Err(error) = control_store.write_device_group(&metadata) {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "save_device_group_failed",
+                format!("failed to save device group: {error}"),
+            );
+        }
+        if let Err(error) = control_store
+            .write_content_key_ring(&rua_sync::network_epoch::ContentKeyRing::generate_root())
+        {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "save_content_key_failed",
+                format!("failed to save content key ring: {error}"),
+            );
+        }
+        Some(DeviceGroupInfo::from_metadata(
+            &metadata,
+            rua_sync::network_epoch::ROOT_EPOCH,
+        ))
+    } else {
+        existing_group.map(|metadata| {
+            let active_epoch = control_store
+                .read_epoch_chain()
+                .ok()
+                .flatten()
+                .and_then(|chain| chain.active_epoch().ok())
+                .unwrap_or(rua_sync::network_epoch::ROOT_EPOCH);
+            DeviceGroupInfo::from_metadata(&metadata, active_epoch)
+        })
+    };
+
+    // A network without a ring (manually seeded fixture or pre-credential data)
+    // still needs a random epoch key before it can carry ciphertext.
+    if let Err(error) = control_store.ensure_content_key_ring() {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "save_content_key_failed",
+            format!("failed to ensure content key ring: {error}"),
+        );
+    }
 
     let namespace_id = hex::encode(ns.namespace_id().as_bytes());
     let device = Arc::new(device);
@@ -1301,6 +1524,7 @@ async fn create_sync_network(state: axum::extract::State<AppState>) -> Response 
             enabled: true,
             created,
             namespace_id,
+            device_group,
         }),
     )
         .into_response()
@@ -1359,6 +1583,7 @@ async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
     }
 
     *state.sync_network_secret.write().unwrap() = None;
+    *state.sync_key_cell.write().unwrap() = None;
 
     {
         let mut trigger_guard = state.sync_trigger.write().await;
@@ -1369,6 +1594,15 @@ async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
     // delete the user's saved local name. Membership/export still stops because
     // sync is disabled; unrelated remote rows are dropped from the projection.
     let control_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    for cleanup in [
+        control_store.remove_device_group(),
+        control_store.remove_epoch_chain(),
+        control_store.remove_content_key_ring(),
+    ] {
+        if let Err(error) = cleanup {
+            tracing::warn!(error = %error, "[sync] failed to remove epoch state while disabling");
+        }
+    }
     let local_device_id_hex = state.sync_device.read().ok().and_then(|guard| {
         guard
             .as_ref()

@@ -67,7 +67,7 @@ async fn spawn_node(
     let log = OpaqueReplicaLog::new(
         node.doc().clone(),
         device.to_iroh_author(),
-        network.derive_sync_key(),
+        node.sync_key().clone(),
         node.blobs_store().clone(),
     );
     (dir, device, node, log)

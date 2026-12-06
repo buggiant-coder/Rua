@@ -33,14 +33,13 @@ async fn spawn_log() -> (
     let tempdir = tempfile::TempDir::new().unwrap();
     let device = DeviceIdentity::generate();
     let network = NetworkSecret::generate();
-    let sync_key = network.derive_sync_key();
     let node = SyncNode::bind_local(tempdir.path(), network.namespace_secret(), &device)
         .await
         .unwrap();
     let log = OpaqueReplicaLog::new(
         node.doc().clone(),
         device.to_iroh_author(),
-        sync_key,
+        node.sync_key().clone(),
         node.blobs_store().clone(),
     );
     (tempdir, node, log, device)
@@ -179,14 +178,13 @@ async fn production_node_persists_replica_log_blob_content_across_restart() {
     let tempdir = tempfile::TempDir::new().unwrap();
     let device = DeviceIdentity::generate();
     let network = NetworkSecret::generate();
-    let sync_key = network.derive_sync_key();
     let node = SyncNode::bind(tempdir.path(), network.namespace_secret(), &device, None)
         .await
         .unwrap();
     let log = OpaqueReplicaLog::new(
         node.doc().clone(),
         device.to_iroh_author(),
-        sync_key.clone(),
+        node.sync_key().clone(),
         node.blobs_store().clone(),
     );
     let change = SyncChange::new(
@@ -207,7 +205,7 @@ async fn production_node_persists_replica_log_blob_content_across_restart() {
     let log = OpaqueReplicaLog::new(
         node.doc().clone(),
         device.to_iroh_author(),
-        sync_key,
+        node.sync_key().clone(),
         node.blobs_store().clone(),
     );
     let recovered = log

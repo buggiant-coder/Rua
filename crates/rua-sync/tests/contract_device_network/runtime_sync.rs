@@ -198,7 +198,7 @@ async fn offline_agent_and_project_chat_deletes_converge_after_reconnect() {
     let node_b = SyncNode::bind_local(dir_b.path(), network.namespace_secret(), &device_b)
         .await
         .expect("bind node B");
-    let sync_key = network.derive_sync_key();
+    let sync_key = rua_sync::crypto::SyncKey::from_bytes(network.to_bytes());
     let log_a = OpaqueReplicaLog::new(
         node_a.doc().clone(),
         device_a.to_iroh_author(),
@@ -307,7 +307,7 @@ async fn device_network_runtime_preserves_sync_blob_fetch_and_shutdown() {
     let node_c = SyncNode::bind_local(dir_c.path(), network.namespace_secret(), &device_c)
         .await
         .expect("bind node C");
-    let sync_key = network.derive_sync_key();
+    let sync_key = rua_sync::crypto::SyncKey::from_bytes(network.to_bytes());
 
     assert_eq!(
         node_a.network_runtime().diagnostics().local_device_id,
