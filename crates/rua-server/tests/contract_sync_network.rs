@@ -215,3 +215,197 @@ fn two_existing_networks_require_an_explicit_direction_without_writing_state() {
         "direction choice must not write namespace state"
     );
 }
+
+mod network_merge_contract {
+    use rua_sync::device_group_credential::{
+        validate_new_credential_with_salt, Argon2KdfParams, DeviceGroupMetadata,
+    };
+    use rua_sync::device_list::{DeviceEntry, DeviceList};
+    use rua_sync::identity::DeviceIdentity;
+    use rua_sync::network_epoch::{
+        ContentKeyRing, EpochChain, EpochMember, EpochSigner, NetworkEpochManifest,
+    };
+    use rua_sync::network_merge::{
+        adopt_target_network, merge_notice_key, network_display,
+        rotate_target_epoch_with_members, MergeDirection, NetworkDisplay,
+    };
+
+    const TARGET_PASSWORD: &str = "target network password with enough entropy";
+    const LOSER_PASSWORD: &str = "loser network password with enough entropy";
+
+    fn test_kdf() -> Argon2KdfParams {
+        Argon2KdfParams {
+            m_cost_kib: 8 * 1024,
+            t_cost: 1,
+            p_cost: 1,
+        }
+    }
+
+    fn entry(device: &DeviceIdentity, name: &str) -> DeviceEntry {
+        DeviceEntry {
+            device_id: device.device_id_short(),
+            public_key: device.public_key().to_bytes(),
+            label: String::new(),
+            friendly_name: name.to_string(),
+            added_at_ms: 1,
+            last_seen_ms: 0,
+            direct_addrs: Vec::new(),
+        }
+    }
+
+    fn seed_group(
+        devices: &[&DeviceIdentity],
+        group_name: &str,
+        password: &str,
+        salt: [u8; 16],
+    ) -> (EpochChain, ContentKeyRing, DeviceGroupMetadata, DeviceList) {
+        let owner = devices[0];
+        let kdf = test_kdf();
+        let validated =
+            validate_new_credential_with_salt(group_name, password, password, kdf, salt).unwrap();
+        let mut manifest = NetworkEpochManifest::root(
+            EpochMember::from_identity(owner),
+            validated.recovery_public_key(),
+            hex::encode(salt),
+            kdf,
+        );
+        manifest.members = devices
+            .iter()
+            .map(|device| EpochMember::from_identity(device))
+            .collect();
+        manifest
+            .sign(
+                EpochSigner::Device(owner.device_id_short()),
+                &owner.signing_key(),
+            )
+            .unwrap();
+        manifest
+            .sign(EpochSigner::Recovery, &validated.recovery_signing_key)
+            .unwrap();
+        let chain = EpochChain::new(manifest);
+        let ring = ContentKeyRing::generate_root();
+        let metadata = validated.metadata(42);
+        let mut list = DeviceList::new();
+        for device in devices {
+            list.add_device(entry(device, group_name));
+        }
+        (chain, ring, metadata, list)
+    }
+
+    #[test]
+    fn merge_keeps_the_target_chain_root_and_retires_the_old_password() {
+        let target_owner = DeviceIdentity::generate();
+        let target_peer = DeviceIdentity::generate();
+        let loser_owner = DeviceIdentity::generate();
+        let loser_peer = DeviceIdentity::generate();
+
+        let (target_chain, target_ring, target_group, target_list) = seed_group(
+            &[&target_owner, &target_peer],
+            "keep me",
+            TARGET_PASSWORD,
+            [21u8; 16],
+        );
+        let (loser_chain, _loser_ring, loser_group, loser_list) = seed_group(
+            &[&loser_owner, &loser_peer],
+            "discard me",
+            LOSER_PASSWORD,
+            [22u8; 16],
+        );
+
+        let merged = rotate_target_epoch_with_members(
+            &target_owner,
+            TARGET_PASSWORD,
+            &target_chain,
+            &target_ring,
+            &target_group,
+            &loser_chain.active().unwrap().members,
+            &target_list,
+            &loser_list,
+        )
+        .expect("target keeps its network and absorbs every loser Device");
+
+        assert_eq!(merged.chain.manifests[0], target_chain.manifests[0]);
+        assert_eq!(merged.chain.active_epoch().unwrap(), 2);
+        let active = merged.chain.active().unwrap();
+        for device in [&target_owner, &target_peer, &loser_owner, &loser_peer] {
+            assert!(active
+                .members
+                .iter()
+                .any(|member| member.device_id == device.device_id_short()));
+        }
+
+        // Exactly one group identity survives, and it is the target's.
+        let target_display = network_display(&target_group);
+        assert_eq!(network_display(&merged.device_group), target_display);
+        assert_ne!(
+            network_display(&merged.device_group),
+            network_display(&loser_group)
+        );
+
+        // The discarded password cannot sign a manifest the target accepts.
+        let retired = rotate_target_epoch_with_members(
+            &target_owner,
+            LOSER_PASSWORD,
+            &target_chain,
+            &target_ring,
+            &target_group,
+            &loser_chain.active().unwrap().members,
+            &target_list,
+            &loser_list,
+        );
+        assert!(retired.is_err());
+
+        // The adopting Device verifies the merged chain from epoch 1 and keeps
+        // only the merged active key.
+        let adopted = adopt_target_network(
+            &loser_owner,
+            merged.chain.manifests.clone(),
+            &merged.device_group,
+            &merged.device_list,
+        )
+        .expect("loser opens its merged grant");
+        assert_eq!(adopted.ring.active_epoch(), 2);
+        assert_eq!(
+            adopted.ring.active_content_key(),
+            merged.ring.active_content_key()
+        );
+        assert_eq!(adopted.ring.retired_epochs().count(), 0);
+        assert_eq!(adopted.device_group.group_name, "keep me");
+    }
+
+    #[test]
+    fn merge_direction_wire_names_are_stable() {
+        let join = serde_json::to_string(&MergeDirection::JoinPeer).unwrap();
+        let keep = serde_json::to_string(&MergeDirection::KeepMine).unwrap();
+        assert_eq!(join, "\"join_peer\"");
+        assert_eq!(keep, "\"keep_mine\"");
+        assert_eq!(MergeDirection::JoinPeer.as_str(), "join_peer");
+        assert_eq!(MergeDirection::KeepMine.as_str(), "keep_mine");
+    }
+
+    #[test]
+    fn merge_notice_locations_are_namespace_scoped_and_not_record_keys() {
+        let a = [1u8; 32];
+        let b = [2u8; 32];
+        assert_ne!(merge_notice_key(&a), merge_notice_key(&b));
+        assert!(merge_notice_key(&a)
+            .starts_with(rua_sync::network_merge::MERGE_NOTICE_KEY_PREFIX));
+        assert!(rua_sync::network_merge::is_merge_notice_entry_key(
+            &merge_notice_key(&a)
+        ));
+    }
+
+    #[test]
+    fn network_display_is_the_target_group_projection() {
+        let target = DeviceIdentity::generate();
+        let (_chain, _ring, group, _list) = seed_group(
+            &[&target],
+            "home",
+            TARGET_PASSWORD,
+            [23u8; 16],
+        );
+        let display: NetworkDisplay = network_display(&group);
+        assert_eq!(display.group_name, "home");
+        assert!(!display.short_network_id.is_empty());
+    }
+}

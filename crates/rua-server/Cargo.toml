@@ -113,6 +113,10 @@ name = "contract_sync"
 path = "tests/contract_sync.rs"
 
 [[test]]
+name = "contract_sync_network"
+path = "tests/contract_sync_network.rs"
+
+[[test]]
 name = "channels"
 path = "tests/channels.rs"
 

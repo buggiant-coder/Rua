@@ -9,6 +9,7 @@ fn consumed_pin_reports_finalizing_status_until_pairing_result_is_recorded() {
         pin: Some(pin),
         initiator_running: true,
         result: None,
+        merge_prompt: None,
     };
 
     assert_eq!(state.status(), PairingStatusKind::Consumed);

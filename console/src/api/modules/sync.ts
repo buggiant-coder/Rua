@@ -12,6 +12,11 @@ export interface PairingStatusResponse {
   pin?: string;
   remaining_secs?: number;
   error?: string;
+  /** Set while two existing networks wait for a direction choice. */
+  merge?: {
+    local?: NetworkDisplay | null;
+    peer?: NetworkDisplay | null;
+  } | null;
 }
 
 export interface InitiateRequest {
@@ -27,6 +32,14 @@ export interface JoinResponse {
   device_public_key: string;
 }
 
+/** User-visible identity of one side of a network merge. */
+export interface NetworkDisplay {
+  group_name: string;
+  short_network_id: string;
+}
+
+export type MergeDirection = "join_peer" | "keep_mine";
+
 export interface JoinError {
   detail: string;
   reason:
@@ -35,6 +48,8 @@ export interface JoinError {
     | "wrong-password"
     | "needs-direction"
     | "network";
+  local?: NetworkDisplay | null;
+  peer?: NetworkDisplay | null;
 }
 
 function authHeaders(): Record<string, string> {
@@ -852,6 +867,28 @@ export const pairingApi = {
     return res.json();
   },
 
+  mergeDirection: async (
+    pin: string,
+    direction: MergeDirection,
+    password: string,
+  ): Promise<JoinResponse> => {
+    const res = await fetch(getApiUrl("/sync/pairing/merge"), {
+      method: "POST",
+      headers: authHeaders(),
+      body: JSON.stringify({ pin, direction, password }),
+    });
+    if (!res.ok) {
+      const err: JoinError = await res.json().catch(() => ({
+        detail: "Failed to merge networks",
+        reason: "network" as const,
+      }));
+      const error = new Error(err.detail) as Error & { reason: string };
+      error.reason = err.reason;
+      throw error;
+    }
+    return res.json();
+  },
+
   join: async (pin: string): Promise<JoinResponse> => {
     const res = await fetch(getApiUrl("/sync/pairing/join"), {
       method: "POST",
@@ -863,8 +900,14 @@ export const pairingApi = {
         detail: "Connection failed",
         reason: "network" as const,
       }));
-      const error = new Error(err.detail) as Error & { reason: string };
+      const error = new Error(err.detail) as Error & {
+        reason: string;
+        local?: NetworkDisplay | null;
+        peer?: NetworkDisplay | null;
+      };
       error.reason = err.reason;
+      error.local = err.local;
+      error.peer = err.peer;
       throw error;
     }
     return res.json();

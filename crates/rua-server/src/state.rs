@@ -2312,6 +2312,274 @@ impl AppState {
         BoundSyncNetwork::from_optional_parts(&sync_dir, node.as_ref(), network_secret, device)
     }
 
+    /// Apply a verified direction-scoped network merge.
+    ///
+    /// The target side keeps its namespace and appends one epoch containing the
+    /// discarded group's members. The adopting side publishes a merge notice
+    /// into its old namespace, switches to the target namespace, then re-exports
+    /// its local state under the target Content Key.
+    pub async fn apply_network_merge(
+        &self,
+        handshake: rua_sync::pairing_orchestrator::MergeHandshake,
+    ) -> Result<(), String> {
+        use rua_sync::pairing_orchestrator::MergeRole;
+
+        match handshake.role {
+            MergeRole::Target => {
+                let sync_dir = self.rua_root.join("sync");
+                let store =
+                    rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+                store
+                    .write_epoch_chain(&handshake.chain)
+                    .map_err(|error| format!("write merged epoch chain: {error}"))?;
+                store
+                    .write_content_key_ring(&handshake.ring)
+                    .map_err(|error| format!("write merged Content Key ring: {error}"))?;
+                let mut device_list = handshake.device_list;
+                if let Ok(current) = store.read_device_list() {
+                    device_list.merge_name_facts_from(&current);
+                }
+                store
+                    .write_device_list(&device_list)
+                    .map_err(|error| format!("write merged device list: {error}"))?;
+                self.publish_epoch_manifests(&handshake.chain).await;
+                crate::endpoints::pairing::reinit_sync_after_pairing(
+                    self,
+                    None,
+                    "network_merge_target",
+                )
+                .await?;
+                tracing::info!(
+                    epoch = handshake.chain.active_epoch().unwrap_or_default(),
+                    "[network-merge] target network kept and extended"
+                );
+                Ok(())
+            }
+            MergeRole::Adopting => {
+                self.apply_adopting_network_merge(
+                    handshake.namespace_secret_bytes,
+                    handshake.chain,
+                    handshake.ring,
+                    handshake.device_group,
+                    handshake.device_list,
+                    true,
+                )
+                .await
+            }
+        }
+    }
+
+    /// Devices that did not take part in a merge follow the notice written into
+    /// the old namespace. The target chain is verified from epoch 1 before any
+    /// local state changes.
+    pub async fn follow_network_merge_notice(&self) -> Result<bool, String> {
+        let bound = match self.bound_sync_network().await {
+            Ok(bound) => bound,
+            Err(_) => return Ok(false),
+        };
+        let log = bound.opaque_replica_log();
+        let namespace_id = *bound.namespace_id().as_bytes();
+        let Some(notice) =
+            rua_sync::network_merge::read_merge_notice(&log, &namespace_id)
+                .await
+                .map_err(|error| format!("read merge notice: {error}"))?
+        else {
+            return Ok(false);
+        };
+        let device = self
+            .sync_device
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(Arc::clone))
+            .ok_or_else(|| "local Device identity is unavailable".to_string())?;
+        // The notice must be authored by a Device that is a member of this
+        // Device's current epoch, or it is not a merge notice we follow.
+        let store = rua_sync::control_store::SyncControlStore::from_sync_dir(
+            self.rua_root.join("sync"),
+        );
+        let local_chain = store
+            .read_epoch_chain()
+            .map_err(|error| format!("read local epoch chain: {error}"))?
+            .ok_or_else(|| "local epoch chain is missing".to_string())?;
+        local_chain
+            .verify()
+            .map_err(|error| format!("local epoch chain is invalid: {error}"))?;
+        let author = local_chain
+            .active()
+            .map_err(|error| format!("read local active epoch: {error}"))?
+            .members
+            .iter()
+            .find(|member| member.device_id == notice.merged_by)
+            .ok_or_else(|| "merge notice author is not a member of this network".to_string())?;
+        rua_sync::network_merge::verify_merge_notice(&notice, &author.ed25519_public_key)
+            .map_err(|error| format!("verify merge notice: {error}"))?;
+        // Release the old replica-log handles before the runtime is rebound.
+        drop(log);
+        drop(bound);
+        let adopted = rua_sync::network_merge::adopt_target_network(
+            &device,
+            notice.target_chain,
+            &notice.target_group,
+            &notice.target_device_list,
+        )
+        .map_err(|error| format!("follow merge notice: {error}"))?;
+        tracing::info!(
+            merged_by = %hex::encode(notice.merged_by),
+            "[network-merge] following forwarded merge notice"
+        );
+        self.apply_adopting_network_merge(
+            notice.target_namespace_secret,
+            adopted.chain,
+            adopted.ring,
+            adopted.device_group,
+            adopted.device_list,
+            false,
+        )
+        .await?;
+        Ok(true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn apply_adopting_network_merge(
+        &self,
+        namespace_secret_bytes: [u8; 32],
+        chain: rua_sync::network_epoch::EpochChain,
+        ring: rua_sync::network_epoch::ContentKeyRing,
+        device_group: rua_sync::device_group_credential::DeviceGroupMetadata,
+        device_list: rua_sync::device_list::DeviceList,
+        publish_notice: bool,
+    ) -> Result<(), String> {
+        let sync_dir = self.rua_root.join("sync");
+        let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+        let device = self
+            .sync_device
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(Arc::clone))
+            .ok_or_else(|| "local Device identity is unavailable".to_string())?;
+
+        // Capture the loser's local state before any namespace switch, while the
+        // old replica log is still bound.
+        let frozen = crate::services::sync_ops::capture_full_export_v4_bootstrap(self).await;
+
+        if publish_notice {
+            if let Ok(bound) = self.bound_sync_network().await {
+                let namespace_id = *bound.namespace_id().as_bytes();
+                let mut notice = rua_sync::network_merge::MergeNotice {
+                    target_namespace_secret: namespace_secret_bytes,
+                    target_group: device_group.clone(),
+                    target_chain: chain.manifests.clone(),
+                    target_device_list: device_list.clone(),
+                    merged_by: device.device_id_short(),
+                    signature: None,
+                };
+                match rua_sync::network_merge::sign_merge_notice(
+                    &mut notice,
+                    &device.signing_key(),
+                ) {
+                    Ok(()) => {
+                        if let Err(error) = rua_sync::network_merge::publish_merge_notice(
+                            &bound.opaque_replica_log(),
+                            &namespace_id,
+                            &notice,
+                        )
+                        .await
+                        {
+                            tracing::warn!(
+                                %error,
+                                "[network-merge] failed to publish merge notice"
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "[network-merge] failed to sign merge notice");
+                    }
+                }
+                // Best-effort push of the notice to the Devices left behind
+                // before this Device stops serving the old namespace.
+                match tokio::time::timeout(
+                    std::time::Duration::from_secs(15),
+                    crate::sync_cycle::run_first_sync_cycle_to_all_device_list_peers(
+                        &self.sync_node,
+                        &sync_dir,
+                    ),
+                )
+                .await
+                {
+                    Ok(Ok(result)) => tracing::info!(
+                        attempted = result.attempted,
+                        succeeded = result.succeeded,
+                        "[network-merge] forwarded merge notice to old namespace peers"
+                    ),
+                    Ok(Err(error)) => {
+                        tracing::warn!(%error, "[network-merge] notice sync failed")
+                    }
+                    Err(_) => {
+                        tracing::warn!("[network-merge] notice sync timed out")
+                    }
+                }
+            }
+        }
+
+        // The discarded namespace is no longer reachable from this Device:
+        // drop its local replica so no old namespace survives the switch.
+        if let Some(node) = self.sync_node.lock().await.as_ref() {
+            let retired_namespace = node.namespace_id();
+            if let Err(error) = node.docs().drop_doc(retired_namespace).await {
+                tracing::warn!(
+                    %error,
+                    "[network-merge] failed to drop discarded namespace replica"
+                );
+            }
+        }
+
+        rua_sync::identity::NetworkSecret::from_bytes(&namespace_secret_bytes)
+            .save(&sync_dir)
+            .map_err(|error| format!("save target network secret: {error}"))?;
+        store
+            .write_device_group(&device_group)
+            .map_err(|error| format!("write target device group: {error}"))?;
+        store
+            .write_epoch_chain(&chain)
+            .map_err(|error| format!("write target epoch chain: {error}"))?;
+        store
+            .write_content_key_ring(&ring)
+            .map_err(|error| format!("write target Content Key ring: {error}"))?;
+        let mut merged_list = device_list;
+        if let Ok(current) = store.read_device_list() {
+            merged_list.merge_name_facts_from(&current);
+        }
+        let member_ids = chain
+            .active()
+            .map(|active| {
+                active
+                    .members
+                    .iter()
+                    .map(|member| member.device_id)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        rua_sync::device_list::retain_epoch_members(
+            &mut merged_list,
+            device.device_id_short(),
+            &member_ids,
+        );
+        store
+            .write_device_list(&merged_list)
+            .map_err(|error| format!("write merged device list: {error}"))?;
+
+        tracing::info!(
+            epoch = chain.active_epoch().unwrap_or_default(),
+            "[network-merge] adopting target namespace"
+        );
+        crate::endpoints::pairing::reinit_sync_after_pairing(
+            self,
+            frozen,
+            "network_merge_adopt",
+        )
+        .await
+    }
+
     pub async fn install_sync_node(&self, node: rua_sync::endpoint::SyncNode) {
         let runtime = node.network_runtime().clone();
         let local_device_id =
@@ -2620,6 +2888,13 @@ impl AppState {
     pub async fn repair_scan_and_drain_sync_inbox(
         &self,
     ) -> Result<rua_sync::inbound_inbox::RepairScanReport, rua_sync::SyncError> {
+        // A merge notice written into the discarded namespace is the signal for
+        // Devices that did not take part in pairing to follow the target chain.
+        match self.follow_network_merge_notice().await {
+            Ok(true) => tracing::info!("[network-merge] switched to the target network"),
+            Ok(false) => {}
+            Err(error) => tracing::warn!(%error, "[network-merge] follow notice failed"),
+        }
         crate::sync_inbound_apply::InboundApplyRuntime::from_state(self)
             .repair_scan_and_drain()
             .await

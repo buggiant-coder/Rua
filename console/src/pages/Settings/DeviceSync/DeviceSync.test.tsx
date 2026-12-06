@@ -50,6 +50,8 @@ const mockExportNetworkSecretBackup = vi.fn();
 const mockPairingInitiate = vi.fn();
 const mockPairingCancel = vi.fn();
 const mockPairingStatus = vi.fn();
+const mockPairingJoin = vi.fn();
+const mockPairingMergeDirection = vi.fn();
 
 const mockGetConflictPolicy = vi.fn();
 const mockSetConflictPolicy = vi.fn();
@@ -88,6 +90,9 @@ vi.mock("../../../api/modules/sync", () => ({
     initiate: (password?: string) => mockPairingInitiate(password),
     cancel: () => mockPairingCancel(),
     status: () => mockPairingStatus(),
+    join: (pin: string) => mockPairingJoin(pin),
+    mergeDirection: (pin: string, direction: string, password: string) =>
+      mockPairingMergeDirection(pin, direction, password),
   },
 }));
 
@@ -250,6 +255,8 @@ describe("DeviceSyncPage", () => {
     mockPairingInitiate.mockReset();
     mockPairingCancel.mockReset();
     mockPairingStatus.mockReset();
+    mockPairingJoin.mockReset();
+    mockPairingMergeDirection.mockReset();
     mockGetConflictPolicy.mockReset();
     mockSetConflictPolicy.mockReset();
     mockUpsertPresenceLease.mockReset().mockResolvedValue({});
@@ -1037,6 +1044,42 @@ describe("DeviceSyncPage", () => {
       await screen.findByText("Device connected. Finishing setup..."),
     ).toBeInTheDocument();
     expect(screen.queryByText("12345678")).not.toBeInTheDocument();
+  });
+
+  it("asks the user to choose a merge direction when both devices have different networks", async () => {
+    const needsDirection = Object.assign(new Error("choose a direction"), {
+      reason: "needs-direction",
+      local: { group_name: "Home", short_network_id: "aaaa1111" },
+      peer: { group_name: "Office", short_network_id: "bbbb2222" },
+    });
+    mockPairingJoin.mockRejectedValue(needsDirection);
+    mockPairingMergeDirection.mockResolvedValue({ device_public_key: "key" });
+
+    renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Join Device" }),
+    );
+    fireEvent.change(await screen.findByPlaceholderText("00000000"), {
+      target: { value: "12345678" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Connect" }));
+
+    expect(await screen.findByText("Home · aaaa1111")).toBeInTheDocument();
+    expect(screen.getByText("Office · bbbb2222")).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText("Target group password"), {
+      target: { value: "keep me secret" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Merge networks" }));
+
+    await waitFor(() => {
+      expect(mockPairingMergeDirection).toHaveBeenCalledWith(
+        "12345678",
+        "keep_mine",
+        "keep me secret",
+      );
+    });
   });
 
   it("conflicts table shows 24h hint", async () => {

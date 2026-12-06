@@ -11,6 +11,7 @@ use crate::endpoints::sync::require_sync_enabled;
 use crate::errors::ApiError;
 use crate::middleware::AgentExtractorContext;
 use crate::state::AppState;
+use rua_sync::network_merge::NetworkDisplay;
 use rua_sync::pairing::PairingPin;
 use rua_sync::pairing_orchestrator::{self, PairingOutcome};
 
@@ -20,6 +21,7 @@ pub fn router() -> Router<AppState> {
         .route("/sync/pairing/status", get(pairing_status))
         .route("/sync/pairing/cancel", post(cancel_pairing))
         .route("/sync/pairing/join", post(join_pairing))
+        .route("/sync/pairing/merge", post(merge_pairing_direction))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -39,11 +41,19 @@ pub enum PairingResult {
     Failed(String),
 }
 
+/// Both group identities shown while the peer chooses a merge direction.
+#[derive(Debug, Clone, Serialize)]
+pub struct MergePrompt {
+    pub local: Option<NetworkDisplay>,
+    pub peer: Option<NetworkDisplay>,
+}
+
 #[derive(Default)]
 pub struct PairingState {
     pub pin: Option<PairingPin>,
     pub initiator_running: bool,
     pub result: Option<PairingResult>,
+    pub merge_prompt: Option<MergePrompt>,
 }
 
 struct PairingTransaction<'a> {
@@ -97,11 +107,22 @@ struct StatusResponse {
     remaining_secs: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     error: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    merge: Option<MergePrompt>,
 }
 
 #[derive(Deserialize)]
 struct JoinRequest {
     pin: String,
+}
+
+#[derive(Deserialize)]
+struct MergeDirectionRequest {
+    pin: String,
+    /// `join_peer` (adopt the peer's group) or `keep_mine` (the peer adopts us).
+    direction: String,
+    /// Device group password of the network being kept.
+    password: String,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -146,6 +167,7 @@ async fn initiate_pairing(
     guard.pin = Some(pin);
     guard.initiator_running = true;
     guard.result = None;
+    guard.merge_prompt = None;
     drop(guard);
 
     let ns_opt = state.sync_network_secret.read().unwrap().clone();
@@ -200,6 +222,71 @@ async fn initiate_pairing(
         .await;
 
         match result {
+            Ok(Ok(PairingOutcome::NeedsDirection {
+                local_display,
+                peer_display,
+                ..
+            })) => {
+                // Both Devices already have different networks. Keep the PIN
+                // valid and wait for the connector to choose a merge direction.
+                tracing::info!("[pairing] waiting for the connector's merge direction");
+                {
+                    let mut guard = ps.lock().await;
+                    guard.merge_prompt = Some(MergePrompt {
+                        local: local_display.clone(),
+                        peer: peer_display.clone(),
+                    });
+                }
+                let my_state = pairing_orchestrator::network_state_for(ns_opt.as_deref());
+                let my_entry =
+                    pairing_orchestrator::current_device_entry(&device_list, &device);
+                let merge = tokio::time::timeout(
+                    Duration::from_secs(5 * 60),
+                    pairing_orchestrator::run_merge_listener(
+                        &pin_code,
+                        &my_state,
+                        &my_entry,
+                        &device,
+                        &device_list,
+                        &sync_dir,
+                    ),
+                )
+                .await;
+                match merge {
+                    Ok(Ok(handshake)) => {
+                        tracing::info!("[pairing] merge handshake completed on listener");
+                        {
+                            let mut guard = ps.lock().await;
+                            if let Some(pin) = guard.pin.as_mut() {
+                                let _ = pin.consume();
+                            }
+                        }
+                        let applied = state_clone.apply_network_merge(handshake).await;
+                        let mut guard = ps.lock().await;
+                        guard.result = Some(match applied {
+                            Ok(()) => PairingResult::Paired,
+                            Err(error) => PairingResult::Failed(error),
+                        });
+                        guard.merge_prompt = None;
+                        guard.initiator_running = false;
+                    }
+                    Ok(Err(error)) => {
+                        let mut guard = ps.lock().await;
+                        guard.result = Some(PairingResult::Failed(error.to_string()));
+                        guard.merge_prompt = None;
+                        guard.initiator_running = false;
+                        tracing::warn!("[pairing] merge listener failed: {error}");
+                    }
+                    Err(_) => {
+                        let mut guard = ps.lock().await;
+                        guard.result = Some(PairingResult::Failed(
+                            "merge direction was not chosen in time".into(),
+                        ));
+                        guard.merge_prompt = None;
+                        guard.initiator_running = false;
+                    }
+                }
+            }
             Ok(Ok(outcome)) => {
                 tracing::info!("[pairing] listener completed successfully");
                 {
@@ -276,6 +363,7 @@ async fn pairing_status(
             pin,
             remaining_secs: remaining,
             error,
+            merge: guard.merge_prompt.clone(),
         }),
     )
         .into_response()
@@ -295,6 +383,7 @@ async fn cancel_pairing(
     guard.pin = None;
     guard.initiator_running = false;
     guard.result = None;
+    guard.merge_prompt = None;
 
     (StatusCode::OK, Json(CancelResponse { cancelled })).into_response()
 }
@@ -342,10 +431,16 @@ async fn join_pairing(
     )
     .await
     {
-        Ok(PairingOutcome::NeedsDirection { .. }) => {
+        Ok(PairingOutcome::NeedsDirection {
+            local_display,
+            peer_display,
+            ..
+        }) => {
             let body = serde_json::json!({
                 "detail": "both devices already belong to different networks; choose which network to keep",
                 "reason": "needs-direction",
+                "local": local_display,
+                "peer": peer_display,
             });
             (StatusCode::CONFLICT, Json(body)).into_response()
         }
@@ -394,6 +489,104 @@ async fn join_pairing(
                 "detail": msg,
                 "reason": reason,
             });
+            (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+        }
+    }
+}
+
+async fn merge_pairing_direction(
+    state: axum::extract::State<AppState>,
+    Extension(_ctx): Extension<AgentExtractorContext>,
+    Json(body): Json<MergeDirectionRequest>,
+) -> Response {
+    if let Some(r) = require_sync_enabled(&state) {
+        return r;
+    }
+    if body.pin.len() != 8 || !body.pin.chars().all(|c| c.is_ascii_digit()) {
+        return ApiError::BadRequest("pin must be exactly 8 digits".into()).into_response();
+    }
+    if body.password.is_empty() {
+        return ApiError::BadRequest(
+            "device group password is required to merge networks".into(),
+        )
+        .into_response();
+    }
+    let direction = match body.direction.as_str() {
+        "join_peer" => rua_sync::network_merge::MergeDirection::JoinPeer,
+        "keep_mine" => rua_sync::network_merge::MergeDirection::KeepMine,
+        _ => {
+            return ApiError::BadRequest(
+                "direction must be join_peer or keep_mine".into(),
+            )
+            .into_response();
+        }
+    };
+    let Some(network_secret) = state.sync_network_secret.read().unwrap().clone() else {
+        return ApiError::Conflict(
+            "this device has no network; enable sync before merging".into(),
+        )
+        .into_response();
+    };
+
+    let sync_dir = state.rua_root.join("sync");
+    let device = match state.sync_device.read().unwrap().clone() {
+        Some(device) => device,
+        None => match rua_sync::identity::DeviceIdentity::generate_or_load(&state.rua_root) {
+            Ok(device) => Arc::new(device),
+            Err(error) => {
+                return ApiError::Internal(format!("device identity: {error}")).into_response();
+            }
+        },
+    };
+    let device_list = {
+        let dl_path = sync_dir.join("device_list.json");
+        std::fs::read_to_string(&dl_path)
+            .ok()
+            .and_then(|json| serde_json::from_str::<rua_sync::device_list::DeviceList>(&json).ok())
+            .unwrap_or_default()
+    };
+    let my_state =
+        pairing_orchestrator::network_state_for(Some(network_secret.as_ref()));
+    let my_entry = pairing_orchestrator::current_device_entry(&device_list, &device);
+
+    match pairing_orchestrator::run_merge_connector(
+        &body.pin,
+        direction,
+        &body.password,
+        &my_state,
+        &my_entry,
+        &device,
+        &device_list,
+        &sync_dir,
+    )
+    .await
+    {
+        Ok(handshake) => match state.apply_network_merge(handshake).await {
+            Ok(()) => (
+                StatusCode::OK,
+                Json(JoinResponse {
+                    device_public_key: hex::encode(device.public_key().as_bytes()),
+                }),
+            )
+                .into_response(),
+            Err(error) => {
+                let body = serde_json::json!({ "detail": error, "reason": "network" });
+                (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
+            }
+        },
+        Err(error) => {
+            let message = error.to_string();
+            tracing::warn!("[pairing] network merge failed: {message}");
+            let reason = if message.contains("device group password is incorrect") {
+                "wrong-password"
+            } else if message.contains("expired") {
+                "expired"
+            } else if message.contains("authentication failed") || message.contains("SPAKE2") {
+                "wrong-pin"
+            } else {
+                "network"
+            };
+            let body = serde_json::json!({ "detail": message, "reason": reason });
             (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
         }
     }
@@ -455,7 +648,7 @@ async fn handle_pairing_outcome(
     Ok(())
 }
 
-async fn reinit_sync_after_pairing(
+pub(crate) async fn reinit_sync_after_pairing(
     state: &AppState,
     frozen_export: Option<crate::services::sync_ops::FullExportSnapshot>,
     reason: &'static str,
