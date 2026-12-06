@@ -144,6 +144,21 @@ it("marks a disconnected remote authority as not connected", () => {
   expect(offline).not.toHaveClass("is-connected");
 });
 
+it("shows a connecting remote authority as yellow instead of red", () => {
+  const connectingRemote = {
+    ...remoteDevice,
+    connectivity_state: "connecting" as const,
+  };
+  const button = show({}, [connectingRemote], {
+    device_id: "remote",
+    path: "/old",
+    managed: false,
+  });
+
+  expect(button).toHaveClass("is-connecting");
+  expect(button).not.toHaveClass("is-not-connected");
+});
+
 it("hands off a saved Chat to another authority Device through the same chip", async () => {
   const onSwitchDevice = vi.fn().mockResolvedValue(true);
   const onSaved = vi.fn();
@@ -209,4 +224,88 @@ it("keeps a disconnected remote chip clickable and optimistically yellow", async
   fireEvent.click(button);
   expect(await screen.findByRole("dialog")).toBeInTheDocument();
   expect(button).toHaveClass("is-connecting");
+});
+
+it("keeps the chip connecting while a saved Chat handoff is pending", async () => {
+  let resolveSwitch!: (value: boolean) => void;
+  const onSwitchDevice = vi.fn(
+    () =>
+      new Promise<boolean>((resolve) => {
+        resolveSwitch = resolve;
+      }),
+  );
+  const selected = { device_id: "local", path: "/old", managed: false };
+  render(
+    <ExecutionDirectoryControl
+      chatId="chat"
+      devices={[localDevice, remoteDevice]}
+      draft={false}
+      history={
+        {
+          messages: [],
+          meta: { execution_directory: selected },
+        } as ChatHistory
+      }
+      position={selected}
+      onSaved={vi.fn()}
+      onDraftChange={vi.fn()}
+      onSwitchDevice={onSwitchDevice}
+    />,
+  );
+  const button = screen.getByRole("button", {
+    name: "executionLocation.title",
+  });
+
+  fireEvent.click(button);
+  fireEvent.click(
+    screen.getByRole("combobox", { name: "executionLocation.device" }),
+  );
+  fireEvent.click(screen.getByRole("option", { name: "Studio" }));
+  fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+
+  await waitFor(() => expect(onSwitchDevice).toHaveBeenCalled());
+  expect(button).toHaveClass("is-connecting");
+  expect(button).not.toHaveClass("is-not-connected");
+  expect(button).toHaveTextContent("Studio");
+
+  resolveSwitch(true);
+  await waitFor(() => expect(button).not.toHaveClass("is-connecting"));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+});
+
+it("closes a failed saved Chat handoff onto the retryable red chip", async () => {
+  const onSwitchDevice = vi.fn().mockResolvedValue(false);
+  const selected = { device_id: "remote", path: "/old", managed: false };
+  render(
+    <ExecutionDirectoryControl
+      chatId="chat"
+      devices={[localDevice, offlineRemoteDevice]}
+      draft={false}
+      history={
+        {
+          messages: [],
+          meta: { execution_directory: selected },
+        } as ChatHistory
+      }
+      position={selected}
+      onSaved={vi.fn()}
+      onDraftChange={vi.fn()}
+      onSwitchDevice={onSwitchDevice}
+    />,
+  );
+  const button = screen.getByRole("button", {
+    name: "executionLocation.title",
+  });
+
+  fireEvent.click(button);
+  fireEvent.click(
+    screen.getByRole("combobox", { name: "executionLocation.device" }),
+  );
+  fireEvent.click(screen.getByRole("option", { name: "mac" }));
+  fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+
+  await waitFor(() => expect(onSwitchDevice).toHaveBeenCalled());
+  await waitFor(() => expect(button).toHaveClass("is-not-connected"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(button).toBeEnabled();
 });
