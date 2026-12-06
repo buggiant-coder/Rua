@@ -1,11 +1,11 @@
 # Architecture decision records
 
-This directory is the public index of the 62 architecture records. The
+This directory is the public index of the 63 architecture records. The
 records are grouped by domain for discovery; their numbers are stable
 identifiers, not a required reading order.
 
-The set contains 53 accepted decisions, eight proposed
-decisions (ADR 0007, 0021, 0029, 0036, 0041, 0046, 0051, and 0059),
+The set contains 53 accepted decisions, nine proposed
+decisions (ADR 0007, 0021, 0029, 0036, 0041, 0046, 0051, 0059, and 0063),
 and one withdrawn record (ADR 0055).
 
 Accepted records are normative decisions even when their implementation section
@@ -90,6 +90,7 @@ stable identifiers, and existing identifiers are not reassigned.
 | [0042 - Incremental apply and Repair Scan](0042-incremental-apply-and-repair-scan.md) | Accepted | Makes remote inserts drive normal incremental apply and reserves bounded Repair Scan for anti-entropy and recovery. |
 | [0043 - Sync presence, mobile power, and background scheduling](0043-sync-presence-mobile-power-and-background-scheduling.md) | Accepted | Separates network presence from Sync cycles and lets host profile, Android lifecycle, leases, and policy govern residency. |
 | [0062 - Presence Demand Leases and mode-aware Device Session retention](0062-presence-demand-leases-and-mode-aware-session-retention.md) | Accepted | Separates host/UI Presence Demand from pairing, keeps Device Sessions per power mode, and makes the Device chip exactly three-state. |
+| [0063 - Device group credentials, network epochs, and real Device revocation](0063-device-group-epochs-and-real-device-revocation.md) | Proposed | Replaces the single network root with rotating Content Key epochs, a Recovery-key-signed manifest chain, and password-derived membership changes so Device removal actually revokes access. |
 | [0044 - Live-assisted hydration and cross-device conversation continuation](0044-live-assisted-hydration-and-cross-device-conversation-continuation.md) | Accepted | Combines authority-owned durable history with runtime Live Activity, bounded gap recovery, and explicit cross-device continuation. |
 
 ## Durable user data and product shells

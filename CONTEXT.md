@@ -511,8 +511,15 @@ Details: [pairing proposal](docs/adr/0036-master-identity-device-list-and-pairin
 | Term | Meaning and boundary |
 |---|---|
 | **Device Identity** | Local Ed25519 identity used by endpoint and replica Author. It is not the network root; resetting Sync does not rotate it. |
-| **NetworkSecret** | Network root determining the iroh-docs namespace and deriving SyncKey. Correct secret/bound membership, not a Device List row, establishes network membership. |
-| **SyncKey** | In-memory symmetric key derived from NetworkSecret for envelope/blob encryption; not a separately stored per-Device recipient key. |
+| **NetworkSecret** | Namespace write capability: it determines the iroh-docs Namespace and authorizes writing entries into it. It does not derive SyncKey and is not proof of current membership; membership comes from the Network Epoch Manifest chain. |
+| **SyncKey** | In-memory symmetric key derived from the active Content Key epoch for envelope/blob encryption and replica keys; never derived from NetworkSecret and never stored on its own. |
+| **Content Key / Content Key Epoch** | Rotatable symmetric network secret scoped to one `epoch`. A removed Device never receives the next epoch; retired epochs stay locally readable for history but are never handed to a Device that joins later. |
+| **Network Epoch Manifest** | Recovery-Key-signed, monotonically increasing `epoch` record naming current members, their public keys, per-member Sealed Key Grants, and the Recovery Key public key. A Device verifies the chain from its root and adopts only a strictly greater epoch. |
+| **Sealed Key Grant** | Per-Device sealed copy of the next Content Key, addressed to that Device public key and carried inside the Network Epoch Manifest. It replaces re-pairing as the key-distribution mechanism. |
+| **Network Name / Device Group Name** | User-chosen label for one sync network, shown on every member Device and used to pick the right credential when two networks meet. A label only: never KDF input, so renaming cannot invalidate a credential. Shown with a short public network id to disambiguate duplicates. |
+| **Network Password / Device Group Password** | User-held secret registered when the network is created and never stored on any Device. Argon2id-derived on demand into the Recovery Key at the moment a Membership Change is signed. Forgetting it blocks membership changes but never blocks data access. |
+| **Recovery Key** | Ed25519 key derived on demand from the Network Password and a per-network public KDF salt. It signs Network Epoch Manifests and holds no data key, so it never appears in a Device keystore and never exposes replicated content. |
+| **Membership Change** | Adding, removing, or merging Devices. Requires two signatures - one current member Device plus the Recovery Key derived from the typed Network Password - and the Device being removed can never be a signer. |
 | **Device List** | Paired-device display and peer-selection metadata, including durable explicit name versions preserved by Full Export; not proof of decryption authority. |
 | **Bound Device Network / Bound Sync Network** | Authenticated Device/network binding and the matching Sync namespace/consumer binding. Consumers do not reconstruct trust independently. |
 | **Device Network Runtime** | Process-wide owner of endpoint/router, discovery, relay, shared Device Sessions, connectivity, and network lifecycle. Sync is a consumer rather than owner of general reachability. |
@@ -581,7 +588,9 @@ Details: [encrypted operations](docs/adr/0038-sync-operations-hlc-and-envelope-e
 | **History Watermark Reached** | `history_watermark_reached`: a specific advertised durable prefix is locally materialized. Does not imply terminal or active execution. |
 | **History Refresh Required** | `history_refresh_required`: merge current local durable history after a gap/change, without blocking Live ingestion. Removed `history_hydrated` is not an alias. |
 | **Live-Assisted Durable Hydration** | Foreground acceleration of already-published durable facts over Device Session through the normal inbound adapter seam. It does not introduce a second Conversation store. |
-| **NetworkSecret Backup** | User-controlled secret export; no recovery service. Losing every copy prevents recovery of encrypted network data. |
+| **Network Merge** | Absorbing one network into another with an explicit direction. The target network Namespace, epoch chain, and Recovery Key survive; absorbed Devices re-export local state into the target and the absorbed Recovery Key simply stops being referenced. |
+| **Network Reset** | Rebuilding the sync network in place: new Namespace, new epoch chain, new Recovery Key, and a fresh Full Export, while local domain data is preserved. Used for a lost Recovery Key, a suspected compromised Device, and as the absorbed side of a Network Merge. |
+| **NetworkSecret Backup** | User-controlled secret export; no recovery service. Losing every copy prevents writing to the current Namespace; the Recovery Key governs membership changes and is stored separately. |
 | **Media Retention TTL / Media Soft Cap** | Configured creation-age expiry with replicated media deletion, versus a local size advisory. Access does not renew TTL; exceeding soft cap does not force eviction. |
 
 ## Presence, mobile power, and Sync scheduling
