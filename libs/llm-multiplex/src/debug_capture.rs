@@ -262,6 +262,8 @@ fn write_provider_artifact<T: Serialize>(
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_nanos() as u64;
+    // `try_update` requires Rust 1.95; workspace MSRV is 1.91.
+    #[allow(deprecated)]
     let previous = LAST_ARTIFACT_NS
         .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |last| {
             Some(now.max(last + 1))

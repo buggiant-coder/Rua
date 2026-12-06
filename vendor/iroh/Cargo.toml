@@ -500,7 +500,7 @@ features = ["iroh-metrics"]
 version = "0.10"
 
 [lints.clippy]
-unused-async = "warn"
+unused_async = "warn"
 
 [lints.rust]
 missing_debug_implementations = "warn"

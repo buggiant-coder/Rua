@@ -165,6 +165,8 @@ impl GossipBusActor {
                             self.neighbors.fetch_add(1, Ordering::SeqCst);
                         }
                         Some(Ok(Event::NeighborDown(_))) => {
+                            // `try_update` requires Rust 1.95; workspace MSRV is 1.91.
+                            #[allow(deprecated)]
                             self.neighbors.fetch_update(
                                 Ordering::SeqCst,
                                 Ordering::SeqCst,
