@@ -2990,3 +2990,279 @@ async fn initial_failure_recovers_in_background_without_connecting_flash() {
     b.runtime.shutdown().await.expect("shutdown B");
     a.runtime.shutdown().await.expect("shutdown A");
 }
+
+// ---------------------------------------------------------------------------
+// Transport admission (feat-78)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug)]
+struct EchoDataProtocol;
+
+impl iroh::protocol::ProtocolHandler for EchoDataProtocol {
+    async fn accept(
+        &self,
+        connection: iroh::endpoint::Connection,
+    ) -> Result<(), iroh::protocol::AcceptError> {
+        let (mut send, mut recv) = connection.accept_bi().await?;
+        let payload = recv
+            .read_to_end(64 * 1024)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        send.write_all(&payload)
+            .await
+            .map_err(|error| std::io::Error::other(error.to_string()))?;
+        send.finish()?;
+        connection.closed().await;
+        Ok(())
+    }
+}
+
+struct DataPeer {
+    _dir: tempfile::TempDir,
+    runtime: DeviceNetworkRuntime,
+    addr: iroh::EndpointAddr,
+}
+
+fn dialable_endpoint_addr(endpoint: &iroh::Endpoint) -> iroh::EndpointAddr {
+    let mut addr = iroh::EndpointAddr::new(endpoint.id());
+    for socket in endpoint.bound_sockets() {
+        let socket = match socket {
+            std::net::SocketAddr::V4(socket) if socket.ip().is_unspecified() => {
+                (std::net::Ipv4Addr::LOCALHOST, socket.port()).into()
+            }
+            std::net::SocketAddr::V6(socket) if socket.ip().is_unspecified() => {
+                (std::net::Ipv6Addr::LOCALHOST, socket.port()).into()
+            }
+            socket => socket,
+        };
+        addr.addrs.insert(iroh::TransportAddr::Ip(socket));
+    }
+    addr
+}
+
+async fn build_data_peer(
+    secret_byte: u8,
+    network_secret: [u8; 32],
+    peers: Vec<DeviceEntry>,
+    admission: rua_device_network::TransportAdmission,
+    gossip_topic: [u8; 32],
+) -> DataPeer {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sync_dir = dir.path().join("sync");
+    std::fs::create_dir_all(&sync_dir).expect("sync dir");
+    std::fs::write(
+        sync_dir.join("device_list.json"),
+        serde_json::to_vec_pretty(&DeviceList {
+            devices: peers,
+            ..Default::default()
+        })
+        .expect("serialize peers"),
+    )
+    .expect("write peers");
+    let identity = DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[secret_byte; 32]));
+    let bootstrap = DeviceNetworkBootstrap::bind(
+        DeviceNetworkPreset::Local,
+        identity,
+        BoundDeviceNetworkMembership::new(network_secret),
+        DevicePeerDirectory::from_sync_dir(&sync_dir),
+    )
+    .await
+    .expect("bind runtime");
+    let protocols: Vec<rua_device_network::ProtocolHandlerRegistration> =
+        vec![(iroh_docs::ALPN.to_vec(), Box::new(EchoDataProtocol))];
+    let runtime = bootstrap.spawn_with_transport(
+        protocols,
+        None,
+        DeviceSessionConfig::default(),
+        rua_device_network::DeviceTransportConfig {
+            admission,
+            gossip_topic,
+        },
+    );
+    let addr = dialable_endpoint_addr(runtime.endpoint());
+    DataPeer {
+        _dir: dir,
+        runtime,
+        addr,
+    }
+}
+
+async fn echo_round_trip(
+    endpoint: &iroh::Endpoint,
+    addr: &iroh::EndpointAddr,
+    alpn: &[u8],
+    payload: &[u8],
+) -> Result<Vec<u8>, String> {
+    let connection = endpoint
+        .connect(addr.clone(), alpn)
+        .await
+        .map_err(|error| error.to_string())?;
+    let (mut send, mut recv) = connection
+        .open_bi()
+        .await
+        .map_err(|error| error.to_string())?;
+    send.write_all(payload)
+        .await
+        .map_err(|error| error.to_string())?;
+    send.finish().map_err(|error| error.to_string())?;
+    let received = recv
+        .read_to_end(64 * 1024)
+        .await
+        .map_err(|error| error.to_string())?;
+    connection.close(0u32.into(), b"done");
+    Ok(received)
+}
+
+fn endpoint_id_for(secret_byte: u8) -> iroh::EndpointId {
+    iroh::SecretKey::from_bytes(&[secret_byte; 32]).public()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn non_member_docs_connection_is_rejected_from_cached_membership() {
+    let network_secret = [151; 32];
+    let gossip_topic = [0x51; 32];
+    let b = build_data_peer(
+        152,
+        network_secret,
+        Vec::new(),
+        rua_device_network::TransportAdmission::allow_all(),
+        gossip_topic,
+    )
+    .await;
+    let a = build_data_peer(
+        151,
+        network_secret,
+        vec![peer_entry(152)],
+        rua_device_network::TransportAdmission::new([endpoint_id_for(152)]),
+        gossip_topic,
+    )
+    .await;
+    let c = build_data_peer(
+        153,
+        network_secret,
+        Vec::new(),
+        rua_device_network::TransportAdmission::allow_all(),
+        gossip_topic,
+    )
+    .await;
+
+    assert_eq!(
+        echo_round_trip(b.runtime.endpoint(), &a.addr, iroh_docs::ALPN, b"member")
+            .await
+            .expect("a member must be admitted"),
+        b"member"
+    );
+
+    // The admission decision is served from the in-memory member cache. Removing
+    // the on-disk directory must not change member admission or trigger a read.
+    std::fs::remove_file(a._dir.path().join("sync/device_list.json"))
+        .expect("remove peer directory");
+    assert_eq!(
+        echo_round_trip(b.runtime.endpoint(), &a.addr, iroh_docs::ALPN, b"cached")
+            .await
+            .expect("cached membership must keep admitting the member"),
+        b"cached"
+    );
+
+    assert!(
+        echo_round_trip(c.runtime.endpoint(), &a.addr, iroh_docs::ALPN, b"stranger")
+            .await
+            .is_err(),
+        "a non-member must not reach an iroh-docs connection"
+    );
+    assert!(
+        a.runtime.transport_admission().rejections() >= 1,
+        "the rejected connection must be observable"
+    );
+
+    // Simulate an epoch that removes the member: the next connection is denied.
+    a.runtime
+        .transport_admission()
+        .replace_members(std::iter::empty());
+    let rejections = a.runtime.transport_admission().rejections();
+    assert!(
+        echo_round_trip(b.runtime.endpoint(), &a.addr, iroh_docs::ALPN, b"removed")
+            .await
+            .is_err(),
+        "a device removed by the active epoch must be denied"
+    );
+    assert!(a.runtime.transport_admission().rejections() > rejections);
+
+    c.runtime.shutdown().await.expect("shutdown C");
+    b.runtime.shutdown().await.expect("shutdown B");
+    a.runtime.shutdown().await.expect("shutdown A");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gossip_topic_rotation_isolates_removed_member_until_rejoin() {
+    let network_secret = [161; 32];
+    let topic_epoch_1 = [0x61; 32];
+    let topic_epoch_2 = [0x62; 32];
+    let a = build_data_peer(
+        161,
+        network_secret,
+        vec![peer_entry(162)],
+        rua_device_network::TransportAdmission::new([endpoint_id_for(162)]),
+        topic_epoch_1,
+    )
+    .await;
+    let b = build_data_peer(
+        162,
+        network_secret,
+        vec![peer_entry_with_direct_addrs(161, direct_addrs(&a.addr))],
+        rua_device_network::TransportAdmission::new([endpoint_id_for(161)]),
+        topic_epoch_1,
+    )
+    .await;
+
+    wait_for_gossip_neighbors(&a.runtime, &b.runtime).await;
+
+    // epoch 2 rotates the topic on the remaining member only
+    a.runtime.gossip_bus().set_topic(topic_epoch_2);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while a.runtime.gossip_bus().neighbor_count() > 0 {
+        assert!(Instant::now() < deadline, "old topic was never left");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let mut incoming = b.runtime.gossip_bus().subscribe();
+    a.runtime
+        .gossip_bus()
+        .publish(b"epoch-2-only".to_vec())
+        .await
+        .expect("publish on the new topic");
+    assert!(
+        tokio::time::timeout(Duration::from_secs(1), incoming.recv())
+            .await
+            .is_err(),
+        "a removed member must not receive traffic on the rotated topic"
+    );
+
+    // The removed member obtains the epoch grant and rejoins the new topic.
+    b.runtime.gossip_bus().set_topic(topic_epoch_2);
+    wait_for_gossip_neighbors(&a.runtime, &b.runtime).await;
+    a.runtime
+        .gossip_bus()
+        .publish(b"restored".to_vec())
+        .await
+        .expect("publish after rejoin");
+    let received = tokio::time::timeout(Duration::from_secs(5), incoming.recv())
+        .await
+        .expect("rejoined member must receive traffic")
+        .expect("incoming channel");
+    assert_eq!(received, b"restored");
+
+    b.runtime.shutdown().await.expect("shutdown B");
+    a.runtime.shutdown().await.expect("shutdown A");
+}
+
+async fn wait_for_gossip_neighbors(a: &DeviceNetworkRuntime, b: &DeviceNetworkRuntime) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if a.gossip_bus().neighbor_count() > 0 && b.gossip_bus().neighbor_count() > 0 {
+            return;
+        }
+        assert!(Instant::now() < deadline, "gossip neighbors never joined");
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
