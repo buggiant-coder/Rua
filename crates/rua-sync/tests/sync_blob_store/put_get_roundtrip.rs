@@ -208,7 +208,7 @@ async fn gc_preserves_current_media_and_skill_payloads_after_restart_and_reclaim
     let log = OpaqueReplicaLog::new(
         node.doc().clone(),
         device.to_iroh_author(),
-        network.derive_sync_key(),
+        node.sync_key().clone(),
         store.api_store(),
     );
     let media = MediaSyncAdapter::new(data.path().to_path_buf(), &device_id);
@@ -234,7 +234,7 @@ async fn gc_preserves_current_media_and_skill_payloads_after_restart_and_reclaim
     std::fs::create_dir_all(&skill_dir).unwrap();
     std::fs::write(skill_dir.join("resource.bin"), vec![b'c'; 300 * 1024]).unwrap();
     let skills = SkillBlobManifestSyncAdapter::new(data.path().to_path_buf(), &device_id)
-        .with_blob_store(store.api_store(), network.derive_sync_key());
+        .with_blob_store(store.api_store(), node.sync_key().clone());
     let superseded = skills
         .snapshot_change_for_skill("writer", "old-skill", &device_id, network_hlc(10))
         .await
@@ -332,7 +332,7 @@ async fn gc_aborts_sweep_until_current_envelope_reachability_can_be_read() {
     let log = OpaqueReplicaLog::new(
         node.doc().clone(),
         device.to_iroh_author(),
-        network.derive_sync_key(),
+        node.sync_key().clone(),
         store.api_store(),
     );
     let bad = store
@@ -385,7 +385,7 @@ async fn gc_aborts_sweep_until_current_envelope_reachability_can_be_read() {
     let log = OpaqueReplicaLog::new(
         node.doc().clone(),
         device.to_iroh_author(),
-        network.derive_sync_key(),
+        node.sync_key().clone(),
         store.api_store(),
     );
     let repaired = PromptLibrarySyncAdapter::upsert_change(
@@ -432,7 +432,7 @@ async fn production_external_store_starts_background_gc() {
     let log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
         old_node.doc().clone(),
         device.to_iroh_author(),
-        network.derive_sync_key(),
+        old_node.sync_key().clone(),
         store.api_store(),
     );
     let current = rua_sync::prompt_adapter::PromptLibrarySyncAdapter::upsert_change(

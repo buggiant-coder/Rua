@@ -74,15 +74,14 @@ pub async fn capture_full_export_v4_bootstrap(
 pub async fn capture_full_export_v4_bootstrap_for_network(
     state: &crate::state::AppState,
     blobs_store: rua_sync::endpoint::BlobsApiStore,
-    network_secret: &rua_sync::identity::NetworkSecret,
+    _network_secret: &rua_sync::identity::NetworkSecret,
 ) -> Option<FullExportSnapshot> {
-    capture_full_export_v4_with_context(
-        state,
-        FullExportScope::Bootstrap,
-        blobs_store,
-        network_secret.derive_sync_key(),
-    )
-    .await
+    // The export is encrypted under the active epoch's Content Key, not the
+    // namespace secret. The legacy merge/migration caller still passes the
+    // target secret; the epoch ring is the authority for the key material.
+    let sync_key = state.active_sync_key()?;
+    capture_full_export_v4_with_context(state, FullExportScope::Bootstrap, blobs_store, sync_key)
+        .await
 }
 
 async fn capture_full_export_v4_with_context(

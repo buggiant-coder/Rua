@@ -127,7 +127,8 @@ async fn create_sync_network_explicitly_creates_network_secret() {
             Request::builder()
                 .method("POST")
                 .uri("/api/sync/network/create")
-                .body(Body::empty())
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"group_name":"Test Group","password":"correct horse battery staple","password_confirm":"correct horse battery staple"}"#))
                 .unwrap(),
         )
         .await
@@ -148,6 +149,150 @@ async fn create_sync_network_explicitly_creates_network_secret() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[serial]
+async fn create_sync_network_requires_strong_matching_device_group_credential() {
+    use axum::http::Method;
+    use tower::ServiceExt;
+
+    let tmp = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
+    let sync_dir = tmp.path().join("sync");
+    std::fs::create_dir_all(&sync_dir).expect("sync dir");
+    let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Desktop);
+    let app = Router::new().nest("/api", sync_router()).with_state(state);
+
+    let enable = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sync/enable")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(enable.status(), StatusCode::OK);
+
+    let create = |body: &'static str| {
+        let app = app.clone();
+        async move {
+            app.oneshot(
+                Request::builder()
+                    .method(Method::POST)
+                    .uri("/api/sync/network/create")
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+            .await
+            .unwrap()
+        }
+    };
+
+    let missing = create("").await;
+    assert_eq!(missing.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = serde_json::from_slice(
+        &missing
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert_eq!(body["reason"], "device_group_credential_required");
+    assert!(
+        !sync_dir.join("network_secret.key").exists(),
+        "a rejected credential must not create a network"
+    );
+
+    let weak = create(
+        r#"{"group_name":"Test Group","password":"password","password_confirm":"password"}"#,
+    )
+    .await;
+    assert_eq!(weak.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value =
+        serde_json::from_slice(&weak.into_body().collect().await.expect("body").to_bytes())
+            .expect("json");
+    assert_eq!(body["reason"], "weak_password");
+    assert!(!sync_dir.join("network_secret.key").exists());
+
+    let mismatch = create(
+        r#"{"group_name":"Test Group","password":"correct horse battery staple","password_confirm":"correct horse battery stapl"}"#,
+    )
+    .await;
+    assert_eq!(mismatch.status(), StatusCode::UNPROCESSABLE_ENTITY);
+    let body: Value = serde_json::from_slice(
+        &mismatch
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert_eq!(body["reason"], "password_mismatch");
+    assert!(!sync_dir.join("network_secret.key").exists());
+
+    let created = create(
+        r#"{"group_name":"Test Group","password":"correct horse battery staple","password_confirm":"correct horse battery staple"}"#,
+    )
+    .await;
+    assert_eq!(created.status(), StatusCode::OK);
+    let body: Value = serde_json::from_slice(
+        &created
+            .into_body()
+            .collect()
+            .await
+            .expect("body")
+            .to_bytes(),
+    )
+    .expect("json");
+    assert_eq!(body["device_group"]["name"], "Test Group");
+    assert_eq!(body["device_group"]["active_epoch"], 1);
+    assert_eq!(
+        body["device_group"]["short_network_id"]
+            .as_str()
+            .expect("short id")
+            .len(),
+        6
+    );
+
+    let config = app
+        .oneshot(
+            Request::builder()
+                .method(Method::GET)
+                .uri("/api/sync/config")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(config.status(), StatusCode::OK);
+    let body: Value =
+        serde_json::from_slice(&config.into_body().collect().await.expect("body").to_bytes())
+            .expect("json");
+    assert_eq!(body["device_group"]["name"], "Test Group");
+    assert!(
+        sync_dir.join("device_group.json").exists()
+            && sync_dir.join("network_epochs.json").exists()
+            && sync_dir.join("content_keys.json").exists()
+    );
+    for name in [
+        "device_group.json",
+        "network_epochs.json",
+        "content_keys.json",
+    ] {
+        let persisted = std::fs::read_to_string(sync_dir.join(name)).expect("read persisted state");
+        assert!(
+            !persisted.contains("correct horse battery staple"),
+            "{name} must never persist the device group password"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[serial]
 async fn disable_delete_enable_reopens_sync_storage_without_restarting_app() {
     let tmp = TempDir::new().unwrap();
     std::fs::create_dir_all(tmp.path().join("agents/default")).unwrap();
@@ -164,20 +309,31 @@ async fn disable_delete_enable_reopens_sync_storage_without_restarting_app() {
     let business_file = tmp.path().join("agents/default/keep.txt");
     std::fs::write(&business_file, "local business data").unwrap();
 
-    for path in ["/api/sync/enable", "/api/sync/network/create"] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(path)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sync/enable")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sync/network/create")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"group_name":"Test Group","password":"correct horse battery staple","password_confirm":"correct horse battery staple"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
     let old_namespace = state
         .sync_network_secret
         .read()
@@ -243,20 +399,31 @@ async fn disable_delete_enable_reopens_sync_storage_without_restarting_app() {
         "disabled diagnostics must not recreate the deleted directory"
     );
 
-    for path in ["/api/sync/enable", "/api/sync/network/create"] {
-        let response = app
-            .clone()
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri(path)
-                    .body(Body::empty())
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-        assert_eq!(response.status(), StatusCode::OK);
-    }
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sync/enable")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    let response = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sync/network/create")
+                .header("content-type", "application/json")
+                .body(Body::from(r#"{"group_name":"Test Group","password":"correct horse battery staple","password_confirm":"correct horse battery staple"}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
     assert_ne!(
         state
             .sync_network_secret

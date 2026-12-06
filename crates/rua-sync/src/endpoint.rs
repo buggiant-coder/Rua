@@ -145,6 +145,7 @@ pub struct SyncNode {
     blob_downloader: StatefulBlobDownloader,
     external_blob_gc_task: Option<Arc<ExternalBlobGcTask>>,
     payload_gc_context: Arc<PayloadGcContext>,
+    sync_key: crate::crypto::SyncKey,
 }
 
 impl SyncNode {
@@ -313,15 +314,14 @@ impl SyncNode {
             .await
             .map_err(|e| SyncError::Store(format!("import namespace: {e}")))?;
 
-        let network = crate::identity::NetworkSecret::from_namespace_secret(
-            iroh_docs::NamespaceSecret::from_bytes(&namespace_secret.to_bytes()),
-        );
+        let sync_key = crate::control_store::SyncControlStore::from_sync_dir(sync_dir)
+            .ensure_active_sync_key()?;
         payload_gc_context.register(
             namespace_id,
             OpaqueReplicaLog::new(
                 doc.clone(),
                 device.to_iroh_author(),
-                network.derive_sync_key(),
+                sync_key.clone(),
                 blobs_store_saved.clone(),
             ),
         );
@@ -341,6 +341,7 @@ impl SyncNode {
             blob_downloader,
             external_blob_gc_task,
             payload_gc_context,
+            sync_key,
         })
     }
 
@@ -370,6 +371,11 @@ impl SyncNode {
 
     pub fn blobs_store(&self) -> &BlobsApiStore {
         &self.blobs_store
+    }
+
+    /// The active epoch's envelope key.
+    pub fn sync_key(&self) -> &crate::crypto::SyncKey {
+        &self.sync_key
     }
 
     pub fn blob_downloader(&self) -> &StatefulBlobDownloader {
@@ -408,7 +414,10 @@ impl SyncNode {
             .await
             .map_err(|e| SyncError::Store(format!("import author for additional ns: {e}")))?;
 
-        let sync_key = ns.derive_sync_key();
+        // Additional namespaces only occur on the legacy merge/migration path,
+        // which is replaced in a later feat. Use the bound network's current
+        // epoch key instead of deriving one from the namespace secret.
+        let sync_key = self.sync_key.clone();
         self.payload_gc_context.register(
             ns.namespace_id(),
             OpaqueReplicaLog::new(
@@ -530,6 +539,8 @@ impl SyncNode {
 
         let node_id = network_runtime.endpoint().id();
         info!(node_id = %node_id.fmt_short(), "local Device Network Runtime bound with Sync consumer");
+        let sync_key = crate::control_store::SyncControlStore::from_sync_dir(sync_dir)
+            .ensure_active_sync_key()?;
 
         Ok(SyncNode {
             network_runtime,
@@ -541,6 +552,7 @@ impl SyncNode {
             blob_downloader,
             external_blob_gc_task: None,
             payload_gc_context: Arc::new(PayloadGcContext::default()),
+            sync_key,
         })
     }
 }

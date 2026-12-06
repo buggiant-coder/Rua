@@ -43,10 +43,7 @@ async fn bound_sync_network_accepts_consistent_runtime_identity() {
         hex::encode(device.device_id_short())
     );
     assert_eq!(bound.local_author(), device.to_iroh_author().id());
-    assert_eq!(
-        bound.sync_key().as_bytes(),
-        network_secret.derive_sync_key().as_bytes()
-    );
+    assert_eq!(bound.sync_key().as_bytes(), node.sync_key().as_bytes());
     let _log = bound.opaque_replica_log();
 
     node.shutdown().await;

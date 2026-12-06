@@ -83,13 +83,6 @@ async fn collect_v4_changes(state: &AppState) -> Vec<rua_sync::opaque_replica_lo
         let node = guard.as_ref().expect("sync node");
         (node.doc().clone(), node.blobs_store().clone())
     };
-    let network_secret = state
-        .sync_network_secret
-        .read()
-        .unwrap()
-        .as_ref()
-        .expect("network secret")
-        .clone();
     let device = state
         .sync_device
         .read()
@@ -100,7 +93,7 @@ async fn collect_v4_changes(state: &AppState) -> Vec<rua_sync::opaque_replica_lo
     let log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
         sync_doc.clone(),
         device.to_iroh_author(),
-        network_secret.derive_sync_key(),
+        state.active_sync_key().expect("active sync key"),
         blobs_store,
     );
 

@@ -2,7 +2,6 @@ use std::sync::{Arc, RwLock};
 
 use rua_core::ChatAddress;
 use rua_sync::crypto::{symmetric_decrypt, symmetric_encrypt, SyncKey};
-use rua_sync::identity::NetworkSecret;
 use serde::{Deserialize, Serialize};
 
 use crate::services::active_stream_broadcast::{
@@ -223,10 +222,14 @@ impl ChatActivityWakeHub {
     }
 }
 
-pub type SyncNetworkSecretCell = Arc<RwLock<Option<Arc<NetworkSecret>>>>;
+/// Runtime projection of the active epoch's envelope key.
+///
+/// The state layer updates this cell whenever the active epoch changes, so
+/// gossip consumers never hold a snapshot of a rotated key.
+pub type SyncKeyCell = Arc<RwLock<Option<SyncKey>>>;
 
-fn current_sync_key(secret: &SyncNetworkSecretCell) -> Option<SyncKey> {
-    secret.read().ok()?.as_ref().map(|ns| ns.derive_sync_key())
+fn current_sync_key(cell: &SyncKeyCell) -> Option<SyncKey> {
+    cell.read().ok()?.clone()
 }
 
 fn seal_wake(wake: &ChatLiveWake, key: &SyncKey) -> Option<Vec<u8>> {
@@ -241,7 +244,7 @@ fn open_wake(payload: &[u8], key: &SyncKey) -> Option<ChatLiveWake> {
 
 pub async fn broadcast_placement_changed(
     runtime: &rua_device_network::DeviceNetworkRuntime,
-    sync_network_secret: &SyncNetworkSecretCell,
+    sync_key_cell: &SyncKeyCell,
     address: ChatAddress,
     placement: crate::services::conversation_authority_placement::ConversationAuthorityPlacement,
 ) {
@@ -251,7 +254,7 @@ pub async fn broadcast_placement_changed(
         placement.authority_epoch,
         placement.base_manifest_hash,
     );
-    let Some(sync_key) = current_sync_key(sync_network_secret) else {
+    let Some(sync_key) = current_sync_key(sync_key_cell) else {
         return;
     };
     let Some(payload) = seal_wake(&wake, &sync_key) else {
@@ -329,7 +332,7 @@ pub(crate) async fn converge_placement_from_wake(
 pub fn spawn_chat_activity_gossip_publisher(
     activity_hub: Arc<ActiveStreamBroadcastHub>,
     device_network: Arc<crate::services::device_session_access::DeviceNetworkAccess>,
-    sync_network_secret: SyncNetworkSecretCell,
+    sync_key_cell: SyncKeyCell,
     mut shutdown: tokio::sync::watch::Receiver<bool>,
 ) {
     tokio::spawn(async move {
@@ -356,7 +359,7 @@ pub fn spawn_chat_activity_gossip_publisher(
             let Some(wake) = ChatLiveWake::from_frame(frame, authority_device_id) else {
                 continue;
             };
-            let Some(sync_key) = current_sync_key(&sync_network_secret) else {
+            let Some(sync_key) = current_sync_key(&sync_key_cell) else {
                 continue;
             };
             let Some(payload) = seal_wake(&wake, &sync_key) else {
@@ -372,7 +375,7 @@ pub fn spawn_chat_activity_gossip_publisher(
 pub fn spawn_chat_activity_gossip_listener(
     runtime: rua_device_network::DeviceNetworkRuntime,
     wake_hub: Arc<ChatActivityWakeHub>,
-    sync_network_secret: SyncNetworkSecretCell,
+    sync_key_cell: SyncKeyCell,
 ) {
     tokio::spawn(async move {
         let local_device_id = hex::encode(runtime.identity().local_device_id());
@@ -394,7 +397,7 @@ pub fn spawn_chat_activity_gossip_listener(
                     }
                 }
             };
-            let Some(sync_key) = current_sync_key(&sync_network_secret) else {
+            let Some(sync_key) = current_sync_key(&sync_key_cell) else {
                 continue;
             };
             let Some(wake) = open_wake(&payload, &sync_key) else {

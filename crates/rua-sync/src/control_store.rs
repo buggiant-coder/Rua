@@ -2,14 +2,22 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde::Serialize;
+use serde::{de::DeserializeOwned, Serialize};
 
+use crate::crypto::{ContentKey, SyncKey};
+use crate::device_group_credential::DeviceGroupMetadata;
 use crate::device_list::{default_friendly_name, DeviceEntry, DeviceList, DeviceNameRecord};
 use crate::hlc::HlcTimestamp;
+use crate::network_epoch::{ContentKeyRing, EpochChain};
 use crate::network_migration_adapter::NetworkMigrationPayload;
 use crate::{SyncError, SyncResult};
 
 static DEVICE_LIST_WRITE_LOCK: Mutex<()> = Mutex::new(());
+static EPOCH_STATE_WRITE_LOCK: Mutex<()> = Mutex::new(());
+
+const DEVICE_GROUP_METADATA_FILENAME: &str = "device_group.json";
+const NETWORK_EPOCH_CHAIN_FILENAME: &str = "network_epochs.json";
+const CONTENT_KEY_RING_FILENAME: &str = "content_keys.json";
 
 #[derive(Debug, Clone)]
 pub struct SyncControlStore {
@@ -133,6 +141,100 @@ impl SyncControlStore {
     pub fn remove_pending_migration(&self) -> SyncResult<()> {
         remove_file_if_exists(&self.pending_migration_path())
     }
+
+    // ---- Device group credential and epoch state -------------------------
+
+    pub fn device_group_path(&self) -> PathBuf {
+        self.sync_dir.join(DEVICE_GROUP_METADATA_FILENAME)
+    }
+
+    pub fn read_device_group(&self) -> SyncResult<Option<DeviceGroupMetadata>> {
+        read_json_file_optional(&self.device_group_path())
+    }
+
+    pub fn write_device_group(&self, metadata: &DeviceGroupMetadata) -> SyncResult<()> {
+        write_json_file(self.device_group_path(), metadata)
+    }
+
+    pub fn remove_device_group(&self) -> SyncResult<()> {
+        remove_file_if_exists(&self.device_group_path())
+    }
+
+    pub fn epoch_chain_path(&self) -> PathBuf {
+        self.sync_dir.join(NETWORK_EPOCH_CHAIN_FILENAME)
+    }
+
+    pub fn read_epoch_chain(&self) -> SyncResult<Option<EpochChain>> {
+        read_json_file_optional(&self.epoch_chain_path())
+    }
+
+    pub fn write_epoch_chain(&self, chain: &EpochChain) -> SyncResult<()> {
+        write_json_file(self.epoch_chain_path(), chain)
+    }
+
+    pub fn remove_epoch_chain(&self) -> SyncResult<()> {
+        remove_file_if_exists(&self.epoch_chain_path())
+    }
+
+    pub fn content_key_ring_path(&self) -> PathBuf {
+        self.sync_dir.join(CONTENT_KEY_RING_FILENAME)
+    }
+
+    pub fn read_content_key_ring(&self) -> SyncResult<Option<ContentKeyRing>> {
+        read_json_file_optional(&self.content_key_ring_path())
+    }
+
+    /// Persist the Content Key ring with owner-only permissions.
+    pub fn write_content_key_ring(&self, ring: &ContentKeyRing) -> SyncResult<()> {
+        let _guard = EPOCH_STATE_WRITE_LOCK
+            .lock()
+            .map_err(|_| SyncError::Store("epoch state write lock poisoned".into()))?;
+        let bytes = serde_json::to_vec_pretty(ring)?;
+        atomic_write_private(self.content_key_ring_path(), &bytes)?;
+        Ok(())
+    }
+
+    pub fn remove_content_key_ring(&self) -> SyncResult<()> {
+        remove_file_if_exists(&self.content_key_ring_path())
+    }
+
+    /// Load the ring, creating a random epoch-1 ring when none exists yet.
+    ///
+    /// The random key is the normal creation path for a bare network bind; it
+    /// is never derived from the namespace secret.
+    pub fn ensure_content_key_ring(&self) -> SyncResult<ContentKeyRing> {
+        let _guard = EPOCH_STATE_WRITE_LOCK
+            .lock()
+            .map_err(|_| SyncError::Store("epoch state write lock poisoned".into()))?;
+        if let Some(ring) =
+            read_json_file_optional::<ContentKeyRing>(&self.content_key_ring_path())?
+        {
+            return Ok(ring);
+        }
+        let ring = ContentKeyRing::generate_root();
+        let bytes = serde_json::to_vec_pretty(&ring)?;
+        atomic_write_private(self.content_key_ring_path(), &bytes)?;
+        Ok(ring)
+    }
+
+    pub fn read_active_content_key(&self) -> SyncResult<Option<ContentKey>> {
+        Ok(self
+            .read_content_key_ring()?
+            .and_then(|ring| ring.active_content_key().cloned()))
+    }
+
+    pub fn read_active_sync_key(&self) -> SyncResult<Option<SyncKey>> {
+        Ok(self
+            .read_content_key_ring()?
+            .and_then(|ring| ring.active_sync_key()))
+    }
+
+    /// Ensure the ring exists and return the active epoch's SyncKey.
+    pub fn ensure_active_sync_key(&self) -> SyncResult<SyncKey> {
+        self.ensure_content_key_ring()?
+            .active_sync_key()
+            .ok_or_else(|| SyncError::Store("content key ring has no active epoch".into()))
+    }
 }
 
 fn commit_name_fact(
@@ -214,6 +316,41 @@ pub(crate) fn update_device_list_file<T>(
 pub fn write_json_file(path: impl AsRef<Path>, value: &impl Serialize) -> SyncResult<()> {
     let bytes = serde_json::to_vec_pretty(value)?;
     atomic_write(path, &bytes)?;
+    Ok(())
+}
+
+fn read_json_file_optional<T: DeserializeOwned>(path: &Path) -> SyncResult<Option<T>> {
+    if !path.exists() {
+        return Ok(None);
+    }
+    let content = std::fs::read_to_string(path)?;
+    Ok(Some(serde_json::from_str(&content)?))
+}
+
+fn atomic_write_private(path: impl AsRef<Path>, bytes: &[u8]) -> std::io::Result<()> {
+    let path = path.as_ref();
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent)?;
+    let tmp_path = tmp_path_for(path);
+    {
+        let mut options = std::fs::OpenOptions::new();
+        options.create(true).truncate(true).write(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let mut file = options.open(&tmp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp_path, path)?;
+    sync_parent_dir(parent)?;
     Ok(())
 }
 

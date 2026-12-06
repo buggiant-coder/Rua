@@ -37,7 +37,7 @@ async fn local_inbound_content_does_not_wait_for_an_offline_device_session() {
     let log = OpaqueReplicaLog::new(
         node.doc().clone(),
         device.to_iroh_author(),
-        network.derive_sync_key(),
+        node.sync_key().clone(),
         node.blobs_store().clone(),
     );
     let change = SyncChange::new(
@@ -161,7 +161,7 @@ async fn missing_inbound_content_uses_blobs_without_waiting_for_a_device_session
     let log = OpaqueReplicaLog::new(
         node.doc().clone(),
         device.to_iroh_author(),
-        network.derive_sync_key(),
+        node.sync_key().clone(),
         node.blobs_store().clone(),
     );
     let change = SyncChange::new(
@@ -179,7 +179,7 @@ async fn missing_inbound_content_uses_blobs_without_waiting_for_a_device_session
     );
     let hash = rua_sync::opaque_replica_log::put_encrypted_blob(
         &store,
-        &network.derive_sync_key(),
+        node.sync_key(),
         &serde_json::to_vec(&change).unwrap(),
     )
     .await

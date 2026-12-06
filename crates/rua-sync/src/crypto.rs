@@ -3,11 +3,21 @@ use chacha20poly1305::{
     AeadCore, ChaCha20Poly1305,
 };
 use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
 use rand::RngCore;
 
 use crate::SyncError;
+
+/// Per-epoch symmetric content key.
+///
+/// `ContentKey` is the root of a Network epoch: it is generated once when the
+/// epoch is created, persisted in the local epoch key ring, and never derived
+/// from the namespace secret. `SyncKey` is the HKDF expansion of this key used
+/// by the existing envelope cipher.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentKey([u8; 32]);
 
 #[derive(Clone)]
 pub struct SyncKey([u8; 32]);
@@ -15,9 +25,40 @@ pub struct SyncKey([u8; 32]);
 #[derive(Clone)]
 pub struct DeviceKey([u8; 32]);
 
+impl ContentKey {
+    pub fn generate() -> Self {
+        let mut bytes = [0u8; 32];
+        rand::rngs::OsRng.fill_bytes(&mut bytes);
+        Self(bytes)
+    }
+
+    pub fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    pub fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+}
+
 impl SyncKey {
     pub fn from_bytes(bytes: [u8; 32]) -> Self {
         Self(bytes)
+    }
+
+    /// HKDF-SHA256(content_key, salt = "rua-sync-v1") -> SyncKey.
+    ///
+    /// This is the only production derivation path for the envelope cipher.
+    /// Rotating the epoch rotates the Content Key and therefore the entire
+    /// replica key space.
+    pub fn from_content_key(content_key: &ContentKey) -> Self {
+        use hkdf::Hkdf;
+
+        let hk = Hkdf::<Sha256>::new(Some(b"rua-sync-v1"), content_key.as_bytes());
+        let mut okm = [0u8; 32];
+        hk.expand(b"chacha20poly1305", &mut okm)
+            .expect("32-byte output is always valid for HKDF-SHA256");
+        Self(okm)
     }
 
     pub fn as_bytes(&self) -> &[u8; 32] {
