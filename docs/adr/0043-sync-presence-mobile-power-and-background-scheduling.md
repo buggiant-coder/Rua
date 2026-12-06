@@ -1,6 +1,7 @@
 # ADR-0043: Sync presence, mobile power, and background scheduling
 
 > **Status:** Accepted
+> **Amended:** 2026-12-06 — Presence Demand Leases and mode-aware Device Session retention. See ADR-0062.
 
 ## Context
 

@@ -2,6 +2,7 @@
 
 > **Status:** Accepted
 > **Amended:** 2026-11-05 — manager-owned connection lifecycle; cold-start acceptance verified 2026-11-06.
+> **Amended:** 2026-12-06 — host-active Presence Demand may retain Device Sessions; pairing alone still does not create eager full mesh. See ADR-0062.
 
 ## Context
 
@@ -233,7 +234,7 @@ tracing to explain a cold-start failure.
 - One manager-owned outgoing establishment attempt exists per peer generation.
 - A caller's timeout cannot cancel establishment still needed by other consumers.
 - Obsolete attempts cannot install sessions after revocation or shutdown.
-- Pairing never implies an eagerly connected full mesh.
+- Pairing alone never implies an eagerly connected full mesh; host-active Presence Demand may retain sessions under ADR-0062.
 - Sync does not own Device network presence.
 - Sync is not carried as a Device Session logical stream.
 - Business modules do not dial raw iroh endpoints.

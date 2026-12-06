@@ -516,11 +516,15 @@ Details: [pairing proposal](docs/adr/0036-master-identity-device-list-and-pairin
 | **Device List** | Paired-device display and peer-selection metadata, including durable explicit name versions preserved by Full Export; not proof of decryption authority. |
 | **Bound Device Network / Bound Sync Network** | Authenticated Device/network binding and the matching Sync namespace/consumer binding. Consumers do not reconstruct trust independently. |
 | **Device Network Runtime** | Process-wide owner of endpoint/router, discovery, relay, shared Device Sessions, connectivity, and network lifecycle. Sync is a consumer rather than owner of general reachability. |
-| **Device Session** | Lazy authenticated/versioned logical peer session, stable across replaceable physical connection generations. Session Manager owns connection establishment and bounded reconnect. |
+| **Device Session** | Lazy authenticated/versioned logical peer session, stable across replaceable physical connection generations. Session Manager owns connection establishment, presence retention, and bounded reconnect; Pairing alone does not connect. |
 | **Device Session Command Stream** | Bounded request/response transport for Device Command Bus. Business identity, epoch, lease, and acceptance stay feature-owned. |
 | **Device Session Live Activity Stream** | Reconnectable feature subscription. Replaceable old connection generations must terminate their streams within bounded time; replay/recovery remain feature-owned. |
 | **Device Session Bulk Transfer Stream** | Lower-priority verified transfer with acknowledged offsets, bounded resume, and atomic writes. Failure does not replace the shared session or create a durable queue. |
 | **Device Connectivity Projection** | Ordered peer transport state: `connected`, `connecting`, `not_connected`. Business rejection/history/lease errors are not “Device offline.” |
+| **Global Presence** | Host-profile-scoped baseline Presence Demand for eligible paired Devices while the resident Device Network Runtime is active. |
+| **Presence Demand Lease** | Bounded, revocable request to retain a paired Device's Device Session; issued by host lifecycle or explicit UI demand, never a durable command queue. |
+| **Device Session Idle Retention Policy** | Mode-derived `KeepAlive` or `ReclaimAfter` rule applied when no Presence Demand remains. |
+| **Device Chip** | Composer control naming the current execution Device; connectivity is exactly green `connected`, yellow `connecting`, or red `not_connected`, with no gray state. |
 | **Device Command Bus / Device Command Delivery Attempt** | Semantic control delivery to one selected Authority via a bounded send/reconnect operation. No acknowledgement means unconfirmed delivery; no durable source outbox or background retry. |
 | **Authority Placement Binding** | Commands remain bound to explicit Device/epoch; failure, new viewers, or a more capable peer cannot silently change the target. |
 | **Remote Conversation Input Delivery / Remote Conversation Input Delivery Payload** | Self-contained submission of address, Device/epoch, base manifest, idempotency/order IDs, input/media, and deadline. Authority alone accepts, queues, executes, and persists it. |
@@ -582,7 +586,8 @@ Details: [encrypted operations](docs/adr/0038-sync-operations-hlc-and-envelope-e
 
 ## Presence, mobile power, and Sync scheduling
 
-Details: [presence and power](docs/adr/0043-sync-presence-mobile-power-and-background-scheduling.md).
+Details: [presence and power](docs/adr/0043-sync-presence-mobile-power-and-background-scheduling.md),
+[Presence Demand Leases](docs/adr/0062-presence-demand-leases-and-mode-aware-session-retention.md).
 
 | Term | Meaning and boundary |
 |---|---|
