@@ -98,6 +98,8 @@ impl ToolExecutionContext {
             agent_id: self.agent_id.clone(),
             session_id: self.session_id.clone(),
             working_dir: self.working_dir.clone(),
+            rua_root: None,
+            user_timezone: None,
             conversation_store_dir: None,
             tool_result_store_dir: Some(self.tool_result_store_dir.clone()),
             metadata: std::collections::HashMap::new(),

@@ -7,14 +7,13 @@ use axum::routing::{delete, get, head, post};
 use axum::{Json, Router};
 use rua_agent::profile_store::AgentProfileStore;
 use rua_channel::core::console::{ConsoleChatRequest, ConsoleSubmitKind};
-use rua_config::{atomic_write_json, AgentProfileConfig, RootConfig};
+use rua_config::{atomic_write_json, AgentProfileConfig};
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::endpoints::dto;
 use crate::errors::{ApiError, ValidationError};
 use crate::state::AppState;
-use crate::user_timezone::detected_user_timezone;
 
 pub(crate) async fn workspace_working_dir(state: &AppState) -> Result<PathBuf, ApiError> {
     let runtime = state.registry.get_or_create("default").await.map_err(|e| {
@@ -23,30 +22,6 @@ pub(crate) async fn workspace_working_dir(state: &AppState) -> Result<PathBuf, A
         ))
     })?;
     Ok(runtime.rua_root())
-}
-
-fn root_config_path(working_dir: &Path) -> PathBuf {
-    working_dir.join("config.json")
-}
-
-pub(crate) fn load_root_config(working_dir: &Path) -> Result<RootConfig, ApiError> {
-    let path = root_config_path(working_dir);
-    match std::fs::read(&path) {
-        Ok(bytes) if bytes.is_empty() => Ok(RootConfig::default()),
-        Ok(bytes) => serde_json::from_slice(&bytes)
-            .map_err(|e| ApiError::Internal(format!("failed to parse config.json: {e}"))),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(RootConfig::default()),
-        Err(e) => Err(ApiError::Internal(format!(
-            "failed to read config.json: {e}"
-        ))),
-    }
-}
-
-pub(crate) fn save_root_config(working_dir: &Path, config: &RootConfig) -> Result<(), ApiError> {
-    let value = serde_json::to_value(config)
-        .map_err(|e| ApiError::Internal(format!("failed to serialize config: {e}")))?;
-    atomic_write_json(&root_config_path(working_dir), &value)
-        .map_err(|e| ApiError::Internal(format!("failed to write config.json: {e}")))
 }
 
 pub(crate) fn agent_profile_store(working_dir: &Path) -> AgentProfileStore {
@@ -203,11 +178,8 @@ fn empty_heartbeat() -> dto::HeartbeatConfig {
 }
 
 pub(crate) fn read_user_timezone(working_dir: &Path) -> Result<dto::UserTimezoneConfig, ApiError> {
-    let config = load_root_config(working_dir)?;
-    let timezone = config
-        .user_timezone
-        .filter(|value| !value.trim().is_empty())
-        .unwrap_or_else(detected_user_timezone);
+    let timezone = rua_config::user_timezone::effective(working_dir)
+        .map_err(|error| ApiError::Internal(format!("failed to read user timezone: {error}")))?;
     Ok(dto::UserTimezoneConfig {
         timezone,
         extra: serde_json::Map::new(),
@@ -218,10 +190,18 @@ pub(crate) fn write_user_timezone(
     working_dir: &Path,
     config: dto::UserTimezoneConfig,
 ) -> Result<dto::UserTimezoneConfig, ApiError> {
-    let mut root = load_root_config(working_dir)?;
-    root.user_timezone = Some(config.timezone.trim().to_string());
-    save_root_config(working_dir, &root)?;
-    read_user_timezone(working_dir)
+    let timezone =
+        rua_config::user_timezone::set(working_dir, &config.timezone).map_err(|error| {
+            if error.is_invalid_value() {
+                ApiError::BadRequest(format!("invalid timezone: {error}"))
+            } else {
+                ApiError::Internal(format!("failed to write user timezone: {error}"))
+            }
+        })?;
+    Ok(dto::UserTimezoneConfig {
+        timezone,
+        extra: serde_json::Map::new(),
+    })
 }
 
 pub fn agent_scoped_config_router() -> Router<AppState> {

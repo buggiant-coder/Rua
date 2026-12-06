@@ -677,7 +677,7 @@ async fn subagent_template_update_and_delete_emit_root_config_v4_when_sync_enabl
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn config_misc_user_timezone_round_trip() {
-    let (state, _tmp) = build_state();
+    let (state, tmp) = build_state();
     let app = router_with_agent_ctx(state, config_misc::router());
 
     let resp = app
@@ -693,6 +693,11 @@ async fn config_misc_user_timezone_round_trip() {
             .is_some_and(|timezone| !timezone.is_empty()),
         "missing user timezone should default to the host timezone, got {body:?}"
     );
+    let stored: serde_json::Value = serde_json::from_slice(
+        &std::fs::read(tmp.path().join("config.json")).expect("config.json"),
+    )
+    .expect("config json");
+    assert_eq!(stored["user_timezone"], body["timezone"]);
 
     let resp = app
         .clone()

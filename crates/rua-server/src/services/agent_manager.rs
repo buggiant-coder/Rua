@@ -56,17 +56,6 @@ impl AgentManager {
         })
     }
 
-    fn save_config(&self, config: &rua_config::RootConfig) -> Result<()> {
-        let path = self.config_path();
-        let value = serde_json::to_value(config).map_err(|e| RuaError::Config {
-            message: format!("Failed to serialize config: {e}"),
-        })?;
-        rua_config::atomic_write_json(&path, &value).map_err(|e| RuaError::Io {
-            message: format!("Failed to write config.json: {e}"),
-        })?;
-        Ok(())
-    }
-
     fn pool_dir(&self) -> PathBuf {
         self.data_dir.join("skill_pool")
     }
@@ -225,13 +214,13 @@ impl AgentManager {
         })
     }
 
-    fn normalized_agent_order(config: &rua_config::RootConfig) -> Vec<String> {
-        let mut profile_ids: Vec<String> = config.agents.profiles.keys().cloned().collect();
+    fn normalized_agent_order(agents: &rua_config::AgentsConfig) -> Vec<String> {
+        let mut profile_ids: Vec<String> = agents.profiles.keys().cloned().collect();
         profile_ids.sort();
         let mut ordered: Vec<String> = Vec::new();
 
-        for id in &config.agents.agent_order {
-            if config.agents.profiles.contains_key(id) && !ordered.contains(id) {
+        for id in &agents.agent_order {
+            if agents.profiles.contains_key(id) && !ordered.contains(id) {
                 ordered.push(id.clone());
             }
         }
@@ -248,7 +237,7 @@ impl AgentManager {
         &self,
         config: &rua_config::RootConfig,
     ) -> Result<Vec<rua_config::AgentProfileConfig>> {
-        Self::normalized_agent_order(config)
+        Self::normalized_agent_order(&config.agents)
             .into_iter()
             .map(|id| {
                 self.load_registered_agent(config, &id)?
@@ -580,15 +569,24 @@ impl AgentManager {
             self.install_skills_from_pool(&ws_dir, skill_names)?;
         }
 
-        let mut config = config;
         let profile_ref = serde_json::json!({
             "id": id,
             "workspace_dir": workspace_dir_str,
             "enabled": true
         });
-        config.agents.profiles.insert(id.clone(), profile_ref);
-        config.agents.agent_order = Self::normalized_agent_order(&config);
-        self.save_config(&config)?;
+        let mut agents = config.agents.clone();
+        agents.profiles.insert(id.clone(), profile_ref);
+        agents.agent_order = Self::normalized_agent_order(&agents);
+        rua_config::update_config_at_path(&self.config_path(), |root| {
+            root.insert(
+                "agents".to_string(),
+                serde_json::to_value(&agents).map_err(std::io::Error::other)?,
+            );
+            Ok(())
+        })
+        .map_err(|error| RuaError::Io {
+            message: format!("Failed to write config.json: {error}"),
+        })?;
 
         let mcp = self.read_mcp_value(&id).await?;
         let running = self.read_running_value(&id).await?;
@@ -831,14 +829,22 @@ impl AgentManager {
             });
         }
 
-        let mut config = self.load_config()?;
-        config.agents.profiles.remove(id);
-        config.agents.agent_order = Self::normalized_agent_order(&config);
-
-        if config.agents.active_agent == id {
-            config.agents.active_agent = "default".into();
+        let mut agents = self.load_config()?.agents;
+        agents.profiles.remove(id);
+        agents.agent_order = Self::normalized_agent_order(&agents);
+        if agents.active_agent == id {
+            agents.active_agent = "default".into();
         }
-        self.save_config(&config)?;
+        rua_config::update_config_at_path(&self.config_path(), |root| {
+            root.insert(
+                "agents".to_string(),
+                serde_json::to_value(&agents).map_err(std::io::Error::other)?,
+            );
+            Ok(())
+        })
+        .map_err(|error| RuaError::Io {
+            message: format!("Failed to write config.json: {error}"),
+        })?;
 
         if ws_dir.is_dir() {
             rua_config::with_commit_barrier(&[ws_dir.join("security.json")], || {

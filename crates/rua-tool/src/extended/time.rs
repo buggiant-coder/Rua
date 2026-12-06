@@ -2,11 +2,8 @@ use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
 
-use tracing::warn;
-
 use rua_contract::Tool;
 use rua_core::tool::{ToolContext, ToolResult, ToolSchema};
-use rua_core::RuaError;
 
 use crate::annotations::{ApprovalPolicy, ExtendedToolAnnotations};
 use crate::schema::ToolSpec;
@@ -113,15 +110,17 @@ pub fn format_time(utc_now: DateTime<Utc>, timezone: Option<&str>) -> String {
     }
 }
 
-fn configured_user_timezone() -> rua_core::Result<Option<String>> {
-    let working_dir = rua_config::dirs::rua_root();
-    let config_path = rua_config::get_config_path(&working_dir);
-    Ok(rua_config::load_config(&config_path, &working_dir)
-        .map_err(|error| RuaError::Config {
-            message: error.to_string(),
-        })?
-        .user_timezone
-        .filter(|timezone| !timezone.trim().is_empty()))
+fn resolve_user_timezone(ctx: &ToolContext) -> Result<String, String> {
+    if let Some(timezone) = ctx.user_timezone.as_deref() {
+        return rua_config::user_timezone::validate(timezone).map_err(|error| error.to_string());
+    }
+    // Standalone tool tests have no runtime root; real Agent/Task execution
+    // always carries `rua_root` so another instance's config cannot leak in.
+    let rua_root = ctx
+        .rua_root
+        .clone()
+        .unwrap_or_else(rua_config::dirs::rua_root);
+    rua_config::user_timezone::effective(&rua_root).map_err(|error| error.to_string())
 }
 
 #[async_trait]
@@ -150,19 +149,18 @@ impl Tool for GetCurrentTimeTool {
                 message: e.to_string(),
             })?;
 
-        let configured_timezone =
-            if args.timezone.is_some() || ctx.metadata.contains_key("user_timezone") {
-                None
-            } else {
-                configured_user_timezone()?
-            };
-        let timezone = args
-            .timezone
-            .as_deref()
-            .or_else(|| ctx.metadata.get("user_timezone").and_then(|v| v.as_str()))
-            .or(configured_timezone.as_deref());
+        let timezone = match args.timezone.as_deref() {
+            Some(value) => match rua_config::user_timezone::validate(value) {
+                Ok(timezone) => timezone,
+                Err(error) => return Ok(ToolResult::error("time_now", format!("Error: {error}."))),
+            },
+            None => match resolve_user_timezone(&ctx) {
+                Ok(timezone) => timezone,
+                Err(error) => return Ok(ToolResult::error("time_now", format!("Error: {error}"))),
+            },
+        };
 
-        let output = format_time(Utc::now(), timezone);
+        let output = format_time(Utc::now(), Some(timezone.as_str()));
 
         Ok(ToolResult::text("time_now", output))
     }
@@ -232,7 +230,7 @@ impl Tool for SetUserTimezoneTool {
     async fn call(
         &self,
         args: serde_json::Value,
-        _ctx: ToolContext,
+        ctx: ToolContext,
     ) -> rua_core::Result<ToolResult> {
         let args: SetTimezoneArgs =
             serde_json::from_value(args).map_err(|e| rua_core::RuaError::Tool {
@@ -240,45 +238,40 @@ impl Tool for SetUserTimezoneTool {
                 message: e.to_string(),
             })?;
 
-        let tz_name = args.timezone_name.trim().to_string();
+        let tz_name = match rua_config::user_timezone::validate(&args.timezone_name) {
+            Ok(timezone) => timezone,
+            Err(error) => {
+                return Ok(ToolResult::error(
+                    "set_timezone",
+                    format!("Error: {error}."),
+                ))
+            }
+        };
+        let tz: chrono_tz::Tz = tz_name
+            .parse()
+            .expect("user_timezone::validate only returns valid IANA names");
 
-        if tz_name.is_empty() {
+        let rua_root = ctx
+            .rua_root
+            .clone()
+            .unwrap_or_else(rua_config::dirs::rua_root);
+        if let Err(error) = rua_config::user_timezone::set(&rua_root, &tz_name) {
             return Ok(ToolResult::error(
                 "set_timezone",
-                "Error: timezone is empty.",
+                format!("Error: failed to persist timezone: {error}"),
             ));
         }
 
-        match tz_name.parse::<chrono_tz::Tz>() {
-            Ok(tz) => {
-                let wd = rua_config::dirs::rua_root();
-                let config_path = rua_config::get_config_path(&wd);
-                let mut config = rua_config::load_config(&config_path, &wd).map_err(|error| {
-                    RuaError::Config {
-                        message: error.to_string(),
-                    }
-                })?;
-                config.user_timezone = Some(tz_name.clone());
-                if let Err(e) = rua_config::save_config(&config, &config_path) {
-                    warn!("Failed to persist timezone to config: {e}");
-                }
-
-                let now = Utc::now().with_timezone(&tz);
-                let time_str = format!(
-                    "{} {} ({})",
-                    now.format("%Y-%m-%d %H:%M:%S"),
-                    tz_name,
-                    now.format("%A"),
-                );
-                Ok(ToolResult::text(
-                    "set_timezone",
-                    format!("Timezone set to {tz_name}. Current time: {time_str}"),
-                ))
-            }
-            Err(_) => Ok(ToolResult::error(
-                "set_timezone",
-                format!("Error: invalid timezone '{tz_name}'."),
-            )),
-        }
+        let now = Utc::now().with_timezone(&tz);
+        let time_str = format!(
+            "{} {} ({})",
+            now.format("%Y-%m-%d %H:%M:%S"),
+            tz_name,
+            now.format("%A"),
+        );
+        Ok(ToolResult::text(
+            "set_timezone",
+            format!("Timezone set to {tz_name}. Current time: {time_str}"),
+        ))
     }
 }

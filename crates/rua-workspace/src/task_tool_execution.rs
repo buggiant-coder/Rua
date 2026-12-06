@@ -339,13 +339,8 @@ impl ToolTaskExecution for WorkspaceToolTaskExecution {
             }
         }
         let root = runtime.rua_root();
-        let config = rua_config::load_config(&root.join("config.json"), &root)
-            .map_err(|error| error.to_string())?;
-        // Null is an explicit UTC default, not permission to read another instance's config.
-        metadata.insert(
-            "user_timezone".to_string(),
-            serde_json::json!(config.user_timezone),
-        );
+        let user_timezone =
+            rua_config::user_timezone::effective(&root).map_err(|error| error.to_string())?;
         metadata.insert(
             rua_agent::runtime::CHAT_CAPABILITY_CONFIGURATION_METADATA_KEY.into(),
             serde_json::to_value(&configuration).map_err(|error| error.to_string())?,
@@ -392,6 +387,8 @@ impl ToolTaskExecution for WorkspaceToolTaskExecution {
             agent_id: execution_agent_id,
             session_id: chat_id,
             working_dir,
+            rua_root: Some(root),
+            user_timezone: Some(user_timezone),
             tool_result_store_dir: Some(tool_result_store_dir),
             conversation_store_dir: Some(tool_result_scope_root),
             metadata,

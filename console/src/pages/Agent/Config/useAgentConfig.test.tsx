@@ -5,6 +5,7 @@ import type { AgentsRunningConfig } from "../../../api/types";
 import { useAgentStore } from "../../../stores/agentStore";
 import {
   agentConfigSchema,
+  loadAgentConfig,
   toFormValues,
   useAgentConfig,
   type AgentConfigFormValues,
@@ -219,6 +220,17 @@ describe("useAgentConfig", () => {
     expect(getAgentLanguageMock).toHaveBeenCalledWith("agent-2");
     expect(result.current.language).toBe("ja");
     expect(result.current.timezone).toBe("Europe/Berlin");
+  });
+
+  it("loads the persisted user timezone from the server without a local override", async () => {
+    getAgentRunningConfigMock.mockResolvedValue(runningConfig());
+    getAgentLanguageMock.mockResolvedValue({ language: "en" });
+    getUserTimezoneMock.mockResolvedValue({ timezone: "Asia/Shanghai" });
+
+    const data = await loadAgentConfig("agent-1");
+
+    expect(getUserTimezoneMock).toHaveBeenCalledTimes(1);
+    expect(data.timezone).toBe("Asia/Shanghai");
   });
 
   it("defaults missing auto_continue_on_text_only through the shared mapping", () => {
