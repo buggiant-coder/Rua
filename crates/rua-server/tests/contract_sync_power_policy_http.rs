@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use axum::body::Body;
 use axum::extract::Request;
 use axum::http::{Method, StatusCode};
@@ -7,6 +9,12 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use tower::ServiceExt;
 
+use rua_device_network::device_list::DeviceList;
+use rua_device_network::{
+    BoundDeviceNetworkMembership, DeviceNetworkBootstrap, DeviceNetworkIdentity,
+    DeviceNetworkPreset, DeviceNetworkRuntime, DevicePeerDirectory, DeviceSessionConfig,
+    DeviceSessionIdleRetention,
+};
 use rua_server::endpoints::sync::router as sync_router;
 use rua_server::{AppState, ServerProfile};
 use rua_sync::identity::NetworkSecret;
@@ -40,6 +48,38 @@ fn build_sync_enabled_app(profile: ServerProfile) -> (Router, TempDir, AppState)
         .nest("/api", sync_router())
         .with_state(state.clone());
     (app, tmp, state)
+}
+
+async fn install_live_device_session_manager(state: &AppState) -> (DeviceNetworkRuntime, TempDir) {
+    let dir = TempDir::new().expect("device network tempdir");
+    let sync_dir = dir.path().join("sync");
+    std::fs::create_dir_all(&sync_dir).expect("device network sync dir");
+    std::fs::write(
+        sync_dir.join("device_list.json"),
+        serde_json::to_vec_pretty(&DeviceList::default()).expect("serialize Device List"),
+    )
+    .expect("write Device List");
+    let identity = DeviceNetworkIdentity::new(iroh::SecretKey::from_bytes(&[69; 32]));
+    let bootstrap = DeviceNetworkBootstrap::bind(
+        DeviceNetworkPreset::Local,
+        identity,
+        BoundDeviceNetworkMembership::new([69; 32]),
+        DevicePeerDirectory::from_sync_dir(&sync_dir),
+    )
+    .await
+    .expect("bind Device Network Runtime");
+    let runtime = bootstrap.spawn_with_session_config(
+        Vec::new(),
+        None,
+        DeviceSessionConfig {
+            connect_timeout: Duration::from_secs(2),
+            handshake_timeout: Duration::from_secs(2),
+            ..Default::default()
+        },
+    );
+    *state.sync_transfer_session_manager.write().unwrap() = Some(runtime.session_manager().clone());
+    state.apply_device_session_retention();
+    (runtime, dir)
 }
 
 async fn request(
@@ -138,6 +178,10 @@ async fn mobile_apk_policy_get_returns_host_defaults_without_creating_file() {
         body["effective_policy"]["allow_background_scheduled_sync"],
         false
     );
+    assert_eq!(
+        body["effective_policy"]["device_session_idle_retention_secs"],
+        60
+    );
     assert!(!tmp.path().join("sync").join("power_policy.json").exists());
 }
 
@@ -165,12 +209,20 @@ async fn policy_put_persists_raw_config_and_get_returns_effective_policy() {
         put_body["effective_policy"]["allow_background_scheduled_sync"],
         true
     );
+    assert!(
+        put_body["effective_policy"]["device_session_idle_retention_secs"].is_null(),
+        "Balanced must keep idle Device Sessions alive"
+    );
 
     let path = tmp.path().join("sync").join("power_policy.json");
     let raw: Value =
         serde_json::from_str(&std::fs::read_to_string(path).expect("saved policy")).unwrap();
     assert_eq!(raw["mode"], "balanced");
     assert_eq!(raw["periodic_interval_secs"], 300);
+    assert!(
+        raw.get("device_session_idle_retention_secs").is_none(),
+        "an unset retention must not be persisted"
+    );
 
     let get = request(&app, Method::GET, "/api/sync/power-policy", None).await;
     assert_eq!(get.status(), StatusCode::OK);
@@ -316,4 +368,102 @@ fn legacy_mobile_profile_maps_to_mobile_apk_sync_host() {
     assert_eq!(profile, ServerProfile::MobileApk);
     assert_eq!(profile.to_string(), "mobile-apk");
     assert_eq!(profile.sync_runtime_host_profile().as_str(), "mobile-apk");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn policy_put_applies_idle_retention_to_live_device_session_manager() {
+    let (app, _tmp, state) = build_sync_enabled_app(ServerProfile::MobileApk);
+    let (runtime, _network_dir) = install_live_device_session_manager(&state).await;
+    let manager = runtime.session_manager();
+
+    // The startup path applies the Mobile Power Saver default.
+    assert_eq!(
+        manager.diagnostics().idle_retention,
+        DeviceSessionIdleRetention::ReclaimAfter(Duration::from_secs(60))
+    );
+
+    let put = request(
+        &app,
+        Method::PUT,
+        "/api/sync/power-policy",
+        Some(json!({ "mode": "realtime" })),
+    )
+    .await;
+    assert_eq!(put.status(), StatusCode::OK);
+    let body = read_json(put).await;
+    assert!(body["effective_policy"]["device_session_idle_retention_secs"].is_null());
+    assert_eq!(
+        manager.diagnostics().idle_retention,
+        DeviceSessionIdleRetention::KeepAlive,
+        "Realtime must stop reclaiming idle Device Sessions without a restart"
+    );
+
+    let put = request(
+        &app,
+        Method::PUT,
+        "/api/sync/power-policy",
+        Some(json!({ "mode": "power_saver" })),
+    )
+    .await;
+    assert_eq!(put.status(), StatusCode::OK);
+    let body = read_json(put).await;
+    assert_eq!(
+        body["effective_policy"]["device_session_idle_retention_secs"],
+        60
+    );
+    assert_eq!(
+        manager.diagnostics().idle_retention,
+        DeviceSessionIdleRetention::ReclaimAfter(Duration::from_secs(60))
+    );
+
+    let put = request(
+        &app,
+        Method::PUT,
+        "/api/sync/power-policy",
+        Some(json!({
+            "mode": "custom",
+            "periodic_interval_secs": 300,
+            "background_flush_grace_secs": 60,
+            "allow_background_runtime": false,
+            "allow_background_scheduled_sync": true,
+            "device_session_idle_retention_secs": 30
+        })),
+    )
+    .await;
+    assert_eq!(put.status(), StatusCode::OK);
+    let body = read_json(put).await;
+    assert_eq!(
+        body["effective_policy"]["device_session_idle_retention_secs"],
+        30
+    );
+    assert_eq!(
+        manager.diagnostics().idle_retention,
+        DeviceSessionIdleRetention::ReclaimAfter(Duration::from_secs(30))
+    );
+
+    let rejected = request(
+        &app,
+        Method::PUT,
+        "/api/sync/power-policy",
+        Some(json!({
+            "mode": "custom",
+            "periodic_interval_secs": 300,
+            "background_flush_grace_secs": 60,
+            "allow_background_runtime": false,
+            "allow_background_scheduled_sync": true,
+            "device_session_idle_retention_secs": 0
+        })),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        manager.diagnostics().idle_retention,
+        DeviceSessionIdleRetention::ReclaimAfter(Duration::from_secs(30)),
+        "a rejected policy must not touch the live retention"
+    );
+
+    runtime
+        .shutdown()
+        .await
+        .expect("shutdown Device Network Runtime");
 }

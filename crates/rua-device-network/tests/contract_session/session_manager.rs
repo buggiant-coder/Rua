@@ -9,8 +9,9 @@ use rua_device_network::{
     BoundDeviceNetworkMembership, DeviceNetworkBootstrap, DeviceNetworkIdentity,
     DeviceNetworkPreset, DeviceNetworkRuntime, DevicePeerDirectory, DeviceSessionBulkStream,
     DeviceSessionBulkTransferHandler, DeviceSessionCommandHandler, DeviceSessionConfig,
-    DeviceSessionError, DeviceSessionFrameStream, DeviceSessionLiveActivityHandler,
-    DeviceSessionManager, DeviceSessionOrigin, DeviceSessionState, DEVICE_SESSION_PROTOCOL_VERSION,
+    DeviceSessionError, DeviceSessionFrameStream, DeviceSessionIdleRetention,
+    DeviceSessionLiveActivityHandler, DeviceSessionManager, DeviceSessionOrigin,
+    DeviceSessionState, DEFAULT_DEVICE_SESSION_IDLE_RETENTION, DEVICE_SESSION_PROTOCOL_VERSION,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Barrier, Notify};
@@ -2407,3 +2408,233 @@ async fn unpaired_sender_knowing_endpoint_and_direct_address_cannot_run_commands
 #[cfg(feature = "test-util")]
 #[path = "health_probe.rs"]
 mod health_probe;
+
+fn retention_config(retention: DeviceSessionIdleRetention) -> DeviceSessionConfig {
+    DeviceSessionConfig {
+        reconnect_attempts: 1,
+        idle_retention: retention,
+        ..test_config()
+    }
+}
+
+/// Builds a paired A -> B runtime pair where A can dial B directly.
+async fn retention_pair(
+    secret_byte: u8,
+    retention: DeviceSessionIdleRetention,
+) -> (TestRuntime, TestRuntime) {
+    let network_secret = [secret_byte; 32];
+    let config = retention_config(retention);
+    let b = build_runtime(
+        secret_byte + 1,
+        network_secret,
+        vec![peer_entry(secret_byte)],
+        config.clone(),
+    )
+    .await;
+    let a = build_runtime(
+        secret_byte,
+        network_secret,
+        vec![peer_entry_with_direct_addrs(
+            secret_byte + 1,
+            direct_addrs(&b.addr),
+        )],
+        config,
+    )
+    .await;
+    (a, b)
+}
+
+async fn wait_for_connectivity(
+    manager: &DeviceSessionManager,
+    peer_device_id: &str,
+    expected: DeviceSessionState,
+    budget: Duration,
+) {
+    let deadline = Instant::now() + budget;
+    loop {
+        let state = manager
+            .connectivity_state(peer_device_id)
+            .expect("connectivity state");
+        if state == expected {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for {expected:?}, last observed {state:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+async fn warm_session(a: &TestRuntime, b: &TestRuntime) {
+    a.runtime
+        .session_manager()
+        .command(
+            &b.device_id,
+            b.addr.clone(),
+            b"warm",
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("initial command");
+    assert_eq!(
+        a.runtime
+            .session_manager()
+            .connectivity_state(&b.device_id)
+            .unwrap(),
+        DeviceSessionState::Connected
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reclaim_after_closes_idle_session_without_interest() {
+    let (a, b) = retention_pair(
+        111,
+        DeviceSessionIdleRetention::ReclaimAfter(Duration::from_millis(200)),
+    )
+    .await;
+    warm_session(&a, &b).await;
+
+    wait_for_connectivity(
+        a.runtime.session_manager(),
+        &b.device_id,
+        DeviceSessionState::NotConnected,
+        Duration::from_secs(5),
+    )
+    .await;
+
+    a.runtime.shutdown().await.expect("shutdown A");
+    b.runtime.shutdown().await.expect("shutdown B");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn keep_alive_preserves_idle_session_and_hot_switch_reclaims_it() {
+    let (a, b) = retention_pair(
+        114,
+        DeviceSessionIdleRetention::ReclaimAfter(Duration::from_secs(1)),
+    )
+    .await;
+    warm_session(&a, &b).await;
+
+    // Idle retention is enforced by both endpoints, so both sides must agree.
+    for runtime in [&a.runtime, &b.runtime] {
+        runtime
+            .session_manager()
+            .set_idle_retention(DeviceSessionIdleRetention::KeepAlive);
+        assert_eq!(
+            runtime.session_manager().diagnostics().idle_retention,
+            DeviceSessionIdleRetention::KeepAlive
+        );
+    }
+
+    // Longer than the 1s ReclaimAfter the session was created with.
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    assert_eq!(
+        a.runtime
+            .session_manager()
+            .connectivity_state(&b.device_id)
+            .unwrap(),
+        DeviceSessionState::Connected,
+        "KeepAlive must not reclaim an idle session"
+    );
+
+    a.runtime
+        .session_manager()
+        .set_idle_retention(DeviceSessionIdleRetention::ReclaimAfter(
+            Duration::from_millis(100),
+        ));
+    wait_for_connectivity(
+        a.runtime.session_manager(),
+        &b.device_id,
+        DeviceSessionState::NotConnected,
+        Duration::from_secs(5),
+    )
+    .await;
+
+    a.runtime.shutdown().await.expect("shutdown A");
+    b.runtime.shutdown().await.expect("shutdown B");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn idle_retention_hot_swap_reclaims_established_session_without_restart() {
+    let (a, b) = retention_pair(
+        117,
+        DeviceSessionIdleRetention::ReclaimAfter(DEFAULT_DEVICE_SESSION_IDLE_RETENTION),
+    )
+    .await;
+    warm_session(&a, &b).await;
+    assert_eq!(
+        a.runtime.session_manager().diagnostics().idle_retention,
+        DeviceSessionIdleRetention::ReclaimAfter(DEFAULT_DEVICE_SESSION_IDLE_RETENTION)
+    );
+
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert_eq!(
+        a.runtime
+            .session_manager()
+            .connectivity_state(&b.device_id)
+            .unwrap(),
+        DeviceSessionState::Connected
+    );
+
+    a.runtime
+        .session_manager()
+        .set_idle_retention(DeviceSessionIdleRetention::ReclaimAfter(
+            Duration::from_millis(150),
+        ));
+    wait_for_connectivity(
+        a.runtime.session_manager(),
+        &b.device_id,
+        DeviceSessionState::NotConnected,
+        Duration::from_secs(5),
+    )
+    .await;
+
+    a.runtime.shutdown().await.expect("shutdown A");
+    b.runtime.shutdown().await.expect("shutdown B");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retained_interest_blocks_reclaim_until_released() {
+    let (a, b) = retention_pair(
+        120,
+        DeviceSessionIdleRetention::ReclaimAfter(Duration::from_millis(150)),
+    )
+    .await;
+
+    let interest = a
+        .runtime
+        .session_manager()
+        .retain_peer(&b.device_id)
+        .await
+        .expect("retain Presence Demand");
+    wait_for_connectivity(
+        a.runtime.session_manager(),
+        &b.device_id,
+        DeviceSessionState::Connected,
+        Duration::from_secs(5),
+    )
+    .await;
+
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        a.runtime
+            .session_manager()
+            .connectivity_state(&b.device_id)
+            .unwrap(),
+        DeviceSessionState::Connected,
+        "Presence Demand must keep a ReclaimAfter session alive"
+    );
+
+    drop(interest);
+    wait_for_connectivity(
+        a.runtime.session_manager(),
+        &b.device_id,
+        DeviceSessionState::NotConnected,
+        Duration::from_secs(5),
+    )
+    .await;
+
+    a.runtime.shutdown().await.expect("shutdown A");
+    b.runtime.shutdown().await.expect("shutdown B");
+}

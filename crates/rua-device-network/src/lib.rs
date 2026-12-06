@@ -15,9 +15,10 @@ pub use session::{
     DeviceConnectivityProjection, DeviceConnectivityState, DeviceSessionBulkStream,
     DeviceSessionBulkTransferHandler, DeviceSessionCommandChannel, DeviceSessionCommandContext,
     DeviceSessionCommandHandler, DeviceSessionConfig, DeviceSessionDiagnostics, DeviceSessionError,
-    DeviceSessionFrameStream, DeviceSessionInterest, DeviceSessionLiveActivityHandler,
-    DeviceSessionLiveStream, DeviceSessionManager, DeviceSessionManagerDiagnostics,
-    DeviceSessionNetworkChangeReport, DeviceSessionOrigin, DeviceSessionState, DEVICE_SESSION_ALPN,
+    DeviceSessionFrameStream, DeviceSessionIdleRetention, DeviceSessionInterest,
+    DeviceSessionLiveActivityHandler, DeviceSessionLiveStream, DeviceSessionManager,
+    DeviceSessionManagerDiagnostics, DeviceSessionNetworkChangeReport, DeviceSessionOrigin,
+    DeviceSessionState, DEFAULT_DEVICE_SESSION_IDLE_RETENTION, DEVICE_SESSION_ALPN,
     DEVICE_SESSION_PROTOCOL_VERSION,
 };
 

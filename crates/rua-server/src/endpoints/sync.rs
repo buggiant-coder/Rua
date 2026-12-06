@@ -666,6 +666,7 @@ struct SyncPowerPolicyRequest {
     background_flush_grace_secs: Option<u64>,
     allow_background_runtime: Option<bool>,
     allow_background_scheduled_sync: Option<bool>,
+    device_session_idle_retention_secs: Option<u64>,
 }
 
 impl TryFrom<SyncPowerPolicyRequest> for rua_sync::power_policy::SyncPowerPolicyConfig {
@@ -679,6 +680,7 @@ impl TryFrom<SyncPowerPolicyRequest> for rua_sync::power_policy::SyncPowerPolicy
             background_flush_grace_secs: request.background_flush_grace_secs,
             allow_background_runtime: request.allow_background_runtime,
             allow_background_scheduled_sync: request.allow_background_scheduled_sync,
+            device_session_idle_retention_secs: request.device_session_idle_retention_secs,
         };
         policy.validate()?;
         Ok(policy)
@@ -721,6 +723,7 @@ async fn set_power_policy(
                 .sync_power_policy
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()) = policy.clone();
+            state.apply_device_session_retention();
             (StatusCode::OK, Json(SyncPowerPolicyResponse::from(policy))).into_response()
         }
         Err(e) => power_policy_save_error(e),
