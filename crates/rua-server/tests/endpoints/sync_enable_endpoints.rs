@@ -122,6 +122,15 @@ async fn attach_remote_prompt_peer(
     String,
     rua_sync::identity::DeviceIdentity,
 ) {
+    let remote_dir = tempfile::tempdir().expect("remote tempdir");
+    let remote_device = rua_sync::identity::DeviceIdentity::generate();
+    // The remote Device must be a member of the active epoch before it writes:
+    // inbound apply drops entries whose signed author is not in the epoch
+    // manifest (ADR-0063). Joining through `authorize_member_join` exercises the
+    // same sealed-grant path production pairing uses, and rewrites the device
+    // group + epoch chain + Content Key ring on the host.
+    seed_credentialed_group(state, &[&remote_device], TEST_GROUP_PASSWORD);
+
     state
         .ensure_device_network_runtime()
         .await
@@ -152,17 +161,41 @@ async fn attach_remote_prompt_peer(
         .cloned()
         .expect("local SyncNode");
 
-    let remote_dir = tempfile::tempdir().expect("remote tempdir");
-    let remote_device = rua_sync::identity::DeviceIdentity::generate();
     // The pairing flow in this feat still transfers only the namespace secret,
-    // so the fixture shares the host's epoch ring explicitly.
-    let local_ring =
-        rua_sync::control_store::SyncControlStore::from_sync_dir(state.rua_root.join("sync"))
-            .ensure_content_key_ring()
-            .expect("local content key ring");
-    rua_sync::control_store::SyncControlStore::from_sync_dir(remote_dir.path())
-        .write_content_key_ring(&local_ring)
+    // so the fixture shares the host's paired state explicitly: the epoch chain
+    // and Device List that admit the host in both directions, the device group
+    // credential, and the Content Key ring (including the seat the new epoch
+    // sealed for the remote Device).
+    let local_store =
+        rua_sync::control_store::SyncControlStore::from_sync_dir(state.rua_root.join("sync"));
+    let remote_store = rua_sync::control_store::SyncControlStore::from_sync_dir(remote_dir.path());
+    remote_store
+        .write_content_key_ring(
+            &local_store
+                .ensure_content_key_ring()
+                .expect("local content key ring"),
+        )
         .expect("share content key ring");
+    remote_store
+        .write_epoch_chain(
+            &local_store
+                .read_epoch_chain()
+                .expect("read chain")
+                .expect("chain"),
+        )
+        .expect("share epoch chain");
+    if let Some(group) = local_store.read_device_group().expect("read device group") {
+        remote_store
+            .write_device_group(&group)
+            .expect("share device group");
+    }
+    remote_store
+        .write_device_list(
+            &local_store
+                .read_device_list()
+                .expect("read paired Device List"),
+        )
+        .expect("share paired Device List");
     let remote_node = rua_sync::endpoint::SyncNode::bind(
         remote_dir.path(),
         network.namespace_secret(),
@@ -177,22 +210,6 @@ async fn attach_remote_prompt_peer(
         remote_node.sync_key().clone(),
         remote_node.blobs_store().clone(),
     );
-    let change = rua_sync::prompt_adapter::PromptLibrarySyncAdapter::upsert_change(
-        "sync-now-op",
-        "sync-now.md",
-        "received before Sync now returned",
-        hex::encode(remote_device.device_id_short()),
-        rua_sync::hlc::HlcTimestamp {
-            wall_ms: 42,
-            counter: 0,
-            device_id: remote_device.device_id_short(),
-        },
-    );
-    remote_log
-        .append_change(&change)
-        .await
-        .expect("append remote Prompt");
-
     let remote_addr = local_endpoint_addr(&remote_node);
     local_node
         .register_peer(remote_addr.clone())
@@ -222,6 +239,22 @@ async fn attach_remote_prompt_peer(
             ..Default::default()
         })
         .expect("write paired Device List");
+
+    let change = rua_sync::prompt_adapter::PromptLibrarySyncAdapter::upsert_change(
+        "sync-now-op",
+        "sync-now.md",
+        "received before Sync now returned",
+        hex::encode(remote_device.device_id_short()),
+        rua_sync::hlc::HlcTimestamp {
+            wall_ms: 42,
+            counter: 0,
+            device_id: remote_device.device_id_short(),
+        },
+    );
+    remote_log
+        .append_change(&change)
+        .await
+        .expect("append remote Prompt");
 
     let remote_node_id = remote_node.node_id().to_string();
     (remote_dir, remote_node, remote_node_id, remote_device)
