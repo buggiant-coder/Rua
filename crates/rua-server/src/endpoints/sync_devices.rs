@@ -45,6 +45,10 @@ struct DeviceListResponse {
 #[derive(Deserialize)]
 struct RemoveDeviceRequest {
     device_id: String,
+    /// Device group password. Removing a Device rotates the Content Key, which
+    /// is signed by the Recovery key derived from this password.
+    #[serde(default)]
+    password: String,
 }
 
 #[derive(Deserialize)]
@@ -235,10 +239,15 @@ async fn remove_device(
     if let Some(r) = require_sync_enabled(&state) {
         return r;
     }
+    let _control = state.sync_control_lock.lock().await;
     let device_id_bytes = match parse_device_id(&body.device_id) {
         Ok(b) => b,
         Err(e) => return ApiError::BadRequest(e).into_response(),
     };
+
+    if is_self_device(&state, &device_id_bytes) {
+        return ApiError::BadRequest("cannot remove the local sync device".into()).into_response();
+    }
 
     let sync_dir = state.rua_root.join("sync");
     let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
@@ -250,10 +259,6 @@ async fn remove_device(
         }
     };
 
-    if is_self_device(&state, &device_id_bytes) {
-        return ApiError::BadRequest("cannot remove the local sync device".into()).into_response();
-    }
-
     if !device_list.contains_device(&device_id_bytes) {
         let resp = serde_json::json!({
             "removed": false,
@@ -263,26 +268,41 @@ async fn remove_device(
         return (StatusCode::OK, Json(resp)).into_response();
     }
 
-    let local_device_id = match state.sync_device.read().ok().and_then(|guard| {
-        guard
-            .as_ref()
-            .map(|device| hex::encode(device.device_id_short()))
-    }) {
-        Some(device_id) => device_id,
-        None => {
-            return ApiError::Conflict("local sync device is not initialized".into())
-                .into_response();
-        }
+    let Some(local_device) = state
+        .sync_device
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().cloned())
+    else {
+        return ApiError::Conflict("local sync device is not initialized".into()).into_response();
     };
+    let local_device_id = local_device.device_id_short();
 
-    device_list.remove_device(&device_id_bytes);
-    if !device_list
-        .devices
-        .iter()
-        .any(|entry| hex::encode(entry.device_id) == local_device_id)
-    {
+    if !file_contains_device(&device_list, &local_device_id) {
         return ApiError::Conflict("device list does not contain the local sync device".into())
             .into_response();
+    }
+
+    // Removing a Device is a key rotation: verify the device group password,
+    // sign a new epoch that omits the target, and seal the new Content Key for
+    // every remaining member. Nothing is written when the password is wrong.
+    let rotation =
+        match rotate_for_device_removal(&store, &local_device, &body.password, &device_id_bytes) {
+            Ok(rotation) => rotation,
+            Err(error) => return error.into_response(),
+        };
+
+    device_list.remove_device(&device_id_bytes);
+    let members = active_member_ids(&rotation);
+    rua_sync::device_list::retain_epoch_members(&mut device_list, local_device_id, &members);
+    if let Err(error) = store.write_epoch_chain(&rotation.chain) {
+        return ApiError::Internal(format!("write epoch chain: {error}")).into_response();
+    }
+    if let Err(error) = store.write_content_key_ring(&rotation.ring) {
+        return ApiError::Internal(format!("write content key ring: {error}")).into_response();
+    }
+    if let Some(sync_key) = rotation.active_sync_key() {
+        *state.sync_key_cell.write().unwrap() = Some(sync_key);
     }
 
     if let Err(error) = store.write_device_list(&device_list) {
@@ -315,14 +335,142 @@ async fn remove_device(
     )
     .await;
 
+    // Publish the rotated epoch at its namespace-derived location so the
+    // remaining Devices can enumerate and verify it on their next sync.
+    let epoch_publication = match rotation.active_manifest() {
+        Some(manifest) => crate::sync_publication::publish_epoch_manifest(&state, manifest).await,
+        None => {
+            return ApiError::Internal("rotated epoch has no active manifest".into())
+                .into_response()
+        }
+    };
+
     let resp = serde_json::json!({
         "removed": true,
         "device_id": body.device_id,
         "mode": "device_list",
         "publication_status": format!("{:?}", publication.status),
         "appended": publication.appended,
+        "revoked": true,
+        "rotated_epoch": rotation.active_epoch(),
+        "epoch_publication_status": format!("{:?}", epoch_publication.status),
     });
     (StatusCode::OK, Json(resp)).into_response()
+}
+
+fn file_contains_device(
+    device_list: &rua_sync::device_list::DeviceList,
+    device_id: &[u8; 8],
+) -> bool {
+    device_list
+        .devices
+        .iter()
+        .any(|entry| &entry.device_id == device_id)
+}
+
+fn active_member_ids(rotation: &rua_sync::network_epoch::RotatedEpochState) -> Vec<[u8; 8]> {
+    rotation
+        .active_manifest()
+        .map(|manifest| {
+            manifest
+                .members
+                .iter()
+                .map(|member| member.device_id)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Rotate the epoch without the target Device.
+///
+/// Removing a Device always requires the device group password: there is no
+/// credential-free fallback, so a legacy network must create a device group
+/// before it can revoke a Device.
+fn rotate_for_device_removal(
+    store: &rua_sync::control_store::SyncControlStore,
+    local_device: &rua_sync::identity::DeviceIdentity,
+    password: &str,
+    target: &[u8; 8],
+) -> Result<rua_sync::network_epoch::RotatedEpochState, ApiError> {
+    use rua_sync::device_group_credential::derive_recovery_signing_key;
+
+    let metadata = match store.read_device_group() {
+        Ok(metadata) => metadata,
+        Err(error) => {
+            return Err(ApiError::Internal(format!(
+                "read device group credential: {error}"
+            )))
+        }
+    };
+    let Some(metadata) = metadata else {
+        return Err(ApiError::Conflict(
+            "device group credential is missing; create a device group before removing a Device"
+                .into(),
+        ));
+    };
+    if password.is_empty() {
+        return Err(ApiError::Forbidden(
+            "device group password is required to remove a Device".into(),
+        ));
+    }
+    let salt = match metadata.salt_bytes() {
+        Ok(salt) => salt,
+        Err(error) => {
+            return Err(ApiError::Internal(format!(
+                "device group salt is invalid: {error}"
+            )))
+        }
+    };
+    let recovery = match derive_recovery_signing_key(password, &salt, &metadata.kdf) {
+        Ok(recovery) => recovery,
+        Err(error) => return Err(ApiError::Internal(format!("derive Recovery key: {error}"))),
+    };
+    if recovery.verifying_key().as_bytes() != &metadata.recovery_public_key {
+        return Err(ApiError::Forbidden(
+            "device group password is incorrect".into(),
+        ));
+    }
+
+    let chain = match store.read_epoch_chain() {
+        Ok(Some(chain)) => chain,
+        Ok(None) => {
+            return Err(ApiError::Conflict(
+                "epoch chain is missing; create a device group before removing a Device".into(),
+            ))
+        }
+        Err(error) => return Err(ApiError::Internal(format!("read epoch chain: {error}"))),
+    };
+    if let Err(error) = chain.verify() {
+        return Err(ApiError::Internal(format!(
+            "epoch chain is invalid: {error}"
+        )));
+    }
+    let ring = match store.read_content_key_ring() {
+        Ok(Some(ring)) => ring,
+        Ok(None) => return Err(ApiError::Conflict("Content Key ring is missing".into())),
+        Err(error) => {
+            return Err(ApiError::Internal(format!(
+                "read Content Key ring: {error}"
+            )))
+        }
+    };
+    let active = match chain.active() {
+        Ok(active) => active,
+        Err(error) => {
+            return Err(ApiError::Internal(format!(
+                "active epoch is missing: {error}"
+            )))
+        }
+    };
+    let members: Vec<rua_sync::network_epoch::EpochMember> = active
+        .members
+        .iter()
+        .filter(|member| &member.device_id != target)
+        .cloned()
+        .collect();
+
+    rua_sync::network_epoch::rotate_content_key(&chain, &ring, local_device, &recovery, members)
+        .map_err(|error| ApiError::Internal(format!("rotate Content Key epoch: {error}")))
 }
 
 async fn rename_device(

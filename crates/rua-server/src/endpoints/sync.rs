@@ -1536,10 +1536,27 @@ struct DisableResponse {
 }
 
 async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
+    match disable_sync_impl(&state, true).await {
+        Ok(()) => (StatusCode::OK, Json(DisableResponse { enabled: false })).into_response(),
+        Err(error) => ApiError::Internal(error).into_response(),
+    }
+}
+
+/// Reuse the `disable_sync` flow for a Device that discovered it was removed
+/// from the group: stop syncing, clear `sync/`, keep domain data, and leave only
+/// the local Device in the Device List. No self-removal fact is published,
+/// because the removed Device is no longer a member.
+pub async fn disable_sync_after_local_removal(state: &AppState) {
+    if let Err(error) = disable_sync_impl(state, false).await {
+        tracing::warn!(%error, "[sync] disable after local Device removal failed");
+    }
+}
+
+async fn disable_sync_impl(state: &AppState, publish_self_removal: bool) -> Result<(), String> {
     let _control = state.sync_control_lock.lock().await;
     let sync_dir = state.rua_root.join("sync");
 
-    if state.sync_enabled.load(Ordering::SeqCst) {
+    if publish_self_removal && state.sync_enabled.load(Ordering::SeqCst) {
         let device_id = state
             .sync_device
             .read()
@@ -1550,7 +1567,7 @@ async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
         if let Some(device_id) = device_id {
             let device_id_hex = hex::encode(device_id);
             let _ = crate::sync_publication::publish_sync_fact(
-                &state,
+                state,
                 crate::sync_publication::SyncPublicationFact::DeviceListDeviceRemoved {
                     device_id_hex,
                 },
@@ -1568,7 +1585,7 @@ async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
     let sidecar_closed = state.sidecar_store.close();
     let inbox_closed = state.inbound_inbox.close();
     if let Err(error) = sidecar_closed.and(inbox_closed) {
-        return ApiError::Internal(format!("close sync state: {error}")).into_response();
+        return Err(format!("close sync state: {error}"));
     }
 
     if let Err(e) = rua_sync::identity::NetworkSecret::delete(&sync_dir) {
@@ -1651,10 +1668,10 @@ async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
     }
 
     if let Err(e) = control_store.write_enabled(false) {
-        return ApiError::Internal(format!("persist disabled sync state: {e}")).into_response();
+        return Err(format!("persist disabled sync state: {e}"));
     }
 
-    (StatusCode::OK, Json(DisableResponse { enabled: false })).into_response()
+    Ok(())
 }
 
 #[derive(Serialize)]

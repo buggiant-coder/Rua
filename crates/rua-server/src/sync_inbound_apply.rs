@@ -14,6 +14,8 @@ const INBOUND_ACTIVE_DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(45);
 const INBOUND_DRAIN_TIME_BUDGET: Duration = Duration::from_secs(90);
 const INBOUND_DRAIN_FAILURE_DELAY: Duration = Duration::from_secs(5);
 const MAX_AUTO_APPLY_ATTEMPTS: u32 = 3;
+/// How many epochs past the local active epoch to look for during adoption.
+const EPOCH_SCAN_AHEAD: u64 = 16;
 
 #[derive(Debug)]
 pub enum LocalSyncCompletionError {
@@ -31,6 +33,13 @@ impl std::fmt::Display for LocalSyncCompletionError {
 }
 
 impl std::error::Error for LocalSyncCompletionError {}
+
+/// Hook fired once when the active epoch no longer lists the local Device.
+///
+/// It runs the same teardown as `disable_sync`; it is invoked from a separate
+/// task so the caller can drop `inbound_apply_lock` first.
+type LocalRemovalHook =
+    Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
 #[derive(Clone)]
 struct ResourceApplicationContext {
@@ -64,6 +73,9 @@ pub struct InboundApplyRuntime {
     /// the server-owned presence service (which lives on `AppState`) alive.
     device_presence:
         Option<std::sync::Weak<crate::services::device_presence::DevicePresenceService>>,
+    /// Projection of the active epoch Content Key for gossip-driven features.
+    sync_key_cell: Option<crate::services::chat_activity_wake::SyncKeyCell>,
+    local_removal_hook: Option<LocalRemovalHook>,
 }
 
 impl InboundApplyRuntime {
@@ -107,6 +119,16 @@ impl InboundApplyRuntime {
             active_stream_broadcast_hub: Some(Arc::clone(&state.active_stream_broadcast_hub)),
             chat_activity_wake_hub: Some(Arc::clone(&state.chat_activity_wake_hub)),
             device_presence: Some(Arc::downgrade(&state.device_presence)),
+            sync_key_cell: Some(Arc::clone(&state.sync_key_cell)),
+            local_removal_hook: {
+                let state = state.clone();
+                Some(Arc::new(move || {
+                    let state = state.clone();
+                    Box::pin(async move {
+                        crate::endpoints::sync::disable_sync_after_local_removal(&state).await;
+                    })
+                }))
+            },
         }
     }
 
@@ -144,6 +166,8 @@ impl InboundApplyRuntime {
             active_stream_broadcast_hub: None,
             chat_activity_wake_hub: None,
             device_presence: None,
+            sync_key_cell: None,
+            local_removal_hook: None,
         }
     }
 
@@ -199,6 +223,13 @@ impl InboundApplyRuntime {
     }
 
     async fn drain_once_inner(&self) -> Result<(), rua_sync::SyncError> {
+        match self.adopt_epoch_updates().await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(error) => {
+                tracing::warn!(%error, "[liveactor] epoch adoption failed; applying with local epoch");
+            }
+        }
         let merge_store =
             rua_sync::merge_store::MergeStore::from_shared(Arc::clone(&self.sidecar_store));
         let bound_network = self
@@ -208,6 +239,8 @@ impl InboundApplyRuntime {
         let device_id_hex = bound_network.local_device_id_hex();
         let local_author = bound_network.local_author();
         let v4_log = bound_network.opaque_replica_log();
+        let retired_logs =
+            retired_content_key_logs(&bound_network, self.local_author_for_logs(), &self.data_dir);
         let active_blob_download =
             build_active_blob_download(&self.sync_node, &self.data_dir).await;
         let device_session_manager = self
@@ -225,6 +258,7 @@ impl InboundApplyRuntime {
             local_device_id: &device_id_hex,
             local_author: Some(local_author),
             v4_log: Some(&v4_log),
+            retired_logs: &retired_logs,
             active_blob_download: active_blob_download.as_ref(),
             merge_store: &merge_store,
             project_catalog: Arc::clone(&self.project_catalog),
@@ -241,6 +275,12 @@ impl InboundApplyRuntime {
         .await;
         if let Some(error) = result.error.as_ref() {
             return Err(rua_sync::SyncError::Store(error.clone()));
+        }
+        if result.rejected > 0 {
+            tracing::info!(
+                rejected = result.rejected,
+                "[liveactor] dropped inbound entries from Devices outside the current epoch"
+            );
         }
         // A later batch in this same drain may apply the dependency that made
         // an earlier entry retryable, then successfully retry that entry. The
@@ -262,6 +302,13 @@ impl InboundApplyRuntime {
         mode: rua_sync::liveactor_apply::ApplyMode,
     ) -> Option<Duration> {
         let _guard = self.apply_lock.lock().await;
+        match self.adopt_epoch_updates().await {
+            Ok(true) => {}
+            Ok(false) => return None,
+            Err(error) => {
+                tracing::warn!(%error, "[liveactor] epoch adoption failed; applying with local epoch");
+            }
+        }
         let merge_store =
             rua_sync::merge_store::MergeStore::from_shared(Arc::clone(&self.sidecar_store));
 
@@ -297,8 +344,16 @@ impl InboundApplyRuntime {
                         ),
                     }
                 }
+                let membership = load_inbound_membership(&self.data_dir);
                 for entry in entries {
                     if rua_sync::network_epoch::is_epoch_manifest_entry_key(&entry.key) {
+                        continue;
+                    }
+                    if !membership.allows(entry.author) {
+                        tracing::info!(
+                            author = %rua_sync::liveactor_apply::InboundMembership::author_device_id_hex(entry.author),
+                            "[liveactor] ignoring live entry from a Device outside the current epoch"
+                        );
                         continue;
                     }
                     self.sync_stage_recorder
@@ -422,6 +477,8 @@ impl InboundApplyRuntime {
         merge_store: &rua_sync::merge_store::MergeStore,
     ) -> Option<Duration> {
         let v4_log = bound_network.opaque_replica_log();
+        let retired_logs =
+            retired_content_key_logs(&bound_network, self.local_author_for_logs(), &self.data_dir);
         let device_id_hex = bound_network.local_device_id_hex();
         let local_author = bound_network.local_author();
         let active_blob_download =
@@ -440,6 +497,7 @@ impl InboundApplyRuntime {
             local_device_id: &device_id_hex,
             local_author: Some(local_author),
             v4_log: Some(&v4_log),
+            retired_logs: &retired_logs,
             active_blob_download: active_blob_download.as_ref(),
             merge_store,
             project_catalog: Arc::clone(&self.project_catalog),
@@ -481,6 +539,138 @@ impl InboundApplyRuntime {
         }
     }
 
+    /// Adopt the newest verified epoch published on the namespace.
+    ///
+    /// The advertised chain is re-verified from epoch 1 (never trusted as a
+    /// single newest manifest). Retired Content Keys are kept, so entries from
+    /// lagging members and history written under older epochs stay readable.
+    /// When the new epoch no longer lists the local Device the same teardown as
+    /// `disable_sync` runs in the background and no key is adopted.
+    ///
+    /// Returns `Ok(false)` in that case so the caller stops draining now.
+    pub async fn adopt_epoch_updates(&self) -> Result<bool, rua_sync::SyncError> {
+        let sync_dir = self.data_dir.join("sync");
+        let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+        let local_chain = match store.read_epoch_chain()? {
+            Some(chain) => chain,
+            None => return Ok(true),
+        };
+        let local_epoch = match local_chain.active_epoch() {
+            Ok(epoch) => epoch,
+            Err(error) => {
+                tracing::warn!(%error, "[liveactor] local epoch chain is empty");
+                return Ok(true);
+            }
+        };
+        let bound_network = match self.bound_sync_network().await {
+            Ok(bound_network) => bound_network,
+            Err(_) => return Ok(true),
+        };
+        let log = bound_network.opaque_replica_log();
+        let namespace_id = *bound_network.namespace_id().as_bytes();
+        // Fast path: nothing newer than the local active epoch is advertised.
+        // Only then pay for re-reading (and re-verifying) the chain from root.
+        let next_epoch = local_epoch.saturating_add(1);
+        if rua_sync::network_epoch::read_epoch_manifest(&log, &namespace_id, next_epoch)
+            .await?
+            .is_none()
+        {
+            return Ok(true);
+        }
+        let max_epoch = local_epoch.saturating_add(EPOCH_SCAN_AHEAD);
+        let offered = rua_sync::network_epoch::read_verified_epoch_chain_prefix(
+            &log,
+            &namespace_id,
+            rua_sync::network_epoch::ROOT_EPOCH,
+            max_epoch,
+        )
+        .await?;
+        if offered.len() as u64 <= local_epoch {
+            return Ok(true);
+        }
+        let Some(local_device) = self
+            .sync_device
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned())
+        else {
+            return Ok(true);
+        };
+        let existing_ring = store.read_content_key_ring()?;
+        let adoption = rua_sync::network_epoch::adopt_epoch_state(
+            &local_device,
+            offered,
+            Some(&local_chain),
+            existing_ring.as_ref(),
+        )
+        .map_err(|error| {
+            rua_sync::SyncError::Store(format!("reject advertised epoch chain: {error}"))
+        })?;
+        match adoption {
+            rua_sync::network_epoch::EpochAdoption::Unchanged => Ok(true),
+            rua_sync::network_epoch::EpochAdoption::Adopted { chain, ring } => {
+                let active_epoch = ring.active_epoch();
+                store.write_epoch_chain(&chain)?;
+                store.write_content_key_ring(&ring)?;
+                if let Some(cell) = self.sync_key_cell.as_ref() {
+                    if let Some(key) = ring.active_sync_key() {
+                        if let Ok(mut guard) = cell.write() {
+                            *guard = Some(key);
+                        }
+                    }
+                }
+                if let Ok(mut device_list) = store.read_device_list() {
+                    let members: Vec<[u8; 8]> = chain
+                        .active()
+                        .map(|active| {
+                            active
+                                .members
+                                .iter()
+                                .map(|member| member.device_id)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    rua_sync::device_list::retain_epoch_members(
+                        &mut device_list,
+                        local_device.device_id_short(),
+                        &members,
+                    );
+                    if let Err(error) = store.write_device_list(&device_list) {
+                        tracing::warn!(%error, "[liveactor] failed to align Device List with epoch");
+                    }
+                }
+                tracing::info!(
+                    epoch = active_epoch,
+                    "[liveactor] adopted rotated Content Key epoch"
+                );
+                Ok(true)
+            }
+            rua_sync::network_epoch::EpochAdoption::LocalRemoved { active_epoch } => {
+                tracing::warn!(
+                    active_epoch,
+                    "[liveactor] local Device is not a member of the active epoch; disabling sync"
+                );
+                if let Some(hook) = self.local_removal_hook.as_ref() {
+                    let future = hook();
+                    tokio::spawn(future);
+                } else {
+                    tracing::warn!(
+                        "[liveactor] no local-removal hook installed; sync remains running"
+                    );
+                }
+                Ok(false)
+            }
+        }
+    }
+
+    /// Local iroh author used only for read-only retired-key replica logs.
+    fn local_author_for_logs(&self) -> Option<iroh_docs::Author> {
+        self.sync_device
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().map(|device| device.to_iroh_author()))
+    }
+
     async fn bound_sync_network(&self) -> Result<BoundSyncNetwork, BoundSyncNetworkError> {
         let sync_dir = self.data_dir.join("sync");
         let network_secret = self
@@ -506,6 +696,9 @@ struct InboundDrainContext<'a> {
     local_device_id: &'a str,
     local_author: Option<rua_sync::opaque_replica_log::AuthorId>,
     v4_log: Option<&'a rua_sync::opaque_replica_log::OpaqueReplicaLog>,
+    /// Logs bound to retired Content Keys, tried when the active epoch cannot
+    /// decrypt an entry written before a rotation.
+    retired_logs: &'a [rua_sync::opaque_replica_log::OpaqueReplicaLog],
     active_blob_download: Option<&'a ActiveBlobDownload>,
     merge_store: &'a rua_sync::merge_store::MergeStore,
     project_catalog: Arc<rua_project::ProjectCatalog>,
@@ -528,6 +721,8 @@ struct InboundDrainResult {
     applied: usize,
     retryable: usize,
     discarded: usize,
+    /// Entries dropped because their author is not a current member.
+    rejected: usize,
     error: Option<String>,
 }
 
@@ -540,6 +735,7 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
         local_device_id,
         local_author,
         v4_log,
+        retired_logs,
         active_blob_download,
         merge_store,
         project_catalog,
@@ -598,6 +794,7 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
     let mut total_applied = 0usize;
     let mut total_retryable = 0usize;
     let mut total_discarded = 0usize;
+    let mut total_rejected = 0usize;
     let mut passes = 0usize;
     loop {
         if started.elapsed() >= INBOUND_DRAIN_TIME_BUDGET {
@@ -612,6 +809,7 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
                 applied: total_applied,
                 retryable: total_retryable,
                 discarded: total_discarded,
+                rejected: total_rejected,
                 error: Some("Inbound Inbox drain reached its time budget".to_string()),
             };
         }
@@ -625,6 +823,7 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
                     applied: total_applied,
                     retryable: total_retryable,
                     discarded: total_discarded,
+                    rejected: total_rejected,
                     error: Some(format!("read Inbound Inbox: {e}")),
                 };
             }
@@ -634,6 +833,7 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
         }
         passes += 1;
 
+        let membership = load_inbound_membership(data_dir);
         let pass_result = drain_inbound_batch(InboundBatchContext {
             resource_application: resource_application.clone(),
             device_key: &device_key,
@@ -642,6 +842,8 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
             data_dir,
             local_device_id,
             v4_log,
+            retired_logs,
+            membership: &membership,
             active_blob_download,
             v4_registry: &v4_registry,
             merge_store,
@@ -659,6 +861,7 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
         total_applied += pass_result.applied;
         total_retryable += pass_result.retryable;
         total_discarded += pass_result.discarded;
+        total_rejected += pass_result.rejected;
     }
 
     tracing::info!(
@@ -666,12 +869,14 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
         total_applied,
         total_retryable,
         total_discarded,
+        total_rejected,
         "[liveactor] inbound drain completed"
     );
     InboundDrainResult {
         applied: total_applied,
         retryable: total_retryable,
         discarded: total_discarded,
+        rejected: total_rejected,
         error: None,
     }
 }
@@ -684,6 +889,8 @@ struct InboundBatchContext<'a> {
     data_dir: &'a Path,
     local_device_id: &'a str,
     v4_log: Option<&'a rua_sync::opaque_replica_log::OpaqueReplicaLog>,
+    retired_logs: &'a [rua_sync::opaque_replica_log::OpaqueReplicaLog],
+    membership: &'a rua_sync::liveactor_apply::InboundMembership,
     active_blob_download: Option<&'a ActiveBlobDownload>,
     v4_registry: &'a rua_sync::sync_registry::SyncRegistry,
     merge_store: &'a rua_sync::merge_store::MergeStore,
@@ -708,6 +915,8 @@ struct InboundBatchResult {
     failed: usize,
     dormant: usize,
     discarded: usize,
+    /// Entries dropped because their signed author is not a current member.
+    rejected: usize,
 }
 
 struct ReadableInboundChange {
@@ -759,6 +968,8 @@ async fn drain_inbound_batch(args: InboundBatchContext<'_>) -> InboundBatchResul
         data_dir,
         local_device_id,
         v4_log,
+        retired_logs,
+        membership,
         active_blob_download,
         v4_registry,
         merge_store,
@@ -789,14 +1000,20 @@ async fn drain_inbound_batch(args: InboundBatchContext<'_>) -> InboundBatchResul
     };
 
     let recorder_for_reads = Arc::clone(&sync_stage_recorder);
-    let read_results =
-        stream::iter(entries.into_iter().map(move |entry| {
-            let recorder = Arc::clone(&recorder_for_reads);
-            async move {
-                read_inbound_frame_fast(log, active_blob_download, recorder.as_ref(), entry).await
-            }
-        }))
-        .buffer_unordered(MAX_INBOUND_DRAIN_READ_CONCURRENCY);
+    let read_results = stream::iter(entries.into_iter().map(move |entry| {
+        let recorder = Arc::clone(&recorder_for_reads);
+        async move {
+            read_inbound_frame_fast(
+                log,
+                retired_logs,
+                active_blob_download,
+                recorder.as_ref(),
+                entry,
+            )
+            .await
+        }
+    }))
+    .buffer_unordered(MAX_INBOUND_DRAIN_READ_CONCURRENCY);
     tokio::pin!(read_results);
 
     let apply_context = InboundApplyContext {
@@ -821,6 +1038,31 @@ async fn drain_inbound_batch(args: InboundBatchContext<'_>) -> InboundBatchResul
     while let Some(read) = read_results.next().await {
         match read {
             InboundReadResult::Readable(change) => {
+                if !membership.allows(change.entry.author) {
+                    // Membership is evaluated at apply time from the signed
+                    // entry author. A removed Device stays able to write to the
+                    // old namespace, so its entries must never apply.
+                    tracing::info!(
+                        author = %rua_sync::liveactor_apply::InboundMembership::author_device_id_hex(change.entry.author),
+                        "discarding inbound entry from a Device outside the current epoch"
+                    );
+                    match inbox.discard(change.entry.author, &change.entry.key) {
+                        Ok(true) => {
+                            apply_context
+                                .sync_stage_recorder
+                                .clear_inbound_entry(change.entry.author, &change.entry.key);
+                            result.rejected += 1;
+                        }
+                        Ok(false) => {}
+                        Err(error) => {
+                            tracing::warn!(
+                                error = %error,
+                                "[liveactor] discard inbound entry from non-member"
+                            );
+                        }
+                    }
+                    continue;
+                }
                 apply_readable_inbound_change(*change, &apply_context, &mut result).await;
             }
             InboundReadResult::Missing(entry) => match inbox.discard(entry.author, &entry.key) {
@@ -1521,6 +1763,7 @@ enum InboundReadResult {
 
 async fn read_inbound_frame_fast(
     log: &rua_sync::opaque_replica_log::OpaqueReplicaLog,
+    retired_logs: &[rua_sync::opaque_replica_log::OpaqueReplicaLog],
     active_blob_download: Option<&ActiveBlobDownload>,
     sync_stage_recorder: &rua_sync::stage_diagnostics::SyncStageRecorder,
     entry: rua_sync::inbound_inbox::InboxEntry,
@@ -1532,19 +1775,35 @@ async fn read_inbound_frame_fast(
 
     let should_use_active_download = should_try_active_download && active_blob_download.is_some();
     let read_future = async {
-        if let Some(download) = active_blob_download.filter(|_| should_try_active_download) {
-            return log
-                .read_frame_by_content_hash_with_peer_download_diagnostics(
+        let primary =
+            if let Some(download) = active_blob_download.filter(|_| should_try_active_download) {
+                log.read_frame_by_content_hash_with_peer_download_diagnostics(
                     &entry.content_hash,
                     &download.downloader,
                     download.providers.clone(),
                 )
                 .await
-                .map(Some);
+                .map(Some)
+            } else {
+                log.read_frame_by_content_hash_with_diagnostics(&entry.content_hash)
+                    .await
+                    .map(Some)
+            };
+        if primary.is_ok() || retired_logs.is_empty() {
+            return primary;
         }
-        log.read_frame_by_content_hash_with_diagnostics(&entry.content_hash)
-            .await
-            .map(Some)
+        // A lagging member may still write under the previous epoch's Content
+        // Key. Retired keys are local-only, so the entry stays readable without
+        // widening who may rotate the epoch.
+        for retired in retired_logs {
+            if let Ok((frame, diagnostics)) = retired
+                .read_frame_by_content_hash_with_diagnostics(&entry.content_hash)
+                .await
+            {
+                return Ok(Some((frame, diagnostics)));
+            }
+        }
+        primary
     };
 
     let timeout = if should_use_active_download {
@@ -1581,6 +1840,70 @@ async fn read_inbound_frame_fast(
             error: format!("v4 read/decrypt timed out after {:?}", timeout),
         },
     }
+}
+
+/// Membership snapshot for one apply pass.
+///
+/// The verified epoch chain wins while it exists; a legacy network without an
+/// epoch chain keeps using the Device List projection, and a network with
+/// neither accepts everything so pre-epoch behaviour is unchanged.
+fn load_inbound_membership(data_dir: &Path) -> rua_sync::liveactor_apply::InboundMembership {
+    let store = rua_sync::control_store::SyncControlStore::from_data_dir(data_dir);
+    if let Ok(Some(chain)) = store.read_epoch_chain() {
+        if chain.verify().is_ok() {
+            if let Ok(active) = chain.active() {
+                return rua_sync::liveactor_apply::InboundMembership::from_device_ids(
+                    active.members.iter().map(|member| member.device_id),
+                );
+            }
+        } else {
+            tracing::warn!(
+                "[liveactor] local epoch chain failed verification; falling back to Device List"
+            );
+        }
+    }
+    match store.read_device_list() {
+        // An empty projection is "not populated yet", not "no members": keep
+        // accepting inbound entries instead of silently dropping everything.
+        Ok(list) if !list.devices.is_empty() => {
+            rua_sync::liveactor_apply::InboundMembership::from_device_list(&list)
+        }
+        Ok(_) => rua_sync::liveactor_apply::InboundMembership::unknown(),
+        Err(_) => rua_sync::liveactor_apply::InboundMembership::unknown(),
+    }
+}
+
+/// Build replica logs bound to the ring's retired Content Keys.
+///
+/// Only the local ring holds retired keys, so this never widens who can read;
+/// it lets a Device that just adopted epoch N+1 decrypt entries a lagging
+/// member wrote under epoch N.
+fn retired_content_key_logs(
+    bound_network: &BoundSyncNetwork,
+    author: Option<iroh_docs::Author>,
+    data_dir: &Path,
+) -> Vec<rua_sync::opaque_replica_log::OpaqueReplicaLog> {
+    let Some(author) = author else {
+        return Vec::new();
+    };
+    let store = rua_sync::control_store::SyncControlStore::from_data_dir(data_dir);
+    let Ok(Some(ring)) = store.read_content_key_ring() else {
+        return Vec::new();
+    };
+    let active_epoch = ring.active_epoch();
+    ring.retired_epochs()
+        .filter(|epoch| *epoch != active_epoch)
+        .filter_map(|epoch| {
+            ring.key_for_epoch(epoch).map(|content_key| {
+                rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
+                    bound_network.doc().clone(),
+                    author.clone(),
+                    rua_sync::crypto::SyncKey::from_content_key(content_key),
+                    bound_network.blobs_store().clone(),
+                )
+            })
+        })
+        .collect()
 }
 
 fn inbound_read_failure_stage(error: &str) -> rua_sync::stage_diagnostics::SyncFailureStage {

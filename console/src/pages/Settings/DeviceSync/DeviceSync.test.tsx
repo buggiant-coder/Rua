@@ -70,7 +70,8 @@ vi.mock("../../../api/modules/sync", () => ({
   devicesApi: {
     listDevices: () => mockListDevices(),
     watchChanges: (listener: () => void) => mockWatchDeviceChanges(listener),
-    removeDevice: (id: string) => mockRemoveDevice(id),
+    removeDevice: (id: string, password: string) =>
+      mockRemoveDevice(id, password),
     renameDevice: (id: string, name: string) => mockRenameDevice(id, name),
   },
   upsertPresenceLease: (leaseId: string, body: unknown) =>
@@ -769,6 +770,58 @@ describe("DeviceSyncPage", () => {
     expect(screen.getByText("Connected")).toBeInTheDocument();
   });
 
+  it("requires the device group password before removing a device", async () => {
+    mockRemoveDevice.mockResolvedValue({
+      removed: true,
+      device_id: "dev-1",
+      rotated_epoch: 2,
+    });
+
+    renderPage();
+
+    const remove = await screen.findByTestId("remove-device-dev-1");
+    fireEvent.click(remove);
+
+    const passwordInput = await screen.findByLabelText("Device group password");
+    expect(
+      screen.getByText(/a new Content Key is generated/i),
+    ).toBeInTheDocument();
+
+    // The confirm action stays disabled until a password is entered.
+    const confirm = screen.getByRole("button", { name: "Remove" });
+    expect(confirm).toBeDisabled();
+    fireEvent.click(confirm);
+    expect(mockRemoveDevice).not.toHaveBeenCalled();
+
+    fireEvent.change(passwordInput, { target: { value: "correct horse" } });
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => {
+      expect(mockRemoveDevice).toHaveBeenCalledWith("dev-1", "correct horse");
+    });
+  });
+
+  it("surfaces a wrong device group password without claiming success", async () => {
+    mockRemoveDevice.mockRejectedValue(
+      new Error("device group password is incorrect"),
+    );
+
+    renderPage();
+
+    fireEvent.click(await screen.findByTestId("remove-device-dev-1"));
+    fireEvent.change(await screen.findByLabelText("Device group password"), {
+      target: { value: "wrong" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Remove" }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText("device group password is incorrect"),
+      ).toBeInTheDocument();
+    });
+    expect(mockToast.success).not.toHaveBeenCalled();
+  });
+
   it("allows renaming the local device without showing remove", async () => {
     mockListDevices.mockResolvedValue([
       {
@@ -1058,109 +1111,108 @@ describe("DeviceSyncPage", () => {
   });
 
   describe("Device group credential", () => {
-  it("shows the device group name and short network id", async () => {
-    renderPage();
+    it("shows the device group name and short network id", async () => {
+      renderPage();
 
-    await waitFor(() => {
-      expect(screen.getByRole("switch")).toBeInTheDocument();
-    });
-    await waitFor(() => {
-      expect(screen.getByText("Home devices · 7f3a2c")).toBeInTheDocument();
-      expect(screen.getByText("epoch 1")).toBeInTheDocument();
-    });
-  });
-
-  it("rejects a weak password before calling the API", async () => {
-    mockGetConfig.mockResolvedValue({ enabled: true, device_group: null });
-    renderPage();
-
-    await waitFor(() => {
-      expect(screen.getByLabelText("Group name")).toBeInTheDocument();
-    });
-    fireEvent.change(screen.getByLabelText("Group name"), {
-      target: { value: "Home devices" },
-    });
-    fireEvent.change(screen.getByLabelText("Password"), {
-      target: { value: "password" },
-    });
-    fireEvent.change(screen.getByLabelText("Confirm password"), {
-      target: { value: "password" },
-    });
-
-    expect(
-      await screen.findByText(/Password is too weak/),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Create device group" }),
-    ).toBeDisabled();
-    expect(mockCreateNetwork).not.toHaveBeenCalled();
-  });
-
-  it("rejects mismatched passwords before calling the API", async () => {
-    mockGetConfig.mockResolvedValue({ enabled: true, device_group: null });
-    renderPage();
-
-    await waitFor(() => {
-      expect(screen.getByLabelText("Group name")).toBeInTheDocument();
-    });
-    fireEvent.change(screen.getByLabelText("Group name"), {
-      target: { value: "Home devices" },
-    });
-    fireEvent.change(screen.getByLabelText("Password"), {
-      target: { value: "correct horse battery staple" },
-    });
-    fireEvent.change(screen.getByLabelText("Confirm password"), {
-      target: { value: "correct horse battery stapl" },
-    });
-
-    expect(
-      await screen.findByText("The two passwords do not match"),
-    ).toBeInTheDocument();
-    expect(
-      screen.getByRole("button", { name: "Create device group" }),
-    ).toBeDisabled();
-    expect(mockCreateNetwork).not.toHaveBeenCalled();
-  });
-
-  it("creates a device group and renders it", async () => {
-    mockGetConfig.mockResolvedValue({ enabled: true, device_group: null });
-    mockCreateNetwork.mockResolvedValue({
-      enabled: true,
-      created: true,
-      namespace_id: "ns-1",
-      device_group: {
-        name: "Home devices",
-        short_network_id: "7f3a2c",
-        active_epoch: 1,
-      },
-    });
-    renderPage();
-
-    await waitFor(() => {
-      expect(screen.getByLabelText("Group name")).toBeInTheDocument();
-    });
-    fireEvent.change(screen.getByLabelText("Group name"), {
-      target: { value: "Home devices" },
-    });
-    fireEvent.change(screen.getByLabelText("Password"), {
-      target: { value: "correct horse battery staple" },
-    });
-    fireEvent.change(screen.getByLabelText("Confirm password"), {
-      target: { value: "correct horse battery staple" },
-    });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create device group" }),
-    );
-
-    await waitFor(() => {
-      expect(mockCreateNetwork).toHaveBeenCalledWith({
-        group_name: "Home devices",
-        password: "correct horse battery staple",
-        password_confirm: "correct horse battery staple",
+      await waitFor(() => {
+        expect(screen.getByRole("switch")).toBeInTheDocument();
       });
-      expect(screen.getByText("Home devices · 7f3a2c")).toBeInTheDocument();
+      await waitFor(() => {
+        expect(screen.getByText("Home devices · 7f3a2c")).toBeInTheDocument();
+        expect(screen.getByText("epoch 1")).toBeInTheDocument();
+      });
+    });
+
+    it("rejects a weak password before calling the API", async () => {
+      mockGetConfig.mockResolvedValue({ enabled: true, device_group: null });
+      renderPage();
+
+      await waitFor(() => {
+        expect(screen.getByLabelText("Group name")).toBeInTheDocument();
+      });
+      fireEvent.change(screen.getByLabelText("Group name"), {
+        target: { value: "Home devices" },
+      });
+      fireEvent.change(screen.getByLabelText("Password"), {
+        target: { value: "password" },
+      });
+      fireEvent.change(screen.getByLabelText("Confirm password"), {
+        target: { value: "password" },
+      });
+
+      expect(
+        await screen.findByText(/Password is too weak/),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Create device group" }),
+      ).toBeDisabled();
+      expect(mockCreateNetwork).not.toHaveBeenCalled();
+    });
+
+    it("rejects mismatched passwords before calling the API", async () => {
+      mockGetConfig.mockResolvedValue({ enabled: true, device_group: null });
+      renderPage();
+
+      await waitFor(() => {
+        expect(screen.getByLabelText("Group name")).toBeInTheDocument();
+      });
+      fireEvent.change(screen.getByLabelText("Group name"), {
+        target: { value: "Home devices" },
+      });
+      fireEvent.change(screen.getByLabelText("Password"), {
+        target: { value: "correct horse battery staple" },
+      });
+      fireEvent.change(screen.getByLabelText("Confirm password"), {
+        target: { value: "correct horse battery stapl" },
+      });
+
+      expect(
+        await screen.findByText("The two passwords do not match"),
+      ).toBeInTheDocument();
+      expect(
+        screen.getByRole("button", { name: "Create device group" }),
+      ).toBeDisabled();
+      expect(mockCreateNetwork).not.toHaveBeenCalled();
+    });
+
+    it("creates a device group and renders it", async () => {
+      mockGetConfig.mockResolvedValue({ enabled: true, device_group: null });
+      mockCreateNetwork.mockResolvedValue({
+        enabled: true,
+        created: true,
+        namespace_id: "ns-1",
+        device_group: {
+          name: "Home devices",
+          short_network_id: "7f3a2c",
+          active_epoch: 1,
+        },
+      });
+      renderPage();
+
+      await waitFor(() => {
+        expect(screen.getByLabelText("Group name")).toBeInTheDocument();
+      });
+      fireEvent.change(screen.getByLabelText("Group name"), {
+        target: { value: "Home devices" },
+      });
+      fireEvent.change(screen.getByLabelText("Password"), {
+        target: { value: "correct horse battery staple" },
+      });
+      fireEvent.change(screen.getByLabelText("Confirm password"), {
+        target: { value: "correct horse battery staple" },
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Create device group" }),
+      );
+
+      await waitFor(() => {
+        expect(mockCreateNetwork).toHaveBeenCalledWith({
+          group_name: "Home devices",
+          password: "correct horse battery staple",
+          password_confirm: "correct horse battery staple",
+        });
+        expect(screen.getByText("Home devices · 7f3a2c")).toBeInTheDocument();
+      });
     });
   });
-});
-
 });

@@ -78,7 +78,7 @@ async fn local_inbound_content_does_not_wait_for_an_offline_device_session() {
     let recorder = rua_sync::stage_diagnostics::SyncStageRecorder::default();
     let result = tokio::time::timeout(
         Duration::from_millis(500),
-        read_inbound_frame_fast(&log, Some(&download), &recorder, entry),
+        read_inbound_frame_fast(&log, &[], Some(&download), &recorder, entry),
     )
     .await;
     node.shutdown().await;
@@ -200,7 +200,7 @@ async fn missing_inbound_content_uses_blobs_without_waiting_for_a_device_session
     let recorder = rua_sync::stage_diagnostics::SyncStageRecorder::default();
     let result = tokio::time::timeout(
         Duration::from_millis(500),
-        read_inbound_frame_fast(&log, Some(&download), &recorder, entry),
+        read_inbound_frame_fast(&log, &[], Some(&download), &recorder, entry),
     )
     .await;
     drop(guard);

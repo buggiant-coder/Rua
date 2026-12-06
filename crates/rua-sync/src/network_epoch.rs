@@ -18,6 +18,7 @@ use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
 use crate::crypto::{ContentKey, SyncKey};
 use crate::device_group_credential::Argon2KdfParams;
+use crate::identity::DeviceIdentity;
 use crate::opaque_replica_log::OpaqueReplicaLog;
 use crate::SyncError;
 
@@ -683,6 +684,8 @@ pub enum EpochError {
     GrantOpenFailed,
     #[error("sealed grant is for Device {expected:?}, not {actual:?}")]
     GrantRecipientMismatch { expected: [u8; 8], actual: [u8; 8] },
+    #[error("rotation would remove the local Device {0:?}")]
+    LocalDeviceRemoved([u8; 8]),
 }
 
 /// Publish one manifest to the namespace under its namespace-derived key.
@@ -735,4 +738,174 @@ pub async fn read_epoch_chain_from_namespace(
     }
     EpochChain::adopt_verified(manifests)
         .map_err(|error| SyncError::Pairing(format!("epoch chain rejected: {error}")))
+}
+
+/// Outcome of folding an epoch chain advertised on the namespace into local state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EpochAdoption {
+    /// The local chain is already at least as new as the advertised one.
+    Unchanged,
+    /// The local Device remains a member; persist this chain and ring.
+    Adopted {
+        chain: EpochChain,
+        ring: ContentKeyRing,
+    },
+    /// The verified chain no longer lists the local Device.
+    LocalRemoved { active_epoch: u64 },
+}
+
+/// Rotated epoch state produced after a membership change.
+///
+/// The ring keeps every retired Content Key, so historical replica entries stay
+/// readable; only the active key changes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RotatedEpochState {
+    pub chain: EpochChain,
+    pub ring: ContentKeyRing,
+}
+
+impl RotatedEpochState {
+    pub fn active_epoch(&self) -> u64 {
+        self.ring.active_epoch()
+    }
+
+    pub fn active_manifest(&self) -> Option<&NetworkEpochManifest> {
+        self.chain.manifests.last()
+    }
+
+    pub fn active_sync_key(&self) -> Option<SyncKey> {
+        self.ring.active_sync_key()
+    }
+}
+
+/// Rotate the Content Key and append a new epoch signed by the Recovery key.
+///
+/// Every member of the new epoch gets a sealed grant; the retired epoch's key
+/// stays in the ring so historical entries remain decryptable. The local Device
+/// must be a member both before and after the rotation.
+pub fn rotate_content_key(
+    chain: &EpochChain,
+    ring: &ContentKeyRing,
+    local_device: &DeviceIdentity,
+    recovery_signing_key: &SigningKey,
+    members: Vec<EpochMember>,
+) -> Result<RotatedEpochState, EpochError> {
+    chain.verify()?;
+    let active = chain.active()?;
+    if ring.active_epoch() != active.epoch {
+        return Err(EpochError::NonSequentialEpoch {
+            expected: active.epoch,
+            found: ring.active_epoch(),
+        });
+    }
+    let local_device_id = local_device.device_id_short();
+    if !active.members.iter().any(|member| {
+        member.device_id == local_device_id
+            && member.ed25519_public_key == *local_device.public_key().as_bytes()
+    }) {
+        return Err(EpochError::UnknownDeviceSigner(local_device_id));
+    }
+
+    let mut next = active.next(members)?;
+    if !next
+        .members
+        .iter()
+        .any(|member| member.device_id == local_device_id)
+    {
+        return Err(EpochError::LocalDeviceRemoved(local_device_id));
+    }
+
+    let new_key = ContentKey::generate();
+    let sender_secret = local_device.x25519_secret();
+    let grants = next
+        .members
+        .iter()
+        .map(|member| seal_content_key_for_member(&new_key, next.epoch, member, &sender_secret))
+        .collect::<Result<Vec<_>, _>>()?;
+    next = next.with_grants(grants);
+    next.sign(
+        EpochSigner::Device(local_device_id),
+        &local_device.signing_key(),
+    )?;
+    next.sign(EpochSigner::Recovery, recovery_signing_key)?;
+
+    let next_epoch = next.epoch;
+    let mut chain = chain.clone();
+    chain.push(next)?;
+    let mut ring = ring.clone();
+    ring.advance(next_epoch, new_key)?;
+    Ok(RotatedEpochState { chain, ring })
+}
+
+/// Adopt an advertised chain only after verifying it from epoch 1.
+///
+/// Retired Content Keys are preserved. When the verified active epoch no longer
+/// lists the local Device, no key is adopted: the caller must fall back to the
+/// local `disable_sync` path.
+pub fn adopt_epoch_state(
+    local_device: &DeviceIdentity,
+    offered: Vec<NetworkEpochManifest>,
+    existing_chain: Option<&EpochChain>,
+    existing_ring: Option<&ContentKeyRing>,
+) -> Result<EpochAdoption, EpochError> {
+    let chain = EpochChain::adopt_verified(offered)?;
+    let active = chain.active()?;
+    let local_epoch = existing_chain
+        .and_then(|chain| chain.active_epoch().ok())
+        .unwrap_or(0);
+    if active.epoch <= local_epoch {
+        return Ok(EpochAdoption::Unchanged);
+    }
+
+    let device_id = local_device.device_id_short();
+    let Some(member) = active.members.iter().find(|member| {
+        member.device_id == device_id
+            && member.ed25519_public_key == *local_device.public_key().as_bytes()
+            && member.x25519_public_key == *local_device.x25519_public_key().as_bytes()
+    }) else {
+        return Ok(EpochAdoption::LocalRemoved {
+            active_epoch: active.epoch,
+        });
+    };
+    let grant = active
+        .grant_for(&member.device_id)
+        .ok_or(EpochError::GrantOpenFailed)?;
+    let key = grant.open(member.device_id, &local_device.x25519_secret())?;
+
+    // Keep every key the local ring already holds, then add the new epoch.
+    let mut keys = BTreeMap::new();
+    if let Some(existing) = existing_ring {
+        for epoch in ROOT_EPOCH..=existing.active_epoch() {
+            if let Some(existing_key) = existing.key_for_epoch(epoch) {
+                keys.insert(epoch, existing_key.clone());
+            }
+        }
+    }
+    keys.insert(active.epoch, key);
+    let ring = ContentKeyRing::from_parts(active.epoch, keys);
+    Ok(EpochAdoption::Adopted { chain, ring })
+}
+
+/// Read a contiguous run of manifest bodies starting at `first_epoch`.
+///
+/// Manifests live at one namespace-derived key per epoch, so a Device that does
+/// not know the remote active epoch can walk upward until a body is missing.
+/// The caller must pass the result to [`adopt_epoch_state`] (or
+/// [`EpochChain::adopt_verified`]) so the chain is verified from epoch 1.
+pub async fn read_verified_epoch_chain_prefix(
+    log: &OpaqueReplicaLog,
+    namespace_id: &[u8; 32],
+    first_epoch: u64,
+    max_epoch: u64,
+) -> Result<Vec<NetworkEpochManifest>, SyncError> {
+    let mut manifests = Vec::new();
+    let mut epoch = first_epoch;
+    while epoch <= max_epoch {
+        match read_epoch_manifest(log, namespace_id, epoch).await? {
+            Some(manifest) => manifests.push(manifest),
+            None => break,
+        }
+        epoch += 1;
+    }
+    Ok(manifests)
 }

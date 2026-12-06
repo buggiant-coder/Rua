@@ -158,6 +158,55 @@ impl SyncPublicationFact {
     }
 }
 
+/// Publish one signed epoch manifest at its fixed namespace-derived key.
+///
+/// Manifest bodies are plaintext, signature-protected control entries: they are
+/// appended directly to the replica log and never pass through the encrypted
+/// change encoder. Every remaining Device List peer is nudged so the new epoch
+/// reaches them without a manual action.
+pub async fn publish_epoch_manifest(
+    state: &AppState,
+    manifest: &rua_sync::network_epoch::NetworkEpochManifest,
+) -> PublicationResult {
+    let runtime = SyncPublicationRuntime::from_app_state(state);
+    if !runtime
+        .sync_enabled
+        .load(std::sync::atomic::Ordering::Relaxed)
+    {
+        return PublicationResult::skipped(PublicationStatus::SkippedDisabled);
+    }
+    let bound_network = match bound_sync_network(&runtime).await {
+        Ok((bound_network, _device)) => bound_network,
+        Err(error) => {
+            tracing::debug!(error = %error, "[sync-publication] epoch manifest skipped: unbound");
+            return PublicationResult::skipped(PublicationStatus::SkippedUnbound);
+        }
+    };
+    let namespace_id = *bound_network.namespace_id().as_bytes();
+    let result = match rua_sync::network_epoch::publish_epoch_manifest(
+        &bound_network.opaque_replica_log(),
+        &namespace_id,
+        manifest,
+    )
+    .await
+    {
+        Ok(()) => PublicationResult::published(1),
+        Err(error) => {
+            warn!(
+                error = %error,
+                epoch = manifest.epoch,
+                "[sync-publication] publish epoch manifest failed"
+            );
+            PublicationResult::append_failed(0, vec![error.to_string()])
+        }
+    };
+    if result.appended > 0 {
+        notify_write_coalesced_sync(&runtime).await;
+        notify_device_list_all_peer_sync(&runtime);
+    }
+    result
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PublicationStatus {

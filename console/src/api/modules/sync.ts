@@ -163,13 +163,23 @@ export const devicesApi = {
 
   removeDevice: async (
     deviceId: string,
-  ): Promise<{ removed: boolean; device_id: string }> => {
+    password: string,
+  ): Promise<{
+    removed: boolean;
+    device_id: string;
+    /** Epoch appended by the Content Key rotation, when rotation ran. */
+    rotated_epoch?: number;
+  }> => {
     const res = await fetch(getApiUrl("/sync/devices/remove"), {
       method: "POST",
       headers: authHeaders(),
-      body: JSON.stringify({ device_id: deviceId }),
+      body: JSON.stringify({ device_id: deviceId, password }),
     });
-    if (!res.ok) throw new Error("Failed to remove device");
+    if (!res.ok) {
+      // Rotation is the only path that can fail here (wrong device group
+      // password, missing credential); surface the server detail.
+      throw await readPresenceLeaseError(res, "Failed to remove device");
+    }
     return res.json();
   },
 
