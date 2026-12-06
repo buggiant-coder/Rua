@@ -116,6 +116,7 @@ fn set_background_grace(state: &AppState, grace: Duration) {
         background_flush_grace_secs: Some(grace.as_secs()),
         allow_background_runtime: Some(false),
         allow_background_scheduled_sync: Some(false),
+        device_session_idle_retention_secs: None,
     };
     let loaded = LoadedSyncPowerPolicy {
         host_profile,
@@ -136,6 +137,7 @@ fn set_policy(state: &AppState, mode: SyncPowerPolicyMode) {
         background_flush_grace_secs: None,
         allow_background_runtime: None,
         allow_background_scheduled_sync: None,
+        device_session_idle_retention_secs: None,
     };
     let loaded = LoadedSyncPowerPolicy {
         host_profile,

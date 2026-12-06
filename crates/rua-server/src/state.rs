@@ -2060,6 +2060,7 @@ impl AppState {
         if self.sync_node.lock().await.is_some() {
             self.device_network_availability.mark_ready();
             self.device_presence.reconcile().await;
+            self.apply_device_session_retention();
             return Ok(());
         }
         self.device_network_availability.mark_starting();
@@ -2261,6 +2262,7 @@ impl AppState {
             (old_runtime, old_node)
         };
         *self.sync_transfer_session_manager.write().unwrap() = Some(session_manager);
+        self.apply_device_session_retention();
         self.device_network_availability.mark_ready();
         self.device_presence.reconcile().await;
         if let Some(old_node) = old_node.as_ref() {
@@ -2478,6 +2480,29 @@ impl AppState {
 
     pub fn sync_runtime_host_profile(&self) -> rua_sync::power_policy::SyncRuntimeHostProfile {
         self.profile.sync_runtime_host_profile()
+    }
+
+    /// Push the effective Power Policy's Device Session idle retention onto the
+    /// live Device Session Manager so a policy change needs no restart.
+    pub fn apply_device_session_retention(&self) {
+        let manager = self
+            .sync_transfer_session_manager
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let Some(manager) = manager else {
+            return;
+        };
+        let retention = match self
+            .effective_sync_power_policy()
+            .device_session_idle_retention_secs
+        {
+            None => rua_device_network::DeviceSessionIdleRetention::KeepAlive,
+            Some(secs) => rua_device_network::DeviceSessionIdleRetention::ReclaimAfter(
+                Duration::from_secs(secs),
+            ),
+        };
+        manager.set_idle_retention(retention);
     }
 
     pub fn effective_sync_power_policy(&self) -> rua_sync::power_policy::EffectiveSyncPowerPolicy {

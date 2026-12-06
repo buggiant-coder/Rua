@@ -12,6 +12,10 @@ const POLICY_FILE: &str = "power_policy.json";
 const DEFAULT_PERIODIC_INTERVAL_SECS: u64 = 600;
 const MOBILE_BACKGROUND_FLUSH_GRACE_SECS: u64 = 60;
 const PROCESS_RUNNING_BACKGROUND_FLUSH_GRACE_SECS: u64 = 0;
+/// Power Saver reclaims idle Device Sessions after one minute. Balanced,
+/// Realtime and unset Custom keep them alive; only an explicit positive Custom
+/// value opts into reclaiming. See ADR-0062 D3.
+const POWER_SAVER_DEVICE_SESSION_IDLE_RETENTION_SECS: u64 = 60;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -94,6 +98,10 @@ pub struct SyncPowerPolicyConfig {
     pub allow_background_runtime: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_background_scheduled_sync: Option<bool>,
+    /// `None` keeps idle Device Sessions alive; a positive value reclaims them
+    /// after that many idle seconds. Only Power Saver and Custom honor it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_session_idle_retention_secs: Option<u64>,
 }
 
 impl SyncPowerPolicyConfig {
@@ -104,6 +112,7 @@ impl SyncPowerPolicyConfig {
             background_flush_grace_secs: None,
             allow_background_runtime: None,
             allow_background_scheduled_sync: None,
+            device_session_idle_retention_secs: None,
         }
     }
 
@@ -121,6 +130,11 @@ impl SyncPowerPolicyConfig {
                     "periodic_interval_secs must be greater than 0".to_string(),
                 ));
             }
+        }
+        if self.device_session_idle_retention_secs == Some(0) {
+            return Err(PowerPolicyError::InvalidParameter(
+                "device_session_idle_retention_secs must be greater than 0".to_string(),
+            ));
         }
         if self.mode == SyncPowerPolicyMode::Custom {
             let missing = [
@@ -162,6 +176,9 @@ pub struct EffectiveSyncPowerPolicy {
     pub background_flush_grace_secs: u64,
     pub allow_background_runtime: bool,
     pub allow_background_scheduled_sync: bool,
+    /// `None` keeps idle Device Sessions alive; `Some(n)` reclaims an idle
+    /// session after `n` seconds when nothing (Presence Demand) needs it.
+    pub device_session_idle_retention_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -258,7 +275,32 @@ fn normalize_policy(
         allow_background_scheduled_sync: policy
             .allow_background_scheduled_sync
             .unwrap_or(defaults.allow_background_scheduled_sync),
+        device_session_idle_retention_secs: device_session_idle_retention(
+            policy.mode,
+            policy.device_session_idle_retention_secs,
+            &defaults,
+        ),
     })
+}
+
+/// Resolve the effective idle-retention policy for a mode.
+///
+/// Balanced and Realtime always keep idle Device Sessions alive, even when a
+/// previously stored Custom/Power Saver policy still carries the field: a mode
+/// switch must not silently keep reclaiming sessions. Power Saver defaults to
+/// one minute and honors an explicit positive override; Custom is opt-in.
+fn device_session_idle_retention(
+    mode: SyncPowerPolicyMode,
+    configured: Option<u64>,
+    defaults: &EffectiveSyncPowerPolicy,
+) -> Option<u64> {
+    match mode {
+        SyncPowerPolicyMode::PowerSaver => {
+            configured.or(defaults.device_session_idle_retention_secs)
+        }
+        SyncPowerPolicyMode::Custom => configured,
+        SyncPowerPolicyMode::Balanced | SyncPowerPolicyMode::Realtime => None,
+    }
 }
 
 fn mode_defaults(
@@ -277,6 +319,9 @@ fn mode_defaults(
             },
             allow_background_runtime: process_running,
             allow_background_scheduled_sync: false,
+            device_session_idle_retention_secs: Some(
+                POWER_SAVER_DEVICE_SESSION_IDLE_RETENTION_SECS,
+            ),
         },
         SyncPowerPolicyMode::Balanced => EffectiveSyncPowerPolicy {
             mode,
@@ -288,6 +333,7 @@ fn mode_defaults(
             },
             allow_background_runtime: process_running,
             allow_background_scheduled_sync: true,
+            device_session_idle_retention_secs: None,
         },
         SyncPowerPolicyMode::Realtime => EffectiveSyncPowerPolicy {
             mode,
@@ -299,6 +345,7 @@ fn mode_defaults(
             },
             allow_background_runtime: true,
             allow_background_scheduled_sync: true,
+            device_session_idle_retention_secs: None,
         },
         SyncPowerPolicyMode::Custom => EffectiveSyncPowerPolicy {
             mode,
@@ -310,6 +357,7 @@ fn mode_defaults(
             },
             allow_background_runtime: process_running,
             allow_background_scheduled_sync: process_running,
+            device_session_idle_retention_secs: None,
         },
     }
 }

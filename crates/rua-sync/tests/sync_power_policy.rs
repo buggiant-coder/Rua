@@ -45,6 +45,7 @@ fn custom_policy_requires_explicit_parameters() {
         background_flush_grace_secs: None,
         allow_background_runtime: Some(false),
         allow_background_scheduled_sync: Some(true),
+        device_session_idle_retention_secs: None,
     };
 
     let err = policy.validate().unwrap_err().to_string();
@@ -60,6 +61,7 @@ fn update_persists_raw_policy_and_returns_effective_policy() {
         background_flush_grace_secs: None,
         allow_background_runtime: None,
         allow_background_scheduled_sync: None,
+        device_session_idle_retention_secs: None,
     };
 
     let saved = LoadedSyncPowerPolicy::save(
@@ -92,6 +94,7 @@ fn saving_policy_creates_only_device_local_power_policy_file() {
             background_flush_grace_secs: None,
             allow_background_runtime: None,
             allow_background_scheduled_sync: None,
+            device_session_idle_retention_secs: None,
         },
     )
     .unwrap();
@@ -103,4 +106,109 @@ fn saving_policy_creates_only_device_local_power_policy_file() {
         .collect::<Vec<_>>();
     entries.sort();
     assert_eq!(entries, vec!["power_policy.json"]);
+}
+
+#[test]
+fn mode_defaults_set_device_session_idle_retention() {
+    let power_saver = SyncPowerPolicyConfig::default_for_host(SyncRuntimeHostProfile::MobileApk);
+    assert_eq!(
+        power_saver
+            .normalize(SyncRuntimeHostProfile::MobileApk)
+            .unwrap()
+            .device_session_idle_retention_secs,
+        Some(60)
+    );
+
+    for mode in [SyncPowerPolicyMode::Balanced, SyncPowerPolicyMode::Realtime] {
+        let policy = SyncPowerPolicyConfig {
+            mode,
+            periodic_interval_secs: None,
+            background_flush_grace_secs: None,
+            allow_background_runtime: None,
+            allow_background_scheduled_sync: None,
+            device_session_idle_retention_secs: None,
+        };
+        assert_eq!(
+            policy
+                .normalize(SyncRuntimeHostProfile::MobileApk)
+                .unwrap()
+                .device_session_idle_retention_secs,
+            None,
+            "{mode:?} must keep Device Sessions alive without Presence Demand"
+        );
+    }
+
+    let custom = SyncPowerPolicyConfig {
+        mode: SyncPowerPolicyMode::Custom,
+        periodic_interval_secs: Some(120),
+        background_flush_grace_secs: Some(60),
+        allow_background_runtime: Some(false),
+        allow_background_scheduled_sync: Some(true),
+        device_session_idle_retention_secs: None,
+    };
+    assert_eq!(
+        custom
+            .normalize(SyncRuntimeHostProfile::MobileApk)
+            .unwrap()
+            .device_session_idle_retention_secs,
+        None,
+        "custom mode without an explicit retention must keep Device Sessions alive"
+    );
+}
+
+#[test]
+fn custom_policy_accepts_positive_device_session_idle_retention() {
+    let policy = SyncPowerPolicyConfig {
+        mode: SyncPowerPolicyMode::Custom,
+        periodic_interval_secs: Some(120),
+        background_flush_grace_secs: Some(60),
+        allow_background_runtime: Some(false),
+        allow_background_scheduled_sync: Some(true),
+        device_session_idle_retention_secs: Some(30),
+    };
+
+    assert_eq!(
+        policy
+            .normalize(SyncRuntimeHostProfile::MobileApk)
+            .unwrap()
+            .device_session_idle_retention_secs,
+        Some(30)
+    );
+}
+
+#[test]
+fn balanced_and_realtime_ignore_stored_idle_retention_override() {
+    for mode in [SyncPowerPolicyMode::Balanced, SyncPowerPolicyMode::Realtime] {
+        let policy = SyncPowerPolicyConfig {
+            mode,
+            periodic_interval_secs: None,
+            background_flush_grace_secs: None,
+            allow_background_runtime: None,
+            allow_background_scheduled_sync: None,
+            device_session_idle_retention_secs: Some(60),
+        };
+        assert_eq!(
+            policy
+                .normalize(SyncRuntimeHostProfile::MobileApk)
+                .unwrap()
+                .device_session_idle_retention_secs,
+            None,
+            "switching from Power Saver must not keep reclaiming idle sessions in {mode:?}"
+        );
+    }
+}
+
+#[test]
+fn zero_device_session_idle_retention_is_rejected() {
+    let policy = SyncPowerPolicyConfig {
+        mode: SyncPowerPolicyMode::Custom,
+        periodic_interval_secs: Some(120),
+        background_flush_grace_secs: Some(60),
+        allow_background_runtime: Some(false),
+        allow_background_scheduled_sync: Some(true),
+        device_session_idle_retention_secs: Some(0),
+    };
+
+    let err = policy.validate().unwrap_err().to_string();
+    assert!(err.contains("device_session_idle_retention_secs"), "{err}");
 }

@@ -90,6 +90,22 @@ pub trait DeviceSessionBulkTransferHandler: Send + Sync + 'static {
     async fn handle_bulk_transfer(&self, stream: DeviceSessionBulkStream) -> Result<(), String>;
 }
 
+/// Idle retention applied to a Device Session that no Presence Demand needs.
+///
+/// `KeepAlive` matches Balanced/Realtime Power Policy: an idle session is never
+/// reclaimed. `ReclaimAfter` matches Power Saver: once nothing needs the
+/// session for the configured duration, the physical connection is closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceSessionIdleRetention {
+    KeepAlive,
+    ReclaimAfter(Duration),
+}
+
+/// Default idle retention for callers that do not select a Power Policy.
+/// Keeping the historical 60-second reclaim avoids changing them silently.
+pub const DEFAULT_DEVICE_SESSION_IDLE_RETENTION: Duration = Duration::from_secs(60);
+
 #[derive(Debug, Clone)]
 pub struct DeviceSessionConfig {
     pub protocol_version: u16,
@@ -105,6 +121,9 @@ pub struct DeviceSessionConfig {
     pub network_change_probe_timeout: Duration,
     pub reconnect_attempts: usize,
     pub replacement_drain_timeout: Duration,
+    /// Idle retention for sessions without Presence Demand. Defaults to the
+    /// historical 60-second reclaim; the server hot-swaps it from Power Policy.
+    pub idle_retention: DeviceSessionIdleRetention,
 }
 
 impl Default for DeviceSessionConfig {
@@ -121,6 +140,9 @@ impl Default for DeviceSessionConfig {
             network_change_probe_timeout: Duration::from_secs(1),
             reconnect_attempts: 1,
             replacement_drain_timeout: Duration::from_millis(500),
+            idle_retention: DeviceSessionIdleRetention::ReclaimAfter(
+                DEFAULT_DEVICE_SESSION_IDLE_RETENTION,
+            ),
         }
     }
 }
@@ -225,6 +247,7 @@ pub struct DeviceSessionDiagnostics {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DeviceSessionManagerDiagnostics {
+    pub idle_retention: DeviceSessionIdleRetention,
     pub physical_dial_attempts: u64,
     pub accepted_connections: u64,
     pub network_change_notifications: u64,
@@ -455,6 +478,8 @@ struct DeviceSessionManagerInner {
     live_activity_handler: RwLock<Option<Arc<dyn DeviceSessionLiveActivityHandler>>>,
     bulk_transfer_handler: RwLock<Option<Arc<dyn DeviceSessionBulkTransferHandler>>>,
     config: DeviceSessionConfig,
+    idle_retention: RwLock<DeviceSessionIdleRetention>,
+    idle_retention_changed: Notify,
     sessions: Mutex<HashMap<DeviceId, Arc<DeviceSessionConnection>>>,
     attempts: Mutex<HashMap<DeviceId, Arc<SessionAttempt>>>,
     cancellation: CancellationToken,
@@ -702,6 +727,7 @@ impl DeviceSessionManager {
         config: DeviceSessionConfig,
     ) -> Self {
         let (connectivity_revision, _) = watch::channel(0);
+        let idle_retention = config.idle_retention;
         Self {
             inner: Arc::new(DeviceSessionManagerInner {
                 endpoint,
@@ -713,6 +739,8 @@ impl DeviceSessionManager {
                 live_activity_handler: RwLock::new(None),
                 bulk_transfer_handler: RwLock::new(None),
                 config,
+                idle_retention: RwLock::new(idle_retention),
+                idle_retention_changed: Notify::new(),
                 sessions: Mutex::new(HashMap::new()),
                 attempts: Mutex::new(HashMap::new()),
                 cancellation: CancellationToken::new(),
@@ -769,6 +797,7 @@ impl DeviceSessionManager {
             });
         }
         DeviceSessionManagerDiagnostics {
+            idle_retention: self.idle_retention(),
             physical_dial_attempts: self.inner.physical_dial_attempts.load(Ordering::SeqCst),
             accepted_connections: self.inner.accepted_connections.load(Ordering::SeqCst),
             network_change_notifications: self
@@ -786,6 +815,26 @@ impl DeviceSessionManager {
 
     pub fn same_instance(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Current idle-retention policy applied to live and future sessions.
+    pub fn idle_retention(&self) -> DeviceSessionIdleRetention {
+        *self
+            .inner
+            .idle_retention
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Hot-swap the idle-retention policy for every live session. The next idle
+    /// check observes the new policy without reconnecting.
+    pub fn set_idle_retention(&self, policy: DeviceSessionIdleRetention) {
+        *self
+            .inner
+            .idle_retention
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = policy;
+        self.inner.idle_retention_changed.notify_waiters();
     }
 
     pub fn connectivity(&self) -> Vec<DeviceConnectivityProjection> {
@@ -1923,17 +1972,45 @@ impl DeviceSessionManager {
     }
 
     async fn serve_connection(&self, session: Arc<DeviceSessionConnection>) {
-        let mut idle_check = tokio::time::interval(Duration::from_secs(15));
+        // A live Power Policy change must take effect without waiting for the
+        // next poll, so this future is registered once and re-armed in place.
+        let mut retention_changed = std::pin::pin!(self.inner.idle_retention_changed.notified());
         loop {
+            let retention = self.idle_retention();
+            // Only wait for the exact deadline while the session is idle; an
+            // active stream keeps it alive until `stream_idle` wakes this loop.
+            let idle_wait = match retention {
+                DeviceSessionIdleRetention::ReclaimAfter(after)
+                    if session.active_streams.load(Ordering::SeqCst) == 0 =>
+                {
+                    let last_used_ms = session.last_used_at_ms.load(Ordering::SeqCst);
+                    let deadline_ms = last_used_ms.saturating_add(after.as_millis() as u64);
+                    Duration::from_millis(deadline_ms.saturating_sub(now_ms()).clamp(50, 15_000))
+                }
+                DeviceSessionIdleRetention::KeepAlive
+                | DeviceSessionIdleRetention::ReclaimAfter(_) => Duration::from_secs(15),
+            };
             let accepted = tokio::select! {
                 _ = self.inner.cancellation.cancelled() => break,
                 _ = session.connection.closed() => break,
-                _ = idle_check.tick() => {
-                    if session.active_streams.load(Ordering::SeqCst) == 0
-                        && now_ms().saturating_sub(session.last_used_at_ms.load(Ordering::SeqCst)) >= 60_000
-                        && !lock(&self.inner.attempts).contains_key(&session.peer_device_id) {
-                        session.connection.close(SESSION_CLOSE_CODE, b"Device Session idle retention expired");
-                        break;
+                _ = &mut retention_changed => {
+                    retention_changed.set(self.inner.idle_retention_changed.notified());
+                    continue;
+                }
+                _ = session.stream_idle.notified() => continue,
+                _ = tokio::time::sleep(idle_wait) => {
+                    if let DeviceSessionIdleRetention::ReclaimAfter(after) = retention {
+                        let idle_ms = now_ms()
+                            .saturating_sub(session.last_used_at_ms.load(Ordering::SeqCst));
+                        // Presence Demand (`attempts`, i.e. retained interest)
+                        // keeps a session alive regardless of idle duration.
+                        if session.active_streams.load(Ordering::SeqCst) == 0
+                            && idle_ms >= after.as_millis() as u64
+                            && !lock(&self.inner.attempts).contains_key(&session.peer_device_id)
+                        {
+                            session.connection.close(SESSION_CLOSE_CODE, b"Device Session idle retention expired");
+                            break;
+                        }
                     }
                     continue;
                 }
