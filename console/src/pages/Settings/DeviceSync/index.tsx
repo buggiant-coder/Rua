@@ -22,6 +22,8 @@ import {
   type DeviceDto,
   type ConflictEntry,
   type ConflictPolicy,
+  type MergeDirection,
+  type NetworkDisplay,
 } from "../../../api/modules/sync";
 import { notifyMultiDeviceFeaturesChanged } from "../../../hooks/useMultiDeviceFeatureAvailability";
 import { usePresenceLease } from "@/hooks/usePresenceLease";
@@ -1770,6 +1772,10 @@ function AddDeviceModal({
   const [password, setPassword] = useState("");
   const [requiresPassword, setRequiresPassword] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [mergePrompt, setMergePrompt] = useState<{
+    local?: NetworkDisplay | null;
+    peer?: NetworkDisplay | null;
+  } | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -1790,6 +1796,7 @@ function AddDeviceModal({
     setFinalizing(false);
     setStatusError(null);
     setPin(null);
+    setMergePrompt(null);
     try {
       const res = await pairingApi.initiate(deviceGroupPassword);
       setPin(res.pin);
@@ -1828,6 +1835,7 @@ function AddDeviceModal({
       setRemainingSecs(0);
       setPassword("");
       setStatusError(null);
+      setMergePrompt(null);
     }
     return cleanup;
   }, [open, startPairing, cleanup]);
@@ -1856,6 +1864,7 @@ function AddDeviceModal({
     pollRef.current = setInterval(async () => {
       try {
         const status = await pairingApi.status();
+        setMergePrompt(status.merge ?? null);
         if (status.status === "paired") {
           cleanup();
           setPaired(true);
@@ -1951,6 +1960,36 @@ function AddDeviceModal({
                 "Enter this PIN on your new device to pair:",
               )}
             </p>
+            {mergePrompt && (
+              <div
+                style={{
+                  marginBottom: 16,
+                  padding: "10px 12px",
+                  textAlign: "left",
+                  background: "var(--surface-2)",
+                  borderRadius: "var(--radius-md)",
+                  fontSize: 13,
+                }}
+                data-testid="merge-prompt"
+              >
+                <div>
+                  {mergePrompt.local?.group_name ?? "This device"}
+                  {" · "}
+                  {mergePrompt.local?.short_network_id ?? ""}
+                </div>
+                <div>
+                  {mergePrompt.peer?.group_name ?? "Other device"}
+                  {" · "}
+                  {mergePrompt.peer?.short_network_id ?? ""}
+                </div>
+                <div style={{ marginTop: 6, color: "var(--text-mute)" }}>
+                  {t(
+                    "devices.merge_choose_on_peer",
+                    "Both devices belong to different networks. Choose which group to keep on the other device.",
+                  )}
+                </div>
+              </div>
+            )}
             <div
               style={{
                 fontFamily: "var(--font-mono)",
@@ -2057,6 +2096,11 @@ function JoinDeviceModal({
     reason: JoinErrorReason;
   } | null>(null);
   const [paired, setPaired] = useState(false);
+  const [mergeLocal, setMergeLocal] = useState<NetworkDisplay | null>(null);
+  const [mergePeer, setMergePeer] = useState<NetworkDisplay | null>(null);
+  const [direction, setDirection] = useState<MergeDirection>("keep_mine");
+  const [mergePassword, setMergePassword] = useState("");
+  const [merging, setMerging] = useState(false);
 
   useEffect(() => {
     if (!open) {
@@ -2064,6 +2108,11 @@ function JoinDeviceModal({
       setLoading(false);
       setError(null);
       setPaired(false);
+      setMergeLocal(null);
+      setMergePeer(null);
+      setDirection("keep_mine");
+      setMergePassword("");
+      setMerging(false);
     }
   }, [open]);
 
@@ -2090,13 +2139,48 @@ function JoinDeviceModal({
       );
       setTimeout(() => onClose(), 1500);
     } catch (err: unknown) {
-      const e = err as { reason?: JoinErrorReason; message?: string };
+      const e = err as {
+        reason?: JoinErrorReason;
+        message?: string;
+        local?: NetworkDisplay | null;
+        peer?: NetworkDisplay | null;
+      };
       const reason: JoinErrorReason = e.reason || "network";
+      if (reason === "needs-direction") {
+        setMergeLocal(e.local ?? null);
+        setMergePeer(e.peer ?? null);
+      }
       setError({ message: e.message || "Unknown error", reason });
     } finally {
       setLoading(false);
     }
   };
+
+  const handleMerge = async () => {
+    if (pin.length !== 8 || mergePassword.length === 0) return;
+    setMerging(true);
+    setError(null);
+    try {
+      await pairingApi.mergeDirection(pin, direction, mergePassword);
+      setPaired(true);
+      notifyMultiDeviceFeaturesChanged();
+      toast.success(t("join.merge_success", "Networks merged successfully"));
+      setTimeout(() => onClose(), 1500);
+    } catch (err: unknown) {
+      const e = err as { reason?: JoinErrorReason; message?: string };
+      setError({
+        message: e.message || "Failed to merge networks",
+        reason: e.reason || "network",
+      });
+    } finally {
+      setMerging(false);
+    }
+  };
+
+  const describeGroup = (display: NetworkDisplay | null) =>
+    display
+      ? `${display.group_name} · ${display.short_network_id}`
+      : t("join.unknown_group", "Unknown group");
 
   const errorMessages: Record<JoinErrorReason, string> = {
     "wrong-pin": t(
@@ -2135,6 +2219,91 @@ function JoinDeviceModal({
           <h3 style={{ color: "var(--success-fg)" }}>
             {t("join.success", "Successfully paired with existing device")}
           </h3>
+        ) : error?.reason === "needs-direction" ? (
+          <div style={{ textAlign: "left" }}>
+            <p
+              style={{
+                marginBottom: 16,
+                fontSize: 14,
+                color: "var(--text-mute)",
+              }}
+            >
+              {t(
+                "join.choose_direction",
+                "Both devices already belong to different networks. Choose which network to keep.",
+              )}
+            </p>
+            <RadioGroup
+              value={direction}
+              onChange={(value) => setDirection(value as MergeDirection)}
+              disabled={merging}
+            >
+              <div
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "var(--space-2)",
+                  marginBottom: 16,
+                }}
+              >
+                <Radio value="keep_mine">
+                  <span style={{ fontWeight: 600 }}>
+                    {t("join.keep_mine", "Merge the other device into my group")}
+                  </span>
+                  <br />
+                  <span style={{ color: "var(--text-2)", fontSize: 12 }}>
+                    {describeGroup(mergeLocal)}
+                  </span>
+                </Radio>
+                <Radio value="join_peer">
+                  <span style={{ fontWeight: 600 }}>
+                    {t("join.join_peer", "Merge my group into the other device")}
+                  </span>
+                  <br />
+                  <span style={{ color: "var(--text-2)", fontSize: 12 }}>
+                    {describeGroup(mergePeer)}
+                  </span>
+                </Radio>
+              </div>
+            </RadioGroup>
+            <label style={{ display: "block", marginBottom: 12 }}>
+              {t("join.target_group_password", "Target group password")}
+              <input
+                type="password"
+                aria-label={t(
+                  "join.target_group_password",
+                  "Target group password",
+                )}
+                value={mergePassword}
+                onChange={(e) => setMergePassword(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") void handleMerge();
+                }}
+                style={{ width: "100%", marginTop: 6 }}
+              />
+            </label>
+            {error && (
+              <div
+                style={{
+                  marginBottom: 12,
+                  color: "var(--danger-fg)",
+                  fontSize: 13,
+                }}
+                role="alert"
+              >
+                {error.message}
+              </div>
+            )}
+            <Btn
+              size="lg"
+              loading={merging}
+              disabled={mergePassword.length === 0}
+              onClick={() => void handleMerge()}
+              style={{ width: "100%" }}
+            >
+              {t("join.merge_networks", "Merge networks")}
+            </Btn>
+          </div>
         ) : (
           <>
             <p

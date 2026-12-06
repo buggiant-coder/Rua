@@ -512,3 +512,379 @@ mod member_pairing {
         assert!(error.to_string().contains("local Device is not a member"));
     }
 }
+
+mod network_merge {
+    use std::path::Path;
+
+    use rua_sync::control_store::SyncControlStore;
+    use rua_sync::device_group_credential::{
+        validate_new_credential_with_salt, Argon2KdfParams, DeviceGroupMetadata,
+    };
+    use rua_sync::device_list::{DeviceEntry, DeviceList};
+    use rua_sync::identity::DeviceIdentity;
+    use rua_sync::network_epoch::{
+        ContentKeyRing, EpochChain, EpochMember, EpochSigner, NetworkEpochManifest,
+    };
+    use rua_sync::network_merge::{
+        adopt_target_network, merge_device_lists, network_display,
+        rotate_target_epoch_with_members, sign_merge_notice, verify_merge_notice, MergeNotice,
+    };
+
+    const TARGET_PASSWORD: &str = "target network password with enough entropy";
+    const LOSER_PASSWORD: &str = "loser network password with enough entropy";
+
+    fn test_kdf() -> Argon2KdfParams {
+        Argon2KdfParams {
+            m_cost_kib: 8 * 1024,
+            t_cost: 1,
+            p_cost: 1,
+        }
+    }
+
+    fn member(device: &DeviceIdentity) -> EpochMember {
+        EpochMember::from_identity(device)
+    }
+
+    fn entry(device: &DeviceIdentity, name: &str) -> DeviceEntry {
+        DeviceEntry {
+            device_id: device.device_id_short(),
+            public_key: device.public_key().to_bytes(),
+            label: String::new(),
+            friendly_name: name.to_string(),
+            added_at_ms: 1,
+            last_seen_ms: 0,
+            direct_addrs: Vec::new(),
+        }
+    }
+
+    fn seed_group(
+        sync_dir: &Path,
+        owner: &DeviceIdentity,
+        peers: &[&DeviceIdentity],
+        group_name: &str,
+        password: &str,
+        salt: [u8; 16],
+    ) -> (EpochChain, ContentKeyRing, DeviceGroupMetadata, DeviceList) {
+        let kdf = test_kdf();
+        let validated =
+            validate_new_credential_with_salt(group_name, password, password, kdf, salt).unwrap();
+        let mut manifest = NetworkEpochManifest::root(
+            member(owner),
+            validated.recovery_public_key(),
+            hex::encode(salt),
+            kdf,
+        );
+        manifest.members = std::iter::once(owner)
+            .chain(peers.iter().copied())
+            .map(member)
+            .collect();
+        manifest
+            .sign(
+                EpochSigner::Device(owner.device_id_short()),
+                &owner.signing_key(),
+            )
+            .unwrap();
+        manifest
+            .sign(EpochSigner::Recovery, &validated.recovery_signing_key)
+            .unwrap();
+        let chain = EpochChain::new(manifest);
+        let ring = ContentKeyRing::generate_root();
+        let metadata = validated.metadata(42);
+
+        let store = SyncControlStore::from_sync_dir(sync_dir);
+        store.write_epoch_chain(&chain).unwrap();
+        store.write_content_key_ring(&ring).unwrap();
+        store.write_device_group(&metadata).unwrap();
+        let mut list = DeviceList::new();
+        list.add_device(entry(owner, group_name));
+        for peer in peers {
+            list.add_device(entry(peer, group_name));
+        }
+        store.write_device_list(&list).unwrap();
+        (chain, ring, metadata, list)
+    }
+
+    fn listing(list: &DeviceList) -> Vec<String> {
+        let mut names = list
+            .devices
+            .iter()
+            .map(|entry| format!("{}:{}", entry.device_id[0], entry.friendly_name))
+            .collect::<Vec<_>>();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn merge_preserves_target_root_and_folds_every_loser_device() {
+        let target_dir = tempfile::tempdir().unwrap();
+        let loser_dir = tempfile::tempdir().unwrap();
+        let target_owner = DeviceIdentity::generate();
+        let target_peer = DeviceIdentity::generate();
+        let loser_owner = DeviceIdentity::generate();
+        let loser_peer = DeviceIdentity::generate();
+
+        let (target_chain, target_ring, target_group, target_list) = seed_group(
+            target_dir.path(),
+            &target_owner,
+            &[&target_peer],
+            "keep me",
+            TARGET_PASSWORD,
+            [3u8; 16],
+        );
+        let (loser_chain, _loser_ring, loser_group, loser_list) = seed_group(
+            loser_dir.path(),
+            &loser_owner,
+            &[&loser_peer],
+            "discard me",
+            LOSER_PASSWORD,
+            [7u8; 16],
+        );
+
+        let loser_members = loser_chain.active().unwrap().members.clone();
+        let merged = rotate_target_epoch_with_members(
+            &target_owner,
+            TARGET_PASSWORD,
+            &target_chain,
+            &target_ring,
+            &target_group,
+            &loser_members,
+            &target_list,
+            &loser_list,
+        )
+        .expect("merge loser into target");
+
+        // The target chain root is unchanged: the discarded chain was never
+        // adopted as a root.
+        assert_eq!(merged.chain.manifests[0], target_chain.manifests[0]);
+        assert_eq!(merged.chain.manifests.len(), 2);
+        let active = merged.chain.active().unwrap();
+        assert_eq!(active.epoch, 2);
+        for device in [&target_owner, &target_peer, &loser_owner, &loser_peer] {
+            assert!(
+                active
+                    .members
+                    .iter()
+                    .any(|member| member.device_id == device.device_id_short()),
+                "merged epoch must contain every Device"
+            );
+        }
+        assert_eq!(
+            network_display(&merged.device_group),
+            network_display(&target_group),
+            "merging must keep exactly one group identity: the target's"
+        );
+        assert_ne!(
+            network_display(&merged.device_group),
+            network_display(&loser_group)
+        );
+
+        // Devices that did not take part were folded into the epoch, so they
+        // are not stranded in the discarded namespace.
+        let names = listing(&merged.device_list);
+        for name in ["keep me", "discard me"] {
+            assert!(
+                names.iter().any(|row| row.ends_with(name)),
+                "merged Device List must keep {name} rows"
+            );
+        }
+    }
+
+    #[test]
+    fn adopting_device_gets_only_the_merged_epoch_key() {
+        let target_dir = tempfile::tempdir().unwrap();
+        let loser_dir = tempfile::tempdir().unwrap();
+        let target_owner = DeviceIdentity::generate();
+        let loser_owner = DeviceIdentity::generate();
+
+        let (target_chain, target_ring, target_group, target_list) = seed_group(
+            target_dir.path(),
+            &target_owner,
+            &[],
+            "keep me",
+            TARGET_PASSWORD,
+            [4u8; 16],
+        );
+        let (loser_chain, _loser_ring, _loser_group, loser_list) = seed_group(
+            loser_dir.path(),
+            &loser_owner,
+            &[],
+            "discard me",
+            LOSER_PASSWORD,
+            [9u8; 16],
+        );
+        let merged = rotate_target_epoch_with_members(
+            &target_owner,
+            TARGET_PASSWORD,
+            &target_chain,
+            &target_ring,
+            &target_group,
+            &loser_chain.active().unwrap().members,
+            &target_list,
+            &loser_list,
+        )
+        .unwrap();
+
+        let adopted = adopt_target_network(
+            &loser_owner,
+            merged.chain.manifests.clone(),
+            &merged.device_group,
+            &merged.device_list,
+        )
+        .expect("loser verifies chain and opens its merged grant");
+
+        assert_eq!(adopted.ring.active_epoch(), 2);
+        assert_eq!(
+            adopted.ring.active_content_key(),
+            merged.ring.active_content_key(),
+            "both sides must operate under the same merged Content Key"
+        );
+        assert_eq!(
+            adopted.ring.retired_epochs().count(),
+            0,
+            "adoption must not carry the discarded namespace's keys"
+        );
+        assert_eq!(adopted.device_group.group_name, "keep me");
+    }
+
+    #[test]
+    fn wrong_target_password_changes_nothing() {
+        let target_dir = tempfile::tempdir().unwrap();
+        let loser_dir = tempfile::tempdir().unwrap();
+        let target_owner = DeviceIdentity::generate();
+        let loser_owner = DeviceIdentity::generate();
+        let (target_chain, target_ring, target_group, target_list) = seed_group(
+            target_dir.path(),
+            &target_owner,
+            &[],
+            "keep me",
+            TARGET_PASSWORD,
+            [5u8; 16],
+        );
+        let (loser_chain, _loser_ring, _loser_group, loser_list) = seed_group(
+            loser_dir.path(),
+            &loser_owner,
+            &[],
+            "discard me",
+            LOSER_PASSWORD,
+            [11u8; 16],
+        );
+        let store = SyncControlStore::from_sync_dir(target_dir.path());
+        let chain_before = std::fs::read(store.epoch_chain_path()).unwrap();
+        let ring_before = std::fs::read(store.content_key_ring_path()).unwrap();
+
+        let error = rotate_target_epoch_with_members(
+            &target_owner,
+            "definitely the wrong password",
+            &target_chain,
+            &target_ring,
+            &target_group,
+            &loser_chain.active().unwrap().members,
+            &target_list,
+            &loser_list,
+        )
+        .expect_err("wrong target password must fail");
+        assert!(error.to_string().contains("password is incorrect"));
+
+        assert_eq!(std::fs::read(store.epoch_chain_path()).unwrap(), chain_before);
+        assert_eq!(
+            std::fs::read(store.content_key_ring_path()).unwrap(),
+            ring_before
+        );
+    }
+
+    #[test]
+    fn discarded_group_password_cannot_sign_a_merged_manifest() {
+        let target_dir = tempfile::tempdir().unwrap();
+        let loser_dir = tempfile::tempdir().unwrap();
+        let target_owner = DeviceIdentity::generate();
+        let loser_owner = DeviceIdentity::generate();
+        let (target_chain, target_ring, target_group, target_list) = seed_group(
+            target_dir.path(),
+            &target_owner,
+            &[],
+            "keep me",
+            TARGET_PASSWORD,
+            [6u8; 16],
+        );
+        let (loser_chain, _loser_ring, loser_group, loser_list) = seed_group(
+            loser_dir.path(),
+            &loser_owner,
+            &[],
+            "discard me",
+            LOSER_PASSWORD,
+            [13u8; 16],
+        );
+        let merged = rotate_target_epoch_with_members(
+            &target_owner,
+            TARGET_PASSWORD,
+            &target_chain,
+            &target_ring,
+            &target_group,
+            &loser_chain.active().unwrap().members,
+            &target_list,
+            &loser_list,
+        )
+        .unwrap();
+        assert_ne!(
+            loser_group.recovery_public_key,
+            merged.device_group.recovery_public_key
+        );
+
+        // The retired group's password derives a different Recovery key, so it
+        // cannot produce an epoch the merged chain would accept.
+        let error = rotate_target_epoch_with_members(
+            &target_owner,
+            LOSER_PASSWORD,
+            &target_chain,
+            &target_ring,
+            &target_group,
+            &loser_chain.active().unwrap().members,
+            &target_list,
+            &loser_list,
+        )
+        .expect_err("discarded group password must not authorize the target");
+        assert!(error.to_string().contains("password is incorrect"));
+    }
+
+    #[test]
+    fn merge_notice_signature_binds_the_forwarded_target_chain() {
+        let author = DeviceIdentity::generate();
+        let (chain, _ring, group, list) = seed_group(
+            tempfile::tempdir().unwrap().path(),
+            &author,
+            &[],
+            "keep me",
+            TARGET_PASSWORD,
+            [14u8; 16],
+        );
+        let mut notice = MergeNotice {
+            target_namespace_secret: [1u8; 32],
+            target_group: group,
+            target_chain: chain.manifests,
+            target_device_list: list,
+            merged_by: author.device_id_short(),
+            signature: None,
+        };
+        sign_merge_notice(&mut notice, &author.signing_key()).unwrap();
+        verify_merge_notice(&notice, &author.public_key().to_bytes())
+            .expect("notice signed by a current member verifies");
+
+        notice.target_namespace_secret = [2u8; 32];
+        assert!(verify_merge_notice(&notice, &author.public_key().to_bytes()).is_err());
+    }
+
+    #[test]
+    fn merge_device_lists_drops_rows_outside_the_merged_epoch() {
+        let keep = DeviceIdentity::generate();
+        let drop = DeviceIdentity::generate();
+        let mut base = DeviceList::new();
+        base.add_device(entry(&keep, "base"));
+        let mut extra = DeviceList::new();
+        extra.add_device(entry(&keep, "base"));
+        extra.add_device(entry(&drop, "dropped"));
+        let members = vec![keep.device_id_short()];
+        let merged = merge_device_lists(&base, &extra, &members);
+        assert_eq!(merged.devices.len(), 1);
+        assert_eq!(merged.devices[0].device_id, keep.device_id_short());
+    }
+}

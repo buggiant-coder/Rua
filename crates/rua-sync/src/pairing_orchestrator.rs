@@ -14,12 +14,16 @@ use serde::{Deserialize, Serialize};
 
 use crate::control_store::SyncControlStore;
 use crate::crypto::ContentKey;
-use crate::device_group_credential::derive_recovery_signing_key;
+use crate::device_group_credential::{derive_recovery_signing_key, DeviceGroupMetadata};
 use crate::device_list::{DeviceEntry, DeviceList};
 use crate::identity::{DeviceIdentity, NetworkSecret};
 use crate::network_epoch::{
     seal_content_key_for_member, ContentKeyRing, EpochChain, EpochMember, EpochSigner,
     NetworkEpochManifest,
+};
+use crate::network_merge::{
+    adopt_target_network, members_excluding, network_display, rotate_target_epoch_with_members,
+    AdoptedNetwork, MergeDirection, NetworkDisplay,
 };
 use crate::pairing::NetworkState;
 use crate::wormhole::WormholeChannel;
@@ -31,6 +35,10 @@ struct PairingPayload {
     device_entry: DeviceEntry,
     #[serde(default)]
     x25519_public_key: [u8; 32],
+    /// Non-secret group display identity plus KDF/recovery inputs. Present when
+    /// the Device already belongs to a network.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    device_group: Option<DeviceGroupMetadata>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -86,6 +94,10 @@ pub enum PairingOutcome {
     /// report that the user has to choose which network to keep.
     NeedsDirection {
         device_list: DeviceList,
+        local_display: Option<NetworkDisplay>,
+        peer_display: Option<NetworkDisplay>,
+        peer_device_entry: Box<DeviceEntry>,
+        peer_x25519_public_key: [u8; 32],
     },
 }
 
@@ -115,6 +127,25 @@ pub fn determine_action(
             }
         }
     }
+}
+
+/// Build the wire-visible network state for a local secret.
+pub fn network_state_for(network_secret: Option<&NetworkSecret>) -> NetworkState {
+    build_network_state(network_secret, None)
+}
+
+/// The local Device's entry, falling back to a synthesized one when the Device
+/// List has never been written.
+pub fn current_device_entry(
+    current_device_list: &DeviceList,
+    current_device: &DeviceIdentity,
+) -> DeviceEntry {
+    current_device_list
+        .devices
+        .iter()
+        .find(|entry| entry.device_id == current_device.device_id_short())
+        .cloned()
+        .unwrap_or_else(|| build_device_entry(current_device))
 }
 
 fn build_device_entry(device: &DeviceIdentity) -> DeviceEntry {
@@ -367,10 +398,15 @@ async fn symmetric_exchange(
     sync_dir: &Path,
     password: Option<&str>,
 ) -> Result<PairingOutcome, SyncError> {
+    let my_device_group = SyncControlStore::from_sync_dir(sync_dir)
+        .read_device_group()
+        .ok()
+        .flatten();
     let my_payload = PairingPayload {
         network_state: my_state.clone(),
         device_entry: my_entry.clone(),
         x25519_public_key: *current_device.x25519_public_key().as_bytes(),
+        device_group: my_device_group.clone(),
     };
     let my_bytes = serde_json::to_vec(&my_payload)
         .map_err(|e| SyncError::Pairing(format!("serialize payload: {e}")))?;
@@ -404,7 +440,16 @@ async fn symmetric_exchange(
             }
             Err(SyncError::Pairing(message))
         }
-        PairingAction::NeedsDirection => Ok(PairingOutcome::NeedsDirection { device_list }),
+        PairingAction::NeedsDirection => Ok(PairingOutcome::NeedsDirection {
+            device_list,
+            local_display: my_device_group.as_ref().map(network_display),
+            peer_display: peer_payload
+                .device_group
+                .as_ref()
+                .map(network_display),
+            peer_device_entry: Box::new(peer_payload.device_entry.clone()),
+            peer_x25519_public_key: peer_payload.x25519_public_key,
+        }),
         PairingAction::AuthorizeJoin => {
             let password = password.ok_or_else(|| {
                 SyncError::Pairing("device group password is required to add a Device".into())
@@ -774,4 +819,483 @@ async fn recv_wire(channel: &mut WormholeChannel) -> Result<JoinWireMsg, SyncErr
     let bytes = channel.recv_encrypted().await?;
     serde_json::from_slice(&bytes)
         .map_err(|e| SyncError::Pairing(format!("deserialize join wire message: {e}")))
+}
+
+/// Which side of a merge this Device is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeRole {
+    /// Keep this Device's namespace and epoch chain.
+    Target,
+    /// Switch to the peer's namespace and epoch chain.
+    Adopting,
+}
+
+/// Verified, not-yet-persisted result of a merge handshake.
+pub struct MergeHandshake {
+    pub role: MergeRole,
+    pub namespace_secret_bytes: [u8; 32],
+    pub device_group: DeviceGroupMetadata,
+    pub chain: EpochChain,
+    pub ring: ContentKeyRing,
+    pub device_list: DeviceList,
+    /// Namespace the adopting Device is leaving behind.
+    pub retired_namespace_id: Option<[u8; 32]>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+enum MergeWireMsg {
+    /// Sent by the side that adopts the peer. `target_password` is present when
+    /// the sender knows the target group password (connector chose JoinPeer).
+    Offer {
+        old_members: Vec<EpochMember>,
+        old_device_list: DeviceList,
+        target_password: Option<String>,
+    },
+    /// Sent by the target side when it asks the peer to adopt it.
+    Claim,
+    Ticket {
+        namespace_secret_bytes: [u8; 32],
+        chain: Vec<NetworkEpochManifest>,
+        device_group: DeviceGroupMetadata,
+        device_list: DeviceList,
+    },
+    Error(String),
+}
+
+struct LocalMergeContext {
+    network_secret: NetworkSecret,
+    device_group: DeviceGroupMetadata,
+    chain: EpochChain,
+    ring: ContentKeyRing,
+}
+
+fn load_local_merge_context(sync_dir: &Path) -> Result<LocalMergeContext, SyncError> {
+    let store = SyncControlStore::from_sync_dir(sync_dir);
+    let network_secret = NetworkSecret::load(sync_dir)?
+        .ok_or_else(|| SyncError::Pairing("local network secret is missing".into()))?;
+    let chain = store
+        .read_epoch_chain()?
+        .ok_or_else(|| SyncError::Pairing("local epoch chain is missing".into()))?;
+    chain
+        .verify()
+        .map_err(|error| SyncError::Pairing(format!("local epoch chain is invalid: {error}")))?;
+    let ring = store
+        .read_content_key_ring()?
+        .ok_or_else(|| SyncError::Pairing("local Content Key ring is missing".into()))?;
+    let active_epoch = chain
+        .active_epoch()
+        .map_err(|error| SyncError::Pairing(format!("local epoch chain is empty: {error}")))?;
+    if ring.active_epoch() != active_epoch {
+        return Err(SyncError::Pairing(format!(
+            "Content Key ring is at epoch {}, manifest chain is at epoch {active_epoch}",
+            ring.active_epoch()
+        )));
+    }
+    let device_group = store.read_device_group()?.ok_or_else(|| {
+        SyncError::Pairing(
+            "device group credential is missing; enable sync with a password first".into(),
+        )
+    })?;
+    Ok(LocalMergeContext {
+        network_secret,
+        device_group,
+        chain,
+        ring,
+    })
+}
+
+fn build_pairing_payload(
+    my_state: &NetworkState,
+    my_entry: &DeviceEntry,
+    current_device: &DeviceIdentity,
+    my_device_group: Option<&DeviceGroupMetadata>,
+) -> PairingPayload {
+    PairingPayload {
+        network_state: my_state.clone(),
+        device_entry: my_entry.clone(),
+        x25519_public_key: *current_device.x25519_public_key().as_bytes(),
+        device_group: my_device_group.cloned(),
+    }
+}
+
+async fn exchange_pairing_payloads(
+    channel: &mut WormholeChannel,
+    is_listener: bool,
+    my_payload: &PairingPayload,
+) -> Result<PairingPayload, SyncError> {
+    let my_bytes = serde_json::to_vec(my_payload)
+        .map_err(|error| SyncError::Pairing(format!("serialize payload: {error}")))?;
+    let peer_bytes = if is_listener {
+        channel.send_encrypted(&my_bytes).await?;
+        channel.recv_encrypted().await?
+    } else {
+        let bytes = channel.recv_encrypted().await?;
+        channel.send_encrypted(&my_bytes).await?;
+        bytes
+    };
+    serde_json::from_slice(&peer_bytes)
+        .map_err(|error| SyncError::Pairing(format!("deserialize peer payload: {error}")))
+}
+
+fn ensure_mergeable(
+    my_state: &NetworkState,
+    peer: &PairingPayload,
+) -> Result<(), SyncError> {
+    if !my_state.has_network || !peer.network_state.has_network {
+        return Err(SyncError::Pairing(
+            "both Devices must already belong to a network to merge".into(),
+        ));
+    }
+    if my_state.namespace_id == peer.network_state.namespace_id {
+        return Err(SyncError::Pairing(
+            "both Devices already belong to the same network; no merge is needed".into(),
+        ));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_target_ticket(
+    local_device: &DeviceIdentity,
+    password: &str,
+    local: &LocalMergeContext,
+    local_device_list: &DeviceList,
+    peer_entry: &DeviceEntry,
+    peer_x25519_public_key: [u8; 32],
+    peer_old_members: &[EpochMember],
+    peer_old_device_list: &DeviceList,
+) -> Result<(MergeHandshake, MergeWireMsg), SyncError> {
+    if peer_entry.device_id != peer_entry.public_key[..8] {
+        return Err(SyncError::Pairing(
+            "peer Device identity is internally inconsistent".into(),
+        ));
+    }
+    if peer_x25519_public_key == [0u8; 32] {
+        return Err(SyncError::Pairing(
+            "peer did not provide an X25519 public key".into(),
+        ));
+    }
+    let mut extra_members = Vec::with_capacity(peer_old_members.len() + 1);
+    extra_members.push(EpochMember::new(
+        peer_entry.device_id,
+        peer_entry.public_key,
+        peer_x25519_public_key,
+    ));
+    extra_members.extend(peer_old_members.iter().cloned());
+
+    let adopted = rotate_target_epoch_with_members(
+        local_device,
+        password,
+        &local.chain,
+        &local.ring,
+        &local.device_group,
+        &extra_members,
+        local_device_list,
+        peer_old_device_list,
+    )?;
+    let mut device_list = adopted.device_list;
+    device_list.add_device(peer_entry.clone());
+    let ticket = MergeWireMsg::Ticket {
+        namespace_secret_bytes: local.network_secret.to_bytes(),
+        chain: adopted.chain.manifests.clone(),
+        device_group: local.device_group.clone(),
+        device_list: device_list.clone(),
+    };
+    Ok((
+        MergeHandshake {
+            role: MergeRole::Target,
+            namespace_secret_bytes: local.network_secret.to_bytes(),
+            device_group: local.device_group.clone(),
+            chain: adopted.chain,
+            ring: adopted.ring,
+            device_list,
+            retired_namespace_id: None,
+        },
+        ticket,
+    ))
+}
+
+fn adopt_ticket(
+    local_device: &DeviceIdentity,
+    retired_namespace_id: [u8; 32],
+    namespace_secret_bytes: [u8; 32],
+    chain: Vec<NetworkEpochManifest>,
+    device_group: DeviceGroupMetadata,
+    device_list: DeviceList,
+) -> Result<MergeHandshake, SyncError> {
+    let adopted: AdoptedNetwork =
+        adopt_target_network(local_device, chain, &device_group, &device_list)?;
+    Ok(MergeHandshake {
+        role: MergeRole::Adopting,
+        namespace_secret_bytes,
+        device_group,
+        chain: adopted.chain,
+        ring: adopted.ring,
+        device_list: adopted.device_list,
+        retired_namespace_id: Some(retired_namespace_id),
+    })
+}
+
+async fn send_merge_wire(
+    channel: &mut WormholeChannel,
+    message: &MergeWireMsg,
+) -> Result<(), SyncError> {
+    let bytes = serde_json::to_vec(message)
+        .map_err(|error| SyncError::Pairing(format!("serialize merge message: {error}")))?;
+    channel.send_encrypted(&bytes).await
+}
+
+async fn recv_merge_wire(channel: &mut WormholeChannel) -> Result<MergeWireMsg, SyncError> {
+    let bytes = channel.recv_encrypted().await?;
+    serde_json::from_slice(&bytes)
+        .map_err(|error| SyncError::Pairing(format!("deserialize merge message: {error}")))
+}
+
+/// Connector side of a direction-scoped merge.
+///
+/// `password` is the target group password. For `JoinPeer` the connector adopts
+/// the listener's group and hands that password to the target so the target can
+/// sign the merged epoch. For `KeepMine` the connector already owns the target
+/// group and verifies the password locally.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_merge_connector(
+    pin_code: &str,
+    direction: MergeDirection,
+    password: &str,
+    my_state: &NetworkState,
+    my_entry: &DeviceEntry,
+    current_device: &DeviceIdentity,
+    current_device_list: &DeviceList,
+    sync_dir: &Path,
+) -> Result<MergeHandshake, SyncError> {
+    let mut channel = WormholeChannel::connect_to_listener(pin_code).await?;
+    let result = merge_connector_exchange(
+        &mut channel,
+        direction,
+        password,
+        my_state,
+        my_entry,
+        current_device,
+        current_device_list,
+        sync_dir,
+    )
+    .await;
+    let _ = channel.close().await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn merge_connector_exchange(
+    channel: &mut WormholeChannel,
+    direction: MergeDirection,
+    password: &str,
+    my_state: &NetworkState,
+    my_entry: &DeviceEntry,
+    current_device: &DeviceIdentity,
+    current_device_list: &DeviceList,
+    sync_dir: &Path,
+) -> Result<MergeHandshake, SyncError> {
+    let local = load_local_merge_context(sync_dir)?;
+    let my_payload = build_pairing_payload(
+        my_state,
+        my_entry,
+        current_device,
+        Some(&local.device_group),
+    );
+    let peer = exchange_pairing_payloads(channel, false, &my_payload).await?;
+    ensure_mergeable(my_state, &peer)?;
+
+    let retired_namespace_id = *local
+        .network_secret
+        .namespace_id()
+        .as_bytes();
+    match direction {
+        MergeDirection::JoinPeer => {
+            let old_members = members_excluding(&local.chain, current_device.device_id_short());
+            send_merge_wire(
+                channel,
+                &MergeWireMsg::Offer {
+                    old_members,
+                    old_device_list: current_device_list.clone(),
+                    target_password: Some(password.to_string()),
+                },
+            )
+            .await?;
+            match recv_merge_wire(channel).await? {
+                MergeWireMsg::Ticket {
+                    namespace_secret_bytes,
+                    chain,
+                    device_group,
+                    device_list,
+                } => adopt_ticket(
+                    current_device,
+                    retired_namespace_id,
+                    namespace_secret_bytes,
+                    chain,
+                    device_group,
+                    device_list,
+                ),
+                MergeWireMsg::Error(error) => Err(SyncError::Pairing(error)),
+                _ => Err(SyncError::Pairing(
+                    "peer sent an unexpected merge message".into(),
+                )),
+            }
+        }
+        MergeDirection::KeepMine => {
+            send_merge_wire(channel, &MergeWireMsg::Claim).await?;
+            let (old_members, old_device_list) = match recv_merge_wire(channel).await? {
+                MergeWireMsg::Offer {
+                    old_members,
+                    old_device_list,
+                    ..
+                } => (old_members, old_device_list),
+                MergeWireMsg::Error(error) => return Err(SyncError::Pairing(error)),
+                _ => {
+                    return Err(SyncError::Pairing(
+                        "peer did not offer its network for merge".into(),
+                    ));
+                }
+            };
+            let (handshake, ticket) = match build_target_ticket(
+                current_device,
+                password,
+                &local,
+                current_device_list,
+                &peer.device_entry,
+                peer.x25519_public_key,
+                &old_members,
+                &old_device_list,
+            ) {
+                Ok(result) => result,
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = send_merge_wire(channel, &MergeWireMsg::Error(message)).await;
+                    return Err(error);
+                }
+            };
+            send_merge_wire(channel, &ticket).await?;
+            Ok(handshake)
+        }
+    }
+}
+
+/// Listener side of a direction-scoped merge.
+///
+/// The listener only learns the direction when the connector's merge message
+/// arrives, so the PIN must still be valid after the initial NeedsDirection
+/// exchange.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_merge_listener(
+    pin_code: &str,
+    my_state: &NetworkState,
+    my_entry: &DeviceEntry,
+    current_device: &DeviceIdentity,
+    current_device_list: &DeviceList,
+    sync_dir: &Path,
+) -> Result<MergeHandshake, SyncError> {
+    let endpoint = WormholeChannel::create_initiator_endpoint(pin_code).await?;
+    let result = async {
+        let mut channel = WormholeChannel::accept_and_handshake(&endpoint, pin_code).await?;
+        let exchanged = merge_listener_exchange(
+            &mut channel,
+            my_state,
+            my_entry,
+            current_device,
+            current_device_list,
+            sync_dir,
+        )
+        .await;
+        let _ = channel.close().await;
+        exchanged
+    }
+    .await;
+    endpoint.close().await;
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn merge_listener_exchange(
+    channel: &mut WormholeChannel,
+    my_state: &NetworkState,
+    my_entry: &DeviceEntry,
+    current_device: &DeviceIdentity,
+    current_device_list: &DeviceList,
+    sync_dir: &Path,
+) -> Result<MergeHandshake, SyncError> {
+    let local = load_local_merge_context(sync_dir)?;
+    let my_payload = build_pairing_payload(
+        my_state,
+        my_entry,
+        current_device,
+        Some(&local.device_group),
+    );
+    let peer = exchange_pairing_payloads(channel, true, &my_payload).await?;
+    ensure_mergeable(my_state, &peer)?;
+    let retired_namespace_id = *local.network_secret.namespace_id().as_bytes();
+
+    match recv_merge_wire(channel).await? {
+        MergeWireMsg::Offer {
+            old_members,
+            old_device_list,
+            target_password,
+        } => {
+            let password = target_password.ok_or_else(|| {
+                SyncError::Pairing("device group password is required to keep this network".into())
+            })?;
+            let (handshake, ticket) = match build_target_ticket(
+                current_device,
+                &password,
+                &local,
+                current_device_list,
+                &peer.device_entry,
+                peer.x25519_public_key,
+                &old_members,
+                &old_device_list,
+            ) {
+                Ok(result) => result,
+                Err(error) => {
+                    let message = error.to_string();
+                    let _ = send_merge_wire(channel, &MergeWireMsg::Error(message)).await;
+                    return Err(error);
+                }
+            };
+            send_merge_wire(channel, &ticket).await?;
+            Ok(handshake)
+        }
+        MergeWireMsg::Claim => {
+            let old_members = members_excluding(&local.chain, current_device.device_id_short());
+            send_merge_wire(
+                channel,
+                &MergeWireMsg::Offer {
+                    old_members,
+                    old_device_list: current_device_list.clone(),
+                    target_password: None,
+                },
+            )
+            .await?;
+            match recv_merge_wire(channel).await? {
+                MergeWireMsg::Ticket {
+                    namespace_secret_bytes,
+                    chain,
+                    device_group,
+                    device_list,
+                } => adopt_ticket(
+                    current_device,
+                    retired_namespace_id,
+                    namespace_secret_bytes,
+                    chain,
+                    device_group,
+                    device_list,
+                ),
+                MergeWireMsg::Error(error) => Err(SyncError::Pairing(error)),
+                _ => Err(SyncError::Pairing(
+                    "peer sent an unexpected merge message".into(),
+                )),
+            }
+        }
+        MergeWireMsg::Error(error) => Err(SyncError::Pairing(error)),
+        _ => Err(SyncError::Pairing(
+            "peer sent an unexpected merge message".into(),
+        )),
+    }
 }
