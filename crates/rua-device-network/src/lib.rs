@@ -18,7 +18,8 @@ pub use session::{
     DeviceSessionFrameStream, DeviceSessionIdleRetention, DeviceSessionInterest,
     DeviceSessionLiveActivityHandler, DeviceSessionLiveStream, DeviceSessionManager,
     DeviceSessionManagerDiagnostics, DeviceSessionNetworkChangeReport, DeviceSessionOrigin,
-    DeviceSessionState, DEFAULT_DEVICE_SESSION_IDLE_RETENTION, DEVICE_SESSION_ALPN,
+    DeviceSessionState, PresenceRetryPolicy, DEFAULT_DEVICE_SESSION_IDLE_RETENTION,
+    DEFAULT_PRESENCE_RETRY_BASE, DEFAULT_PRESENCE_RETRY_MAX, DEVICE_SESSION_ALPN,
     DEVICE_SESSION_PROTOCOL_VERSION,
 };
 

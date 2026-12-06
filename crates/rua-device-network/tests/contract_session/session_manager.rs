@@ -11,7 +11,8 @@ use rua_device_network::{
     DeviceSessionBulkTransferHandler, DeviceSessionCommandHandler, DeviceSessionConfig,
     DeviceSessionError, DeviceSessionFrameStream, DeviceSessionIdleRetention,
     DeviceSessionLiveActivityHandler, DeviceSessionManager, DeviceSessionOrigin,
-    DeviceSessionState, DEFAULT_DEVICE_SESSION_IDLE_RETENTION, DEVICE_SESSION_PROTOCOL_VERSION,
+    DeviceSessionState, PresenceRetryPolicy, DEFAULT_DEVICE_SESSION_IDLE_RETENTION,
+    DEVICE_SESSION_PROTOCOL_VERSION,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::sync::{Barrier, Notify};
@@ -2637,4 +2638,355 @@ async fn retained_interest_blocks_reclaim_until_released() {
 
     a.runtime.shutdown().await.expect("shutdown A");
     b.runtime.shutdown().await.expect("shutdown B");
+}
+
+/// A bound UDP socket that never answers, so a QUIC dial times out instead of
+/// failing fast with ICMP port-unreachable.
+fn dead_udp_addr() -> (std::net::UdpSocket, String) {
+    let socket = std::net::UdpSocket::bind("127.0.0.1:0").expect("bind blackhole socket");
+    let addr = socket.local_addr().expect("blackhole addr").to_string();
+    (socket, addr)
+}
+
+fn presence_config() -> DeviceSessionConfig {
+    DeviceSessionConfig {
+        connect_timeout: Duration::from_millis(150),
+        handshake_timeout: Duration::from_millis(150),
+        reconnect_attempts: 1,
+        presence_retry_base: Duration::from_millis(20),
+        presence_retry_max: Duration::from_millis(80),
+        ..test_config()
+    }
+}
+
+fn slow_presence_config() -> DeviceSessionConfig {
+    DeviceSessionConfig {
+        connect_timeout: Duration::from_millis(120),
+        handshake_timeout: Duration::from_millis(120),
+        reconnect_attempts: 1,
+        presence_retry_base: Duration::from_millis(300),
+        presence_retry_max: Duration::from_secs(10),
+        ..test_config()
+    }
+}
+
+fn dial_attempts(manager: &DeviceSessionManager) -> u64 {
+    manager.diagnostics().physical_dial_attempts
+}
+
+fn peer_session(
+    manager: &DeviceSessionManager,
+    peer_device_id: &str,
+) -> Option<rua_device_network::DeviceSessionDiagnostics> {
+    manager
+        .diagnostics()
+        .sessions
+        .into_iter()
+        .find(|session| session.peer_device_id == peer_device_id)
+}
+
+/// Waits until the first Presence attempt round has failed (`connecting` was
+/// observed, then `not_connected`, and at least one physical dial completed).
+async fn wait_for_presence_failure(manager: &DeviceSessionManager, peer_device_id: &str) {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut saw_connecting = false;
+    loop {
+        let state = manager
+            .connectivity_state(peer_device_id)
+            .expect("connectivity state");
+        if state == DeviceSessionState::Connecting {
+            saw_connecting = true;
+        }
+        if saw_connecting
+            && state == DeviceSessionState::NotConnected
+            && dial_attempts(manager) >= 1
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "Presence attempt never failed: state={state:?} diagnostics={:?}",
+            manager.diagnostics()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn presence_retry_keeps_dialing_without_connecting_flash() {
+    let network_secret = [61; 32];
+    let (_dead, dead_addr) = dead_udp_addr();
+    let peer = peer_entry_with_direct_addrs(62, vec![dead_addr]);
+    let peer_id = hex::encode(peer.device_id);
+    let a = build_runtime(61, network_secret, vec![peer], presence_config()).await;
+    let manager = a.runtime.session_manager();
+
+    let interest = manager
+        .retain_peer_with_policy(&peer_id, PresenceRetryPolicy::KeepRetrying)
+        .await
+        .expect("retain Presence Demand");
+    wait_for_presence_failure(manager, &peer_id).await;
+
+    let failed_dials = dial_attempts(manager);
+    let mut saw_retry_schedule = false;
+    let mut flashed_connecting = false;
+    for _ in 0..80 {
+        let state = manager
+            .connectivity_state(&peer_id)
+            .expect("connectivity state");
+        if state == DeviceSessionState::Connecting {
+            flashed_connecting = true;
+        }
+        if peer_session(manager, &peer_id)
+            .and_then(|session| session.next_retry_ms)
+            .is_some()
+        {
+            saw_retry_schedule = true;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    assert!(
+        dial_attempts(manager) > failed_dials,
+        "a retained KeepRetrying attempt must keep dialing after the first failure"
+    );
+    assert!(
+        !flashed_connecting,
+        "background Presence retries must never project connecting"
+    );
+    assert!(
+        saw_retry_schedule,
+        "a background retry must publish next_retry_ms diagnostics"
+    );
+    let session = peer_session(manager, &peer_id).expect("failed peer diagnostics");
+    assert!(
+        session.last_error.is_some(),
+        "a failed attempt must publish last_error"
+    );
+
+    drop(interest);
+    let after_cancel = dial_attempts(manager);
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(
+        dial_attempts(manager) <= after_cancel + 1,
+        "dropping the last interest must stop background retries"
+    );
+
+    a.runtime.shutdown().await.expect("shutdown A");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn retry_peer_resets_backoff_and_projects_connecting() {
+    let network_secret = [63; 32];
+    let (_dead, dead_addr) = dead_udp_addr();
+    let peer = peer_entry_with_direct_addrs(64, vec![dead_addr]);
+    let peer_id = hex::encode(peer.device_id);
+    let a = build_runtime(63, network_secret, vec![peer], slow_presence_config()).await;
+    let manager = a.runtime.session_manager();
+
+    let _interest = manager
+        .retain_peer_with_policy(&peer_id, PresenceRetryPolicy::KeepRetrying)
+        .await
+        .expect("retain Presence Demand");
+    wait_for_presence_failure(manager, &peer_id).await;
+
+    // Wait until the first background retry is scheduled with a long delay.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if peer_session(manager, &peer_id)
+            .and_then(|session| session.next_retry_ms)
+            .is_some()
+        {
+            break;
+        }
+        assert!(Instant::now() < deadline, "next_retry_ms never appeared");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    let dials_before = dial_attempts(manager);
+    manager.retry_peer(&peer_id).await.expect("explicit retry");
+
+    assert_eq!(
+        manager.connectivity_state(&peer_id).expect("state"),
+        DeviceSessionState::Connecting,
+        "an explicit retry must project connecting"
+    );
+    assert!(
+        peer_session(manager, &peer_id)
+            .and_then(|session| session.next_retry_ms)
+            .is_none(),
+        "an explicit retry must clear the scheduled background backoff"
+    );
+
+    let deadline = Instant::now() + Duration::from_millis(150);
+    while dial_attempts(manager) == dials_before && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        dial_attempts(manager) > dials_before,
+        "an explicit retry must dial immediately instead of waiting out the backoff"
+    );
+
+    a.runtime.shutdown().await.expect("shutdown A");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stop_after_initial_failure_parks_until_keep_retrying() {
+    let network_secret = [65; 32];
+    let (_dead, dead_addr) = dead_udp_addr();
+    let peer = peer_entry_with_direct_addrs(66, vec![dead_addr]);
+    let peer_id = hex::encode(peer.device_id);
+    let a = build_runtime(65, network_secret, vec![peer], presence_config()).await;
+    let manager = a.runtime.session_manager();
+
+    let stop_interest = manager
+        .retain_peer_with_policy(&peer_id, PresenceRetryPolicy::StopAfterInitialFailure)
+        .await
+        .expect("retain Power Saver Presence Demand");
+    wait_for_presence_failure(manager, &peer_id).await;
+
+    let attempts_after_failure = dial_attempts(manager);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        dial_attempts(manager),
+        attempts_after_failure,
+        "Power Saver with only Global Presence must not keep dialing"
+    );
+    assert!(
+        peer_session(manager, &peer_id)
+            .map(|session| session.next_retry_ms.is_none())
+            .unwrap_or(true),
+        "a stopped attempt must not leave a scheduled retry"
+    );
+
+    let keep_interest = manager
+        .retain_peer_with_policy(&peer_id, PresenceRetryPolicy::KeepRetrying)
+        .await
+        .expect("upgrade to a UI lease policy");
+
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while dial_attempts(manager) == attempts_after_failure && Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        dial_attempts(manager) > attempts_after_failure,
+        "a UI lease must restart a Power Saver stopped attempt"
+    );
+    assert_eq!(
+        manager.connectivity_state(&peer_id).expect("state"),
+        DeviceSessionState::NotConnected,
+        "the restarted attempt is a background retry, not a connecting flash"
+    );
+
+    drop(keep_interest);
+    drop(stop_interest);
+    a.runtime.shutdown().await.expect("shutdown A");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn version_incompatible_presence_attempt_is_not_retried() {
+    let network_secret = [67; 32];
+    let incompatible = DeviceSessionConfig {
+        protocol_version: DEVICE_SESSION_PROTOCOL_VERSION + 1,
+        ..presence_config()
+    };
+    let b = build_runtime(68, network_secret, vec![peer_entry(67)], incompatible).await;
+    let a = build_runtime(
+        67,
+        network_secret,
+        vec![peer_entry_with_direct_addrs(68, direct_addrs(&b.addr))],
+        presence_config(),
+    )
+    .await;
+    let manager = a.runtime.session_manager();
+
+    let _interest = manager
+        .retain_peer_with_policy(&b.device_id, PresenceRetryPolicy::KeepRetrying)
+        .await
+        .expect("retain Presence Demand");
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        let incompatible_error = peer_session(manager, &b.device_id)
+            .and_then(|session| session.last_error)
+            .map(|error| error.contains("version incompatible"))
+            .unwrap_or(false);
+        if incompatible_error {
+            break;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "version incompatibility never surfaced: {:?}",
+            manager.diagnostics()
+        );
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let dials_after_failure = dial_attempts(manager);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    assert_eq!(
+        dial_attempts(manager),
+        dials_after_failure,
+        "version-incompatible attempts must not enter background retry"
+    );
+    assert!(peer_session(manager, &b.device_id)
+        .map(|session| session.next_retry_ms.is_none())
+        .unwrap_or(true));
+
+    a.runtime.shutdown().await.expect("shutdown A");
+    b.runtime.shutdown().await.expect("shutdown B");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn initial_failure_recovers_in_background_without_connecting_flash() {
+    let network_secret = [71; 32];
+    // B is paired and running throughout; A's Device List initially points at
+    // a black-holed port, then is refreshed with B's real direct addresses.
+    let b = build_runtime(72, network_secret, vec![peer_entry(71)], presence_config()).await;
+    let (_dead, dead_addr) = dead_udp_addr();
+    let a = build_runtime(
+        71,
+        network_secret,
+        vec![peer_entry_with_direct_addrs(72, vec![dead_addr])],
+        presence_config(),
+    )
+    .await;
+    let manager = a.runtime.session_manager();
+    let peer_id = b.device_id.clone();
+
+    let _interest = manager
+        .retain_peer_with_policy(&peer_id, PresenceRetryPolicy::KeepRetrying)
+        .await
+        .expect("retain Presence Demand");
+    wait_for_presence_failure(manager, &peer_id).await;
+
+    write_peer_list(
+        &a.sync_dir,
+        peer_entry_with_direct_addrs(72, direct_addrs(&b.addr)),
+    );
+
+    let deadline = Instant::now() + Duration::from_secs(15);
+    let mut flashed_connecting = false;
+    loop {
+        let state = manager.connectivity_state(&peer_id).expect("state");
+        if state == DeviceSessionState::Connected {
+            break;
+        }
+        if state == DeviceSessionState::Connecting {
+            flashed_connecting = true;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "background Presence retry never recovered: {:?}",
+            manager.diagnostics()
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(
+        !flashed_connecting,
+        "background recovery must go not_connected -> connected without a connecting flash"
+    );
+    drop(_interest);
+    b.runtime.shutdown().await.expect("shutdown B");
+    a.runtime.shutdown().await.expect("shutdown A");
 }

@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -102,6 +102,27 @@ pub enum DeviceSessionIdleRetention {
     ReclaimAfter(Duration),
 }
 
+/// How a retained Presence Demand reacts to a failed Device Session attempt.
+///
+/// Presence deliberately separates *demand acquisition* from *background
+/// recovery*: the first dial and an explicit user retry project `connecting`,
+/// while automatic retries keep the failed `not_connected` projection so a red
+/// Device chip never flashes yellow (ADR-0062 D5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PresenceRetryPolicy {
+    /// Keep dialing with capped exponential backoff while demand exists.
+    KeepRetrying,
+    /// Stop after the initial attempt round until demand changes or a caller
+    /// explicitly retries (Power Saver with only Global Presence).
+    StopAfterInitialFailure,
+}
+
+/// Default first backoff step for background Presence retries.
+pub const DEFAULT_PRESENCE_RETRY_BASE: Duration = Duration::from_millis(500);
+/// Default cap for background Presence retry backoff.
+pub const DEFAULT_PRESENCE_RETRY_MAX: Duration = Duration::from_secs(30);
+
 /// Default idle retention for callers that do not select a Power Policy.
 /// Keeping the historical 60-second reclaim avoids changing them silently.
 pub const DEFAULT_DEVICE_SESSION_IDLE_RETENTION: Duration = Duration::from_secs(60);
@@ -120,6 +141,11 @@ pub struct DeviceSessionConfig {
     /// configured floor, whichever is higher.
     pub network_change_probe_timeout: Duration,
     pub reconnect_attempts: usize,
+    /// First backoff step for background Presence retries. Tests inject a
+    /// very small value; production uses the default `DEFAULT_PRESENCE_RETRY_BASE`.
+    pub presence_retry_base: Duration,
+    /// Upper bound for the capped exponential Presence retry backoff.
+    pub presence_retry_max: Duration,
     pub replacement_drain_timeout: Duration,
     /// Idle retention for sessions without Presence Demand. Defaults to the
     /// historical 60-second reclaim; the server hot-swaps it from Power Policy.
@@ -139,6 +165,8 @@ impl Default for DeviceSessionConfig {
             handshake_timeout: Duration::from_secs(30),
             network_change_probe_timeout: Duration::from_secs(1),
             reconnect_attempts: 1,
+            presence_retry_base: DEFAULT_PRESENCE_RETRY_BASE,
+            presence_retry_max: DEFAULT_PRESENCE_RETRY_MAX,
             replacement_drain_timeout: Duration::from_millis(500),
             idle_retention: DeviceSessionIdleRetention::ReclaimAfter(
                 DEFAULT_DEVICE_SESSION_IDLE_RETENTION,
@@ -237,6 +265,10 @@ pub struct DeviceSessionDiagnostics {
     pub last_used_at_ms: Option<u64>,
     pub state_changed_at_ms: Option<u64>,
     pub last_reconnect_at_ms: Option<u64>,
+    /// Absolute wall-clock time (epoch ms) when the next background Presence
+    /// retry is scheduled. Cleared while a dial is in flight.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_retry_ms: Option<u64>,
     pub rtt_ms: Option<u64>,
     pub tx_bytes: u64,
     pub rx_bytes: u64,
@@ -447,6 +479,7 @@ struct PeerStatus {
     reconnects: u64,
     state_changed_at_ms: u64,
     last_reconnect_at_ms: Option<u64>,
+    next_retry_at_ms: Option<u64>,
     version_incompatible: Option<(u16, u16)>,
     last_error: Option<String>,
 }
@@ -498,9 +531,100 @@ struct DeviceSessionManagerInner {
 // An attempt belongs to the manager, never to whichever caller arrived first.
 struct SessionAttempt {
     endpoint_id: EndpointId,
+    /// Latest resolved peer address. Background retries and explicit retries
+    /// re-resolve it so network changes and re-pairing are picked up.
+    addr: Mutex<EndpointAddr>,
     interest: AtomicUsize,
     cancellation: CancellationToken,
     outcome: watch::Sender<Option<Result<Arc<DeviceSessionConnection>, DeviceSessionError>>>,
+    retry_policy: AtomicU8,
+    retry_count: AtomicU32,
+    next_retry_at_ms: AtomicU64,
+    user_retry_requested: AtomicBool,
+    retry_notify: Notify,
+    running: AtomicBool,
+}
+
+impl SessionAttempt {
+    fn new(
+        endpoint_id: EndpointId,
+        addr: EndpointAddr,
+        policy: Option<PresenceRetryPolicy>,
+        cancellation: CancellationToken,
+    ) -> Self {
+        Self {
+            endpoint_id,
+            addr: Mutex::new(addr),
+            interest: AtomicUsize::new(0),
+            cancellation,
+            outcome: watch::channel(None).0,
+            retry_policy: AtomicU8::new(
+                policy
+                    .map(policy_as_u8)
+                    .unwrap_or(POLICY_STOP_AFTER_FAILURE),
+            ),
+            retry_count: AtomicU32::new(0),
+            next_retry_at_ms: AtomicU64::new(0),
+            user_retry_requested: AtomicBool::new(false),
+            retry_notify: Notify::new(),
+            running: AtomicBool::new(true),
+        }
+    }
+
+    fn retry_policy(&self) -> PresenceRetryPolicy {
+        if self.retry_policy.load(Ordering::SeqCst) == POLICY_KEEP_RETRYING {
+            PresenceRetryPolicy::KeepRetrying
+        } else {
+            PresenceRetryPolicy::StopAfterInitialFailure
+        }
+    }
+
+    /// Returns whether the policy actually changed.
+    fn set_retry_policy(&self, policy: PresenceRetryPolicy) -> bool {
+        self.retry_policy
+            .swap(policy_as_u8(policy), Ordering::SeqCst)
+            != policy_as_u8(policy)
+    }
+
+    fn take_user_retry(&self) -> bool {
+        self.user_retry_requested.swap(false, Ordering::SeqCst)
+    }
+
+    fn current_addr(&self) -> EndpointAddr {
+        lock(&self.addr).clone()
+    }
+
+    fn set_addr(&self, addr: EndpointAddr) {
+        *lock(&self.addr) = addr;
+    }
+
+    fn clear_next_retry(&self) {
+        self.next_retry_at_ms.store(0, Ordering::SeqCst);
+    }
+
+    fn set_next_retry_at(&self, at_ms: u64) {
+        self.next_retry_at_ms.store(at_ms, Ordering::SeqCst);
+    }
+}
+
+const POLICY_STOP_AFTER_FAILURE: u8 = 0;
+const POLICY_KEEP_RETRYING: u8 = 1;
+
+fn policy_as_u8(policy: PresenceRetryPolicy) -> u8 {
+    match policy {
+        PresenceRetryPolicy::KeepRetrying => POLICY_KEEP_RETRYING,
+        PresenceRetryPolicy::StopAfterInitialFailure => POLICY_STOP_AFTER_FAILURE,
+    }
+}
+
+/// Marks an attempt task as no longer running so an explicit retry cannot wake
+/// a task that already stopped on a non-retryable error.
+struct AttemptRunGuard(Arc<SessionAttempt>);
+
+impl Drop for AttemptRunGuard {
+    fn drop(&mut self) {
+        self.0.running.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Retains connection demand independently of a short snapshot request.
@@ -789,6 +913,7 @@ impl DeviceSessionManager {
                     .map(|session| session.last_used_at_ms.load(Ordering::SeqCst)),
                 state_changed_at_ms: status.map(|status| status.state_changed_at_ms),
                 last_reconnect_at_ms: status.and_then(|status| status.last_reconnect_at_ms),
+                next_retry_ms: status.and_then(|status| status.next_retry_at_ms),
                 rtt_ms,
                 tx_bytes,
                 rx_bytes,
@@ -1420,52 +1545,151 @@ impl DeviceSessionManager {
     }
 
     /// A view can retain demand while its individual RPC budgets expire.
+    ///
+    /// The default retry policy is `StopAfterInitialFailure`, matching the
+    /// historical one-shot command semantics. Long-lived Presence Demand uses
+    /// [`Self::retain_peer_with_policy`] with `KeepRetrying`.
     pub async fn retain_peer(
         &self,
         peer_device_id: &str,
     ) -> Result<DeviceSessionInterest, DeviceSessionError> {
         let peer = parse_device_id(peer_device_id)?;
         let addr = self.peer_addr(peer).await?;
-        self.acquire_interest(peer, addr)
+        self.acquire_interest(peer, addr, None)
+    }
+
+    /// Retains demand with an explicit Presence retry policy.
+    ///
+    /// When an attempt already exists the policy is hot-swapped without a new
+    /// address resolution, so Power Saver can stop retrying an unreachable
+    /// Device and a UI lease can restart it on the same attempt.
+    pub async fn retain_peer_with_policy(
+        &self,
+        peer_device_id: &str,
+        policy: PresenceRetryPolicy,
+    ) -> Result<DeviceSessionInterest, DeviceSessionError> {
+        let peer = parse_device_id(peer_device_id)?;
+        let existing = lock(&self.inner.attempts).get(&peer).cloned();
+        if existing.is_some() {
+            match self.acquire_interest_with(peer, None, Some(policy)) {
+                Ok(interest) => return Ok(interest),
+                // The attempt retired between the check and the update; fall
+                // through to create a fresh, fully resolved one.
+                Err(DeviceSessionError::Closed(message))
+                    if message.contains("attempt disappeared") => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let addr = self.peer_addr(peer).await?;
+        self.acquire_interest(peer, addr, Some(policy))
+    }
+
+    /// Explicitly retries a failed Presence attempt: resets backoff, projects
+    /// `connecting`, and wakes a parked or sleeping background retry.
+    ///
+    /// Network changes, foreground resume, and a newly acquired UI lease call
+    /// this. It is a no-op when no attempt is retained or when the attempt
+    /// stopped on a non-retryable error (trust / version incompatible).
+    pub async fn retry_peer(&self, peer_device_id: &str) -> Result<(), DeviceSessionError> {
+        let peer = parse_device_id(peer_device_id)?;
+        if self.inner.shutdown.load(Ordering::SeqCst) {
+            return Err(DeviceSessionError::Closed(
+                "Device Session Manager is shut down".into(),
+            ));
+        }
+        let attempt = lock(&self.inner.attempts).get(&peer).cloned();
+        let Some(attempt) = attempt else {
+            return Ok(());
+        };
+        if !attempt.running.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        if self.version_incompatible_error(peer).is_some() {
+            return Ok(());
+        }
+        let addr = self.peer_addr(peer).await?;
+        attempt.set_addr(addr.clone());
+        attempt.retry_count.store(0, Ordering::SeqCst);
+        attempt.clear_next_retry();
+        attempt.user_retry_requested.store(true, Ordering::SeqCst);
+        self.set_peer_state(peer, addr.id, DeviceSessionState::Connecting, None, false);
+        attempt.retry_notify.notify_one();
+        Ok(())
     }
 
     fn acquire_interest(
         &self,
         peer: DeviceId,
         addr: EndpointAddr,
+        policy: Option<PresenceRetryPolicy>,
     ) -> Result<DeviceSessionInterest, DeviceSessionError> {
-        self.validate_peer_addr(peer, &addr)?;
+        self.acquire_interest_with(peer, Some(addr), policy)
+    }
+
+    fn acquire_interest_with(
+        &self,
+        peer: DeviceId,
+        addr: Option<EndpointAddr>,
+        policy: Option<PresenceRetryPolicy>,
+    ) -> Result<DeviceSessionInterest, DeviceSessionError> {
+        if let Some(addr) = addr.as_ref() {
+            self.validate_peer_addr(peer, addr)?;
+        }
         let mut attempts = lock(&self.inner.attempts);
         if self.inner.shutdown.load(Ordering::SeqCst) {
             return Err(DeviceSessionError::Closed(
                 "Device Session Manager is shut down".into(),
             ));
         }
-        if let Some(error) = self.version_incompatible_error(peer) {
-            return Err(error);
+        let existing = attempts.contains_key(&peer);
+        // Only fresh attempts are blocked by a recorded incompatibility; an
+        // existing attempt keeps its recorded outcome so policy updates during
+        // Presence reconcile do not report a spurious retain failure.
+        if !existing {
+            if let Some(error) = self.version_incompatible_error(peer) {
+                return Err(error);
+            }
         }
-        if attempts.len() >= 256 && !attempts.contains_key(&peer) {
+        if attempts.len() >= 256 && !existing {
             return Err(DeviceSessionError::Closed(
                 "Device Session admission capacity exhausted".into(),
             ));
         }
-        let attempt = attempts
-            .entry(peer)
-            .or_insert_with(|| {
-                let attempt = Arc::new(SessionAttempt {
-                    endpoint_id: addr.id,
-                    interest: AtomicUsize::new(0),
-                    cancellation: self.inner.cancellation.child_token(),
-                    outcome: watch::channel(None).0,
-                });
+        let attempt = match attempts.get(&peer).cloned() {
+            Some(attempt) => {
+                if let Some(addr) = addr {
+                    attempt.set_addr(addr);
+                }
+                if let Some(policy) = policy {
+                    if attempt.set_retry_policy(policy) {
+                        // Wake a parked StopAfterInitialFailure task or an
+                        // in-progress backoff so the new policy applies at once.
+                        attempt.retry_notify.notify_one();
+                    }
+                }
+                attempt
+            }
+            None => {
+                let Some(addr) = addr else {
+                    return Err(DeviceSessionError::Closed(
+                        "Device Session attempt disappeared while updating Presence policy".into(),
+                    ));
+                };
+                let attempt = Arc::new(SessionAttempt::new(
+                    addr.id,
+                    addr,
+                    policy,
+                    self.inner.cancellation.child_token(),
+                ));
                 let manager = self.clone();
                 let task_attempt = attempt.clone();
                 self.inner.tasks.spawn(async move {
-                    manager.run_attempt(peer, addr, task_attempt).await;
+                    manager.run_attempt(peer, task_attempt).await;
                 });
+                attempts.insert(peer, attempt.clone());
                 attempt
-            })
-            .clone();
+            }
+        };
         if attempt.interest.load(Ordering::SeqCst) >= 256 {
             return Err(DeviceSessionError::Closed(
                 "Device Session peer admission capacity exhausted".into(),
@@ -1496,7 +1720,7 @@ impl DeviceSessionManager {
         if let Some(session) = self.active_session(peer_device_id) {
             return Ok(session);
         }
-        let interest = self.acquire_interest(peer_device_id, peer_addr)?;
+        let interest = self.acquire_interest(peer_device_id, peer_addr, None)?;
         let mut result = interest.attempt.outcome.subscribe();
         let mut connectivity = self.subscribe_connectivity_changes();
         timeout_at(deadline, "Device Session admission", async {
@@ -1518,103 +1742,261 @@ impl DeviceSessionManager {
         }).await?
     }
 
-    async fn run_attempt(&self, peer: DeviceId, addr: EndpointAddr, attempt: Arc<SessionAttempt>) {
+    /// Drives one retained attempt until demand disappears.
+    ///
+    /// A round may contain the historical `reconnect_attempts` short internal
+    /// retries, but only demand acquisition or an explicit user retry projects
+    /// `connecting`. Background Presence retries keep the failed
+    /// `not_connected` projection and schedule capped exponential backoff with
+    /// jitter (ADR-0062 D5).
+    async fn run_attempt(&self, peer: DeviceId, attempt: Arc<SessionAttempt>) {
+        let _running = AttemptRunGuard(Arc::clone(&attempt));
+        let mut announce_connecting = true;
+        let mut stopped_after_failure = false;
         loop {
-            let started = Instant::now();
-            let work = async {
-                if let Some(session) = self.active_session(peer) {
-                    return Ok(session);
+            if !self.attempt_is_current(peer, &attempt) {
+                return;
+            }
+            if stopped_after_failure {
+                tracing::info!(peer = %hex::encode(peer), "Device Session Presence retry parked");
+                tokio::select! {
+                    biased;
+                    _ = attempt.cancellation.cancelled() => return,
+                    _ = attempt.retry_notify.notified() => {}
                 }
-                for retry in 0..=self.inner.config.reconnect_attempts {
-                    self.set_peer_state(
-                        peer,
-                        addr.id,
-                        DeviceSessionState::Connecting,
-                        None,
-                        retry > 0,
-                    );
-                    let result = self.establish(peer, addr.clone(), &attempt).await;
-                    // A failed competing candidate must never downgrade a
-                    // healthy incoming session, or trigger another dial.
-                    if let Some(session) = self.active_session(peer) {
-                        return Ok(session);
+                let user_retry = attempt.take_user_retry();
+                if !user_retry
+                    && attempt.retry_policy() == PresenceRetryPolicy::StopAfterInitialFailure
+                {
+                    continue;
+                }
+                stopped_after_failure = false;
+                announce_connecting = user_retry;
+                attempt.outcome.send_replace(None);
+            }
+
+            let addr = attempt.current_addr();
+            attempt.clear_next_retry();
+            self.clear_next_retry_at(peer);
+            if announce_connecting {
+                self.set_peer_state(peer, addr.id, DeviceSessionState::Connecting, None, false);
+                announce_connecting = false;
+            }
+            let started = Instant::now();
+            let mut outcome = None;
+            let mut last_error = None;
+            let internal_attempts = self.inner.config.reconnect_attempts;
+            for retry in 0..=internal_attempts {
+                if retry > 0 {
+                    self.record_reconnect_attempt(peer);
+                    let delay = Duration::from_millis(250 * (1u64 << retry.min(4)));
+                    if !self.wait_attempt(&attempt, delay).await {
+                        return;
                     }
-                    match result {
-                        Ok(session) => return Ok(session),
-                        Err(error) => {
-                            tracing::info!(peer = %hex::encode(peer), retry, elapsed_ms = started.elapsed().as_millis(), error = %error, "Device Session attempt failed");
-                            let retryable = matches!(
-                                error,
-                                DeviceSessionError::Connect(_)
-                                    | DeviceSessionError::Io(_)
-                                    | DeviceSessionError::Timeout { .. }
-                                    | DeviceSessionError::Closed(_)
-                            );
-                            if !retryable || retry == self.inner.config.reconnect_attempts {
-                                return Err(error);
-                            }
-                            tokio::time::sleep(Duration::from_millis(250 * (1u64 << retry.min(4))))
-                                .await;
+                    if attempt.take_user_retry() {
+                        announce_connecting = true;
+                        break;
+                    }
+                }
+                let result = tokio::select! {
+                    biased;
+                    _ = attempt.cancellation.cancelled() => {
+                        tracing::info!(peer = %hex::encode(peer), elapsed_ms = started.elapsed().as_millis(), "Device Session attempt cancelled");
+                        return;
+                    }
+                    _ = attempt.retry_notify.notified() => {
+                        // An explicit retry already set `user_retry_requested`;
+                        // a policy hot-swap must not be mistaken for one.
+                        break;
+                    }
+                    result = self.establish(peer, addr.clone(), &attempt) => result,
+                };
+                // A failed competing candidate must never downgrade a
+                // healthy incoming session, or trigger another dial.
+                if let Some(session) = self.active_session(peer) {
+                    outcome = Some(Ok(session));
+                    break;
+                }
+                match result {
+                    Ok(session) => {
+                        outcome = Some(Ok(session));
+                        break;
+                    }
+                    Err(error) => {
+                        tracing::info!(peer = %hex::encode(peer), retry, elapsed_ms = started.elapsed().as_millis(), error = %error, "Device Session attempt failed");
+                        let retryable = is_retryable_session_error(&error);
+                        last_error = Some(error);
+                        if !retryable || retry == internal_attempts {
+                            break;
                         }
                     }
                 }
-                unreachable!()
-            };
-            let result = tokio::select! {
-                biased;
-                _ = attempt.cancellation.cancelled() => {
-                    tracing::info!(peer = %hex::encode(peer), elapsed_ms = started.elapsed().as_millis(), "Device Session attempt cancelled");
-                    return;
+            }
+
+            if attempt.take_user_retry() {
+                // An explicit retry interrupted a dial or the internal backoff.
+                announce_connecting = true;
+                attempt.outcome.send_replace(None);
+                continue;
+            }
+            let result = match outcome {
+                Some(result) => result,
+                None => match last_error {
+                    Some(error) => Err(error),
+                    // Interrupted by a policy change before any dial completed.
+                    None => continue,
                 },
-                result = work => result,
             };
-            {
-                let mut attempts = lock(&self.inner.attempts);
+
+            // Publish the attempt state while guaranteeing this task still owns
+            // the attempt, so a retiring interest cannot race the status update.
+            let interest = {
+                let attempts = lock(&self.inner.attempts);
                 if !attempts
                     .get(&peer)
                     .is_some_and(|current| Arc::ptr_eq(current, &attempt))
                 {
                     return;
                 }
-                attempt.outcome.send_replace(Some(result.clone()));
-                if let Err(error) = &result {
-                    if let DeviceSessionError::VersionIncompatible {
-                        local_version,
-                        remote_version,
-                    } = error
-                    {
-                        self.set_version_incompatible(
-                            peer,
-                            addr.id,
-                            *local_version,
-                            *remote_version,
-                        );
-                    } else {
-                        self.set_peer_state(
-                            peer,
-                            addr.id,
-                            DeviceSessionState::NotConnected,
-                            Some(error.to_string()),
-                            false,
-                        );
-                    }
-                }
-                if attempt.interest.load(Ordering::SeqCst) == 0 {
-                    attempts.remove(&peer);
-                    return;
+                attempt.interest.load(Ordering::SeqCst)
+            };
+            if let Err(error) = &result {
+                if let DeviceSessionError::VersionIncompatible {
+                    local_version,
+                    remote_version,
+                } = error
+                {
+                    self.set_version_incompatible(peer, addr.id, *local_version, *remote_version);
+                } else {
+                    self.set_peer_state(
+                        peer,
+                        addr.id,
+                        DeviceSessionState::NotConnected,
+                        Some(error.to_string()),
+                        false,
+                    );
                 }
             }
             tracing::info!(peer = %hex::encode(peer), elapsed_ms = started.elapsed().as_millis(), success = result.is_ok(), "Device Session admission completed");
-            let Ok(session) = result else {
+            if interest == 0 {
+                attempt.outcome.send_replace(Some(result));
+                let mut attempts = lock(&self.inner.attempts);
+                if attempts
+                    .get(&peer)
+                    .is_some_and(|current| Arc::ptr_eq(current, &attempt))
+                {
+                    attempts.remove(&peer);
+                }
                 return;
-            };
-            // A retained viewer supplies demand across individual RPC deadlines
-            // and transport loss. Only this task schedules connection recovery.
-            tokio::select! {
-                _ = attempt.cancellation.cancelled() => return,
-                _ = session.connection.closed() => {},
             }
-            attempt.outcome.send_replace(None);
+            match result {
+                Ok(session) => {
+                    attempt.retry_count.store(0, Ordering::SeqCst);
+                    attempt.outcome.send_replace(Some(Ok(session.clone())));
+                    // A retained viewer supplies demand across individual RPC
+                    // deadlines and transport loss. Only this task schedules
+                    // connection recovery.
+                    tokio::select! {
+                        _ = attempt.cancellation.cancelled() => return,
+                        _ = session.connection.closed() => {},
+                    }
+                    attempt.outcome.send_replace(None);
+                    self.set_peer_state(
+                        peer,
+                        addr.id,
+                        DeviceSessionState::NotConnected,
+                        None,
+                        false,
+                    );
+                    // Reconnect in the background without flashing `connecting`.
+                    announce_connecting = attempt.take_user_retry();
+                }
+                Err(error) => {
+                    if !is_retryable_session_error(&error) {
+                        // Trust / version incompatible: stop until a relevant
+                        // state change recreates the attempt.
+                        attempt.outcome.send_replace(Some(Err(error)));
+                        return;
+                    }
+                    match attempt.retry_policy() {
+                        PresenceRetryPolicy::StopAfterInitialFailure => {
+                            attempt.outcome.send_replace(Some(Err(error)));
+                            stopped_after_failure = true;
+                        }
+                        PresenceRetryPolicy::KeepRetrying => {
+                            attempt.outcome.send_replace(None);
+                            let delay = self.next_presence_retry_delay(&attempt);
+                            let retry_at_ms = now_ms().saturating_add(delay.as_millis() as u64);
+                            attempt.set_next_retry_at(retry_at_ms);
+                            self.record_next_retry_at(peer, addr.id, retry_at_ms);
+                            tracing::info!(peer = %hex::encode(peer), delay_ms = delay.as_millis(), "Device Session Presence retry scheduled");
+                            if !self.wait_attempt(&attempt, delay).await {
+                                return;
+                            }
+                            if attempt.take_user_retry() {
+                                announce_connecting = true;
+                            }
+                            // Re-resolve so network changes and re-pairing are
+                            // picked up before the next background dial.
+                            if let Ok(resolved) = self.peer_addr(peer).await {
+                                attempt.set_addr(resolved);
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn attempt_is_current(&self, peer: DeviceId, attempt: &Arc<SessionAttempt>) -> bool {
+        lock(&self.inner.attempts)
+            .get(&peer)
+            .is_some_and(|current| Arc::ptr_eq(current, attempt))
+    }
+
+    /// Sleeps for `delay`, returning `false` when the attempt was cancelled.
+    async fn wait_attempt(&self, attempt: &Arc<SessionAttempt>, delay: Duration) -> bool {
+        let sleep = tokio::time::sleep(delay);
+        tokio::pin!(sleep);
+        tokio::select! {
+            biased;
+            _ = attempt.cancellation.cancelled() => false,
+            _ = attempt.retry_notify.notified() => true,
+            _ = &mut sleep => true,
+        }
+    }
+
+    fn next_presence_retry_delay(&self, attempt: &Arc<SessionAttempt>) -> Duration {
+        let exponent = attempt.retry_count.fetch_add(1, Ordering::SeqCst).min(20);
+        let base_ms = self.inner.config.presence_retry_base.as_millis().max(1) as u64;
+        let max_ms = self.inner.config.presence_retry_max.as_millis().max(1) as u64;
+        let capped_ms = base_ms.saturating_mul(1u64 << exponent).min(max_ms).max(1);
+        // Half-to-full jitter keeps co-located Devices from retrying in lockstep.
+        let jitter = 0.5 + rand::random::<f64>() * 0.5;
+        Duration::from_millis(((capped_ms as f64) * jitter).max(1.0) as u64)
+    }
+
+    fn record_reconnect_attempt(&self, peer: DeviceId) {
+        let now = now_ms();
+        let mut statuses = lock(&self.inner.peer_status);
+        if let Some(status) = statuses.get_mut(&peer) {
+            status.reconnects += 1;
+            status.last_reconnect_at_ms = Some(now);
+        }
+    }
+
+    fn record_next_retry_at(&self, peer: DeviceId, endpoint_id: EndpointId, at_ms: u64) {
+        let mut statuses = lock(&self.inner.peer_status);
+        if let Some(status) = statuses.get_mut(&peer) {
+            status.endpoint_id = endpoint_id;
+            status.next_retry_at_ms = Some(at_ms);
+        }
+    }
+
+    fn clear_next_retry_at(&self, peer: DeviceId) {
+        let mut statuses = lock(&self.inner.peer_status);
+        if let Some(status) = statuses.get_mut(&peer) {
+            status.next_retry_at_ms = None;
         }
     }
 
@@ -2457,6 +2839,7 @@ impl DeviceSessionManager {
             reconnects: 0,
             state_changed_at_ms: now,
             last_reconnect_at_ms: None,
+            next_retry_at_ms: None,
             version_incompatible: None,
             last_error: None,
         });
@@ -2466,6 +2849,7 @@ impl DeviceSessionManager {
         }
         status.state = state;
         status.last_error = last_error;
+        status.next_retry_at_ms = None;
         if increment_reconnects {
             status.reconnects += 1;
             status.last_reconnect_at_ms = Some(now);
@@ -2503,6 +2887,7 @@ impl DeviceSessionManager {
             reconnects: 0,
             state_changed_at_ms: now,
             last_reconnect_at_ms: None,
+            next_retry_at_ms: None,
             version_incompatible: None,
             last_error: None,
         });
@@ -2513,6 +2898,7 @@ impl DeviceSessionManager {
         status.state = DeviceSessionState::NotConnected;
         status.version_incompatible = Some((local_version, remote_version));
         status.last_error = Some(error.to_string());
+        status.next_retry_at_ms = None;
         drop(statuses);
         if previous_state != DeviceSessionState::NotConnected {
             self.notify_connectivity_changed();
@@ -2523,6 +2909,18 @@ impl DeviceSessionManager {
         let next = self.inner.connectivity_revision.borrow().wrapping_add(1);
         self.inner.connectivity_revision.send_replace(next);
     }
+}
+
+/// Errors that a background Presence retry may safely retry. Trust and version
+/// incompatibility deliberately stop retrying until a relevant state change.
+fn is_retryable_session_error(error: &DeviceSessionError) -> bool {
+    matches!(
+        error,
+        DeviceSessionError::Connect(_)
+            | DeviceSessionError::Io(_)
+            | DeviceSessionError::Timeout { .. }
+            | DeviceSessionError::Closed(_)
+    )
 }
 
 fn connectivity_state_for(

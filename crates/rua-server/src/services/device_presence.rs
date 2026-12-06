@@ -4,9 +4,11 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rua_device_network::{DeviceSessionInterest, DeviceSessionManager};
+use rua_device_network::{
+    DeviceConnectivityState, DeviceSessionInterest, DeviceSessionManager, PresenceRetryPolicy,
+};
 use rua_sync::identity::DeviceIdentity;
-use rua_sync::power_policy::SyncRuntimeHostProfile;
+use rua_sync::power_policy::{LoadedSyncPowerPolicy, SyncPowerPolicyMode, SyncRuntimeHostProfile};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
@@ -133,7 +135,17 @@ impl DevicePresenceService {
     }
 
     pub async fn set_global_presence(&self, active: bool) {
-        self.global_presence.store(active, Ordering::SeqCst);
+        let was_active = self.global_presence.swap(active, Ordering::SeqCst);
+        if active && !was_active {
+            // Foreground resume / Power Saver exit restarts failed Devices
+            // without waiting for the next periodic reconcile.
+            self.retry_interested_peers(None).await;
+        }
+    }
+
+    /// Restart failed Presence attempts after a host network change.
+    pub async fn on_network_change(&self) {
+        self.retry_interested_peers(None).await;
     }
 
     /// Creates or refreshes one idempotent UI Demand Lease.
@@ -171,14 +183,21 @@ impl DevicePresenceService {
             device_ids: accepted.clone(),
             expires_at_ms,
         };
-        self.leases.lock().await.insert(
-            lease_id.to_string(),
-            PresenceLease {
-                reason,
-                device_ids: accepted,
-                expires_at_ms,
-            },
-        );
+        let lease = PresenceLease {
+            reason,
+            device_ids: accepted.clone(),
+            expires_at_ms,
+        };
+        let previous = self.leases.lock().await.insert(lease_id.to_string(), lease);
+        let demand_changed = previous
+            .as_ref()
+            .map(|previous| previous.device_ids != accepted)
+            .unwrap_or(true);
+        if demand_changed && !accepted.is_empty() {
+            // A new or widened UI lease restarts Devices that Power Saver
+            // stopped after an initial failure.
+            self.retry_interested_peers(Some(&accepted)).await;
+        }
         Ok(view)
     }
 
@@ -212,15 +231,7 @@ impl DevicePresenceService {
             let mut interests = self.interests.lock().await;
             interests.retain(|peer, _| desired.contains(peer));
         }
-        let missing = {
-            let interests = self.interests.lock().await;
-            desired
-                .iter()
-                .filter(|peer| !interests.contains_key(*peer))
-                .cloned()
-                .collect::<Vec<_>>()
-        };
-        if missing.is_empty() {
+        if desired.is_empty() {
             self.clear_error_if_settled();
             return;
         }
@@ -229,8 +240,12 @@ impl DevicePresenceService {
             self.record_error("Device Network Runtime is unavailable".to_string());
             return;
         };
-        for peer in missing {
-            match manager.retain_peer(&peer).await {
+        for peer in desired {
+            // The desired set knows the demand source: Global Presence alone
+            // under Power Saver stops after the first failure, while any UI
+            // lease keeps retrying.
+            let policy = self.retry_policy_for(&peer);
+            match manager.retain_peer_with_policy(&peer, policy).await {
                 Ok(interest) => {
                     // Demand may have been released (lease DELETE, Global
                     // Presence off, sync disabled) while the peer address was
@@ -243,7 +258,15 @@ impl DevicePresenceService {
                         drop(interest);
                         continue;
                     }
-                    self.interests.lock().await.insert(peer, interest);
+                    let mut interests = self.interests.lock().await;
+                    if let std::collections::hash_map::Entry::Vacant(entry) = interests.entry(peer)
+                    {
+                        entry.insert(interest);
+                    } else {
+                        // Existing demand: the acquire above hot-swapped the
+                        // retry policy and address; release the extra count.
+                        drop(interest);
+                    }
                 }
                 Err(error) => {
                     self.retain_failures.fetch_add(1, Ordering::SeqCst);
@@ -254,6 +277,63 @@ impl DevicePresenceService {
             }
         }
         self.clear_error_if_settled();
+    }
+
+    /// Effective Power Saver means background demand must not keep dialing a
+    /// Device that is unreachable.
+    fn effective_power_saver(&self) -> bool {
+        LoadedSyncPowerPolicy::load(&self.data_dir, self.profile)
+            .map(|loaded| loaded.effective_policy.mode == SyncPowerPolicyMode::PowerSaver)
+            .unwrap_or(false)
+    }
+
+    fn has_active_lease_for(&self, peer: &str) -> bool {
+        let now = now_ms();
+        self.leases
+            .try_lock()
+            .map(|leases| {
+                leases.values().any(|lease| {
+                    lease.expires_at_ms > now && lease.device_ids.iter().any(|id| id == peer)
+                })
+            })
+            .unwrap_or(false)
+    }
+
+    fn retry_policy_for(&self, peer: &str) -> PresenceRetryPolicy {
+        if self.effective_power_saver() && !self.has_active_lease_for(peer) {
+            PresenceRetryPolicy::StopAfterInitialFailure
+        } else {
+            PresenceRetryPolicy::KeepRetrying
+        }
+    }
+
+    /// Explicitly retry retained, still-desired Devices that are not connected.
+    /// `only` limits the pass to peers touched by a new UI lease.
+    async fn retry_interested_peers(&self, only: Option<&[String]>) {
+        let Some(manager) = self.session_manager().await else {
+            return;
+        };
+        let desired = self.desired_peers().unwrap_or_default();
+        let peers = {
+            let interests = self.interests.lock().await;
+            interests
+                .keys()
+                .filter(|peer| desired.iter().any(|desired| desired == *peer))
+                .filter(|peer| only.is_none_or(|only| only.contains(peer)))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        for peer in peers {
+            if matches!(
+                manager.connectivity_state(&peer),
+                Ok(DeviceConnectivityState::Connected)
+            ) {
+                continue;
+            }
+            if let Err(error) = manager.retry_peer(&peer).await {
+                tracing::debug!(peer = %peer, error = %error, "Device Presence retry skipped");
+            }
+        }
     }
 
     /// Releases every retained interest and UI lease; pending establishment is
