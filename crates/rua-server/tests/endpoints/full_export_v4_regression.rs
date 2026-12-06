@@ -40,6 +40,20 @@ fn seed_sync_identity_with_network(tmp: &TempDir, network: &rua_sync::identity::
     rua_sync::identity::NetworkSecret::from_bytes(&network.to_bytes())
         .save(&sync_dir)
         .expect("network secret");
+    // Pairing in production hands the epoch key to the joining Device through a
+    // sealed grant. The fixture seeds that shared ring directly so two Devices
+    // on the same network derive the same SyncKey instead of each generating a
+    // random root Content Key at bind time.
+    rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir)
+        .write_content_key_ring(&fixture_content_key_ring())
+        .expect("shared content key ring");
+}
+
+fn fixture_content_key_ring() -> rua_sync::network_epoch::ContentKeyRing {
+    rua_sync::network_epoch::ContentKeyRing::single(
+        rua_sync::network_epoch::ROOT_EPOCH,
+        rua_sync::crypto::ContentKey::from_bytes([0x82; 32]),
+    )
 }
 
 async fn seed_portable_state(tmp: &TempDir) {
@@ -763,6 +777,8 @@ async fn ordinary_prompt_sync_acceptance_reports_canonical_visibility_latency() 
         .expect("register Device A");
     write_two_device_list(&state_a, &state_b, &addr_b);
     write_two_device_list(&state_b, &state_a, &addr_a);
+    refresh_transport_admission(&state_a).await;
+    refresh_transport_admission(&state_b).await;
 
     let prompt_id = "ordinary-acceptance.md";
     let source_path = tmp_a.path().join("prompt_library").join(prompt_id);
@@ -914,6 +930,8 @@ async fn first_sync_merges_both_frozen_views_without_republishing_remote_records
         .expect("register Device A");
     write_two_device_list(&state_a, &state_b, &addr_b);
     write_two_device_list(&state_b, &state_a, &local_endpoint_addr(&node_a));
+    refresh_transport_admission(&state_a).await;
+    refresh_transport_admission(&state_b).await;
 
     let frozen_a = sync_ops::capture_full_export_v4_bootstrap(&state_a)
         .await
@@ -1015,6 +1033,7 @@ async fn first_sync_retries_until_late_peer_runtime_is_addressable() {
         iroh::PublicKey::from_bytes(&remote_public_key).expect("Device B public key"),
     );
     write_two_device_list(&state_a, &state_b, &unresolved_b);
+    refresh_transport_admission(&state_a).await;
 
     let frozen_a = sync_ops::capture_full_export_v4_bootstrap(&state_a)
         .await
@@ -1041,6 +1060,8 @@ async fn first_sync_retries_until_late_peer_runtime_is_addressable() {
         let addr_b = local_endpoint_addr(&node_b);
         write_two_device_list(&late_state_a, &late_state_b, &addr_b);
         write_two_device_list(&late_state_b, &late_state_a, &addr_a);
+        refresh_transport_admission(&late_state_a).await;
+        refresh_transport_admission(&late_state_b).await;
         node_b
             .register_peer(addr_a)
             .await
@@ -1154,6 +1175,8 @@ async fn network_merge_exports_loser_state_captured_before_namespace_switch() {
         .expect("register winner");
     write_two_device_list(&winner, &loser, &loser_addr);
     write_two_device_list(&loser, &winner, &winner_addr);
+    refresh_transport_admission(&winner).await;
+    refresh_transport_admission(&loser).await;
 
     assert!(sync_ops::publish_full_export_snapshot(&winner, frozen_winner).await);
     assert!(sync_ops::publish_full_export_snapshot(&loser, frozen_loser).await);
@@ -1271,6 +1294,29 @@ fn local_endpoint_addr(node: &rua_sync::endpoint::SyncNode) -> iroh::EndpointAdd
 fn nearest_rank(values: &[u64], percentile: usize) -> u64 {
     let rank = values.len().saturating_mul(percentile).saturating_add(99) / 100;
     values[rank.saturating_sub(1).min(values.len() - 1)]
+}
+
+/// Realign a bound runtime's cached transport admission with the persisted
+/// paired Device List.
+///
+/// `SyncNode::bind` snapshots the accepted peer set, so a fixture that binds
+/// before writing the two-Device list must refresh the cache or the peer's
+/// blob-transport connections are rejected.
+async fn refresh_transport_admission(state: &AppState) {
+    let Some(node) = state.sync_node.lock().await.as_ref().cloned() else {
+        return;
+    };
+    let list = rua_sync::control_store::SyncControlStore::from_data_dir(&state.rua_root)
+        .read_device_list()
+        .expect("read paired Device List");
+    node.network_runtime()
+        .transport_admission()
+        .replace_members(
+            list.public_keys()
+                .into_iter()
+                .filter_map(|key| iroh::EndpointId::from_bytes(&key).ok())
+                .chain(std::iter::once(node.node_id())),
+        );
 }
 
 fn write_two_device_list(local: &AppState, remote: &AppState, remote_addr: &iroh::EndpointAddr) {
