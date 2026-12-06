@@ -45,6 +45,7 @@ pub fn router() -> Router<AppState> {
         .route("/sync/conflicts/resolve", post(resolve_conflict))
         .route("/sync/enable", post(enable_sync))
         .route("/sync/network/create", post(create_sync_network))
+        .route("/sync/network/reset", post(reset_sync_network))
         .route("/sync/disable", post(disable_sync))
         .route("/sync/config", get(get_sync_config))
         .route("/sync/status", get(get_sync_status))
@@ -1531,15 +1532,299 @@ async fn create_sync_network(state: axum::extract::State<AppState>, body: Bytes)
 }
 
 #[derive(Serialize)]
+struct ResetNetworkResponse {
+    reset: bool,
+    enabled: bool,
+    namespace_id: String,
+    active_epoch: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    device_group: Option<DeviceGroupInfo>,
+    epoch_publication_status: String,
+    full_export_exported: bool,
+}
+
+/// Reset the whole device group.
+///
+/// Reuses the `disable_sync` teardown (stop syncing, remove the old namespace
+/// and every old key, keep domain data and the local Device row), then builds a
+/// brand-new namespace, credential, epoch-1 chain, and Content Key ring for
+/// this Device and re-exports the current state into it.
+async fn reset_sync_network(state: axum::extract::State<AppState>, body: Bytes) -> Response {
+    let _control = state.sync_control_lock.lock().await;
+    if let Some(r) = require_sync_enabled(&state) {
+        return r;
+    }
+
+    let request = match serde_json::from_slice::<CreateNetworkRequest>(&body) {
+        Ok(request) => request,
+        Err(error) => {
+            return error_response(
+                StatusCode::BAD_REQUEST,
+                "invalid_reset_request",
+                format!("invalid device group credential: {error}"),
+            )
+        }
+    };
+
+    let device = match state
+        .sync_device
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().cloned())
+    {
+        Some(device) => device,
+        None => match rua_sync::identity::DeviceIdentity::generate_or_load(&state.rua_root) {
+            Ok(device) => Arc::new(device),
+            Err(error) => {
+                return error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "device_identity_failed",
+                    format!("failed to load device identity: {error}"),
+                )
+            }
+        },
+    };
+
+    // Derive the new Recovery key before touching any persisted state, so a
+    // weak or mismatched password cannot destroy the current network.
+    let created_at_ms = now_ms();
+    let prepared = tokio::task::spawn_blocking(move || {
+        rua_sync::network_reset::prepare_device_group_reset(
+            &device,
+            &request.group_name,
+            &request.password,
+            &request.password_confirm,
+            rua_sync::device_group_credential::Argon2KdfParams::recommended(),
+            created_at_ms,
+        )
+    })
+    .await;
+    let prepared = match prepared {
+        Ok(Ok(prepared)) => prepared,
+        Ok(Err(rua_sync::network_reset::ResetError::Credential(error))) => {
+            return credential_error_response(&error)
+        }
+        Ok(Err(error)) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "reset_preparation_failed",
+                error.to_string(),
+            )
+        }
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "credential_derivation_failed",
+                format!("failed to derive device group credential: {error}"),
+            )
+        }
+    };
+
+    // Same teardown as disabling sync: publish the local removal to the old
+    // group, stop the runtime, and delete the old namespace, secret, chain,
+    // and Content Key ring. Domain data is never touched.
+    if let Err(error) = disable_sync_impl(&state, true).await {
+        return ApiError::Internal(error).into_response();
+    }
+
+    let reset_epoch = prepared
+        .chain
+        .active_epoch()
+        .unwrap_or(rua_sync::network_epoch::ROOT_EPOCH);
+    let sync_dir = state.rua_root.join("sync");
+    if let Err(error) = std::fs::create_dir_all(&sync_dir) {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "reset_sync_dir_failed",
+            format!("failed to create sync directory: {error}"),
+        );
+    }
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    let ns = prepared.namespace_secret;
+    if let Err(error) = ns.save(&sync_dir) {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "save_network_secret_failed",
+            format!("failed to save new network secret: {error}"),
+        );
+    }
+    for (label, result) in [
+        (
+            "device group",
+            store.write_device_group(&prepared.device_group),
+        ),
+        ("epoch chain", store.write_epoch_chain(&prepared.chain)),
+        ("content key ring", store.write_content_key_ring(&prepared.ring)),
+    ] {
+        if let Err(error) = result {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "reset_state_write_failed",
+                format!("failed to write new {label}: {error}"),
+            );
+        }
+    }
+
+    // The reset Device is the only member, so make sure its Device List row
+    // exists even when the old projection was absent.
+    let local_device_id = {
+        let device = state
+            .sync_device
+            .read()
+            .ok()
+            .and_then(|guard| guard.as_ref().cloned());
+        device.map(|device| device.device_id_short())
+    };
+    if let Some(local_device_id) = local_device_id {
+        let mut device_list = store.read_device_list().unwrap_or_default();
+        if !device_list.contains_device(&local_device_id) {
+            let device = state
+                .sync_device
+                .read()
+                .ok()
+                .and_then(|guard| guard.as_ref().cloned());
+            if let Some(device) = device {
+                device_list.add_device(rua_sync::device_list::DeviceEntry {
+                    device_id: local_device_id,
+                    public_key: *device.public_key().as_bytes(),
+                    label: std::env::consts::OS.to_string(),
+                    friendly_name: rua_sync::device_list::default_friendly_name(
+                        std::env::consts::OS,
+                        device.public_key().as_bytes(),
+                    ),
+                    added_at_ms: created_at_ms,
+                    last_seen_ms: 0,
+                    direct_addrs: Vec::new(),
+                });
+                if let Err(error) = store.write_device_list(&device_list) {
+                    tracing::warn!(%error, "[sync] failed to seed the reset Device List row");
+                }
+            }
+        }
+    }
+
+    if let Err(error) = state
+        .sidecar_store
+        .reopen()
+        .and_then(|()| state.inbound_inbox.reopen())
+    {
+        let _ = state.sidecar_store.close();
+        let _ = state.inbound_inbox.close();
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "open_sync_state_failed",
+            format!("failed to open sync state: {error}"),
+        );
+    }
+
+    let command_handler = match state.device_command_handler() {
+        Some(handler) => handler,
+        None => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "device_command_handler_unavailable",
+                "local Device identity is unavailable".to_string(),
+            )
+        }
+    };
+    let device = state
+        .sync_device
+        .read()
+        .ok()
+        .and_then(|guard| guard.as_ref().cloned());
+    let Some(device) = device else {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "device_identity_failed",
+            "local Device identity is unavailable".to_string(),
+        );
+    };
+    match rua_sync::endpoint::SyncNode::bind_with_command_handler(
+        &sync_dir,
+        ns.namespace_secret(),
+        &device,
+        None,
+        command_handler,
+    )
+    .await
+    {
+        Ok(node) => state.install_sync_node(node).await,
+        Err(error) => {
+            return error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "sync_node_bind_failed",
+                format!("SyncNode bind failed: {error}"),
+            )
+        }
+    }
+
+    let namespace_id = hex::encode(ns.namespace_id().as_bytes());
+    *state.sync_network_secret.write().unwrap() = Some(Arc::new(ns));
+    state.sync_enabled.store(true, Ordering::SeqCst);
+    if let Err(error) = store.write_enabled(true) {
+        return error_response(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "persist_enabled_failed",
+            format!("failed to persist enabled sync state: {error}"),
+        );
+    }
+    if let Err(error) = state.ensure_sync_runtime_active().await {
+        return sync_runtime_error_response(error);
+    }
+    state.device_presence.reconcile().await;
+
+    // Publish epoch 1 first so a Device that joins during the export can
+    // already verify the chain and open the export's Content Key.
+    let epoch_publication_status = match prepared.chain.active() {
+        Ok(manifest) => {
+            let publication = crate::sync_publication::publish_epoch_manifest(&state, manifest).await;
+            format!("{:?}", publication.status)
+        }
+        Err(error) => {
+            tracing::warn!(%error, "[sync] reset epoch has no active manifest");
+            "missing_manifest".to_string()
+        }
+    };
+    let full_export_exported = crate::services::sync_ops::publish_reset_full_export(&state).await;
+
+    (
+        StatusCode::OK,
+        Json(ResetNetworkResponse {
+            reset: true,
+            enabled: true,
+            namespace_id,
+            active_epoch: reset_epoch,
+            device_group: Some(DeviceGroupInfo::from_metadata(
+                &prepared.device_group,
+                reset_epoch,
+            )),
+            epoch_publication_status,
+            full_export_exported,
+        }),
+    )
+        .into_response()
+}
+
+#[derive(Serialize)]
 struct DisableResponse {
     enabled: bool,
 }
 
 async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
+    let _control = state.sync_control_lock.lock().await;
     match disable_sync_impl(&state, true).await {
         Ok(()) => (StatusCode::OK, Json(DisableResponse { enabled: false })).into_response(),
         Err(error) => ApiError::Internal(error).into_response(),
     }
+}
+
+/// Tear local sync down without publishing a self-removal fact.
+///
+/// Used when the Device already left the group by appending an epoch that
+/// omits itself, and when it discovers it was removed.
+pub async fn disable_sync_without_self_removal(state: &AppState) -> Result<(), String> {
+    let _control = state.sync_control_lock.lock().await;
+    disable_sync_impl(state, false).await
 }
 
 /// Reuse the `disable_sync` flow for a Device that discovered it was removed
@@ -1547,13 +1832,16 @@ async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
 /// the local Device in the Device List. No self-removal fact is published,
 /// because the removed Device is no longer a member.
 pub async fn disable_sync_after_local_removal(state: &AppState) {
+    let _control = state.sync_control_lock.lock().await;
     if let Err(error) = disable_sync_impl(state, false).await {
         tracing::warn!(%error, "[sync] disable after local Device removal failed");
     }
 }
 
+/// Tear down local sync state. The caller must hold `sync_control_lock`; this
+/// function no longer acquires it so reset can run the teardown while holding
+/// the same lock for the whole replacement flow.
 async fn disable_sync_impl(state: &AppState, publish_self_removal: bool) -> Result<(), String> {
-    let _control = state.sync_control_lock.lock().await;
     let sync_dir = state.rua_root.join("sync");
 
     if publish_self_removal && state.sync_enabled.load(Ordering::SeqCst) {

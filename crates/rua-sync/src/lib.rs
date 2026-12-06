@@ -23,6 +23,7 @@ pub mod merge;
 pub mod merge_store;
 pub mod network_epoch;
 pub mod network_merge;
+pub mod network_reset;
 pub mod opaque_replica_log;
 pub mod pairing;
 pub mod pairing_orchestrator;

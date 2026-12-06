@@ -131,6 +131,30 @@ async fn capture_full_export_v4_with_context(
     Some(FullExportSnapshot { scope, changes })
 }
 
+/// Re-export the current domain state into a freshly reset namespace.
+///
+/// Reset keeps the local conversations, Agents, and memory; only the sync
+/// pipeline changes. The snapshot is captured under the new active epoch's
+/// Content Key and published to the new namespace.
+pub async fn publish_reset_full_export(state: &crate::state::AppState) -> bool {
+    let bound = match state.bound_sync_network().await {
+        Ok(bound) => bound,
+        Err(error) => {
+            warn!(%error, "[sync-v4] reset export skipped: bound sync network unavailable");
+            return false;
+        }
+    };
+    let (blobs_store, _) = bound.blob_context();
+    let network_secret = std::sync::Arc::clone(bound.network_secret());
+    drop(bound);
+    let Some(snapshot) =
+        capture_full_export_v4_bootstrap_for_network(state, blobs_store, &network_secret).await
+    else {
+        return false;
+    };
+    publish_full_export_snapshot(state, snapshot).await
+}
+
 pub async fn publish_full_export_snapshot(
     state: &crate::state::AppState,
     snapshot: FullExportSnapshot,

@@ -545,3 +545,207 @@ fn device_list_rows_are_pruned_to_the_epoch_members() {
         vec![1, 2]
     );
 }
+
+fn credentialed_chain(
+    local: &DeviceIdentity,
+    peer: &DeviceIdentity,
+    password: &str,
+) -> (
+    EpochChain,
+    ContentKeyRing,
+    rua_sync::device_group_credential::DeviceGroupMetadata,
+) {
+    use rua_sync::device_group_credential::validate_new_credential_with_salt;
+
+    let validated = validate_new_credential_with_salt("Test Group", password, password, kdf(), [7u8; 16])
+        .expect("valid credential");
+    let mut root = NetworkEpochManifest::root(
+        member(local),
+        validated.recovery_public_key(),
+        hex::encode(validated.salt),
+        validated.kdf,
+    );
+    root.sign(
+        EpochSigner::Device(local.device_id_short()),
+        &local.signing_key(),
+    )
+    .unwrap();
+    root.sign(EpochSigner::Recovery, &validated.recovery_signing_key)
+        .unwrap();
+
+    let mut second = second_epoch_with_grants(&root, vec![member(local), member(peer)], local);
+    second
+        .sign(
+            EpochSigner::Device(local.device_id_short()),
+            &local.signing_key(),
+        )
+        .unwrap();
+    second
+        .sign(EpochSigner::Recovery, &validated.recovery_signing_key)
+        .unwrap();
+
+    let mut chain = EpochChain::new(root);
+    chain.push(second).unwrap();
+    let mut ring = ContentKeyRing::generate_root();
+    ring.advance(2, ContentKey::from_bytes([21u8; 32])).unwrap();
+    (chain, ring, validated.metadata(1))
+}
+
+#[test]
+fn leaving_device_appends_an_epoch_it_is_not_a_member_of() {
+    use rua_sync::network_reset::plan_leave_group;
+
+    let local = DeviceIdentity::generate();
+    let peer = DeviceIdentity::generate();
+    let password = "correct horse battery staple";
+    let (chain, ring, group) = credentialed_chain(&local, &peer, password);
+
+    let leaving = plan_leave_group(&chain, &ring, &local, &group, password).expect("leave group");
+
+    assert_eq!(leaving.active_epoch(), 3);
+    let manifest = leaving.active_manifest().expect("active manifest");
+    assert_eq!(manifest.members, vec![member(&peer)]);
+    assert!(
+        manifest.grant_for(&local.device_id_short()).is_none(),
+        "the leaving Device must receive no grant"
+    );
+    let grant = manifest
+        .grant_for(&peer.device_id_short())
+        .expect("remaining member grant");
+    let remaining_key = grant
+        .open(peer.device_id_short(), &peer.x25519_secret())
+        .expect("remaining member opens the new Content Key");
+
+    verify_chain(&leaving.chain.manifests).expect("leave chain verifies from root");
+
+    // The leaving Device has no new key: its local ring is untouched.
+    assert_eq!(ring.active_epoch(), 2);
+    assert!(
+        ring.key_for_epoch(3).is_none(),
+        "leaving Device must not retain the new Content Key"
+    );
+
+    // Remaining members adopt the new epoch and receive the key.
+    let adoption = adopt_epoch_state(&peer, leaving.chain.manifests.clone(), Some(&chain), Some(&ring))
+        .expect("remaining member adopts");
+    match adoption {
+        EpochAdoption::Adopted { ring, .. } => {
+            assert_eq!(ring.active_content_key(), Some(&remaining_key));
+        }
+        other => panic!("expected Adopted, got {other:?}"),
+    }
+}
+
+#[test]
+fn leaving_requires_the_device_group_password() {
+    use rua_sync::network_reset::{plan_leave_group, LeaveError};
+
+    let local = DeviceIdentity::generate();
+    let peer = DeviceIdentity::generate();
+    let password = "correct horse battery staple";
+    let (chain, ring, group) = credentialed_chain(&local, &peer, password);
+
+    let err = plan_leave_group(&chain, &ring, &local, &group, "definitely not the password")
+        .expect_err("wrong password must not rotate");
+    assert!(matches!(err, LeaveError::WrongPassword));
+    assert_eq!(chain.active_epoch().unwrap(), 2);
+}
+
+#[test]
+fn leaving_a_single_member_group_is_refused() {
+    use rua_sync::network_reset::{plan_leave_group, LeaveError};
+
+    let local = DeviceIdentity::generate();
+    let password = "correct horse battery staple";
+    use rua_sync::device_group_credential::validate_new_credential_with_salt;
+
+    let validated = validate_new_credential_with_salt("Test Group", password, password, kdf(), [7u8; 16])
+        .expect("valid credential");
+    let group = validated.metadata(1);
+    let mut root = NetworkEpochManifest::root(
+        member(&local),
+        validated.recovery_public_key(),
+        hex::encode(validated.salt),
+        validated.kdf,
+    );
+    root.sign(
+        EpochSigner::Device(local.device_id_short()),
+        &local.signing_key(),
+    )
+    .unwrap();
+    root.sign(EpochSigner::Recovery, &validated.recovery_signing_key)
+        .unwrap();
+    let chain = EpochChain::new(root);
+    let ring = ContentKeyRing::generate_root();
+
+    let err = plan_leave_group(&chain, &ring, &local, &group, password)
+        .expect_err("cannot leave a one-member group");
+    assert!(matches!(err, LeaveError::LastMember));
+}
+
+#[test]
+fn reset_builds_a_new_root_the_old_password_cannot_sign() {
+    use rua_sync::device_group_credential::{
+        derive_recovery_signing_key, validate_new_credential_with_salt,
+    };
+    use rua_sync::network_epoch::ROOT_EPOCH;
+    use rua_sync::network_reset::prepare_device_group_reset;
+
+    let local = DeviceIdentity::generate();
+    let old_password = "correct horse battery staple";
+    let old = validate_new_credential_with_salt(
+        "Old Group",
+        old_password,
+        old_password,
+        kdf(),
+        [8u8; 16],
+    )
+    .unwrap();
+
+    let new_password = "a brand new group passphrase with several words";
+    let reset = prepare_device_group_reset(
+        &local,
+        "New Group",
+        new_password,
+        new_password,
+        kdf(),
+        42,
+    )
+    .expect("prepare reset");
+
+    assert_eq!(reset.active_epoch(), ROOT_EPOCH);
+    assert_eq!(reset.chain.active_epoch().unwrap(), ROOT_EPOCH);
+    reset.chain.verify().expect("reset chain verifies from root");
+    assert!(reset.ring.key_for_epoch(ROOT_EPOCH).is_some());
+    assert_eq!(reset.ring.active_epoch(), ROOT_EPOCH);
+    assert_eq!(reset.device_group.group_name, "New Group");
+    assert_eq!(reset.device_group.created_at_ms, 42);
+    assert_ne!(reset.device_group.recovery_public_key, old.recovery_public_key());
+    assert_ne!(reset.short_network_id(), old.short_network_id());
+
+    // The old password derives the old Recovery key, which cannot sign the new
+    // root: verification rejects any signature made with it.
+    let old_recovery =
+        derive_recovery_signing_key(old_password, &old.salt, &old.kdf).unwrap();
+    let mut forged_root = reset.chain.active().unwrap().clone();
+    assert!(forged_root
+        .sign(EpochSigner::Recovery, &old_recovery)
+        .is_err());
+}
+
+#[test]
+fn reset_requires_a_confirmed_strong_password() {
+    use rua_sync::network_reset::{prepare_device_group_reset, ResetError};
+
+    let local = DeviceIdentity::generate();
+    let err = prepare_device_group_reset(
+        &local,
+        "New Group",
+        "correct horse battery staple",
+        "something else entirely",
+        kdf(),
+        42,
+    )
+    .expect_err("mismatched confirmation must be refused");
+    assert!(matches!(err, ResetError::Credential(_)));
+}

@@ -2311,3 +2311,239 @@ async fn removed_device_disables_sync_but_keeps_domain_data() {
 
     owner.clear_sync_node().await;
 }
+
+// ---------------------------------------------------------------------------
+// feat-80 — reset the device group and voluntarily leave it
+// ---------------------------------------------------------------------------
+
+async fn post_json(app: &Router, uri: &str, body: serde_json::Value) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri(uri)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reset_network_rebuilds_the_group_root_and_keeps_domain_data() {
+    use rua_sync::device_group_credential::derive_recovery_signing_key;
+    use rua_sync::network_epoch::ROOT_EPOCH;
+
+    let (app, tmp, state) = build_sync_enabled_app();
+    let peer = DeviceIdentity::generate();
+    seed_credentialed_group(&state, &[&peer], TEST_GROUP_PASSWORD);
+    let sync_dir = tmp.path().join("sync");
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    let old_group = store
+        .read_device_group()
+        .expect("read group")
+        .expect("group");
+    let old_secret = rua_sync::identity::NetworkSecret::load(&sync_dir)
+        .expect("load secret")
+        .expect("secret")
+        .to_bytes();
+    std::fs::create_dir_all(tmp.path().join("prompt_library")).expect("prompt dir");
+    std::fs::write(
+        tmp.path().join("prompt_library/kept.md"),
+        "domain data survives a reset",
+    )
+    .expect("write domain data");
+
+    let new_password = "a brand new group passphrase with several words";
+    let resp = post_json(
+        &app,
+        "/api/sync/network/reset",
+        serde_json::json!({
+            "group_name": "Reset Group",
+            "password": new_password,
+            "password_confirm": new_password,
+        }),
+    )
+    .await;
+    let status = resp.status();
+    let body = json_body(resp).await;
+    assert_eq!(status, StatusCode::OK, "reset response: {body}");
+    assert_eq!(body["reset"], true);
+    assert_eq!(body["active_epoch"], ROOT_EPOCH);
+    assert_eq!(body["device_group"]["name"], "Reset Group");
+    assert_eq!(body["device_group"]["active_epoch"], ROOT_EPOCH);
+    assert_eq!(body["epoch_publication_status"], "Published");
+
+    let new_group = store
+        .read_device_group()
+        .expect("read group")
+        .expect("group");
+    assert_ne!(
+        new_group.recovery_public_key, old_group.recovery_public_key,
+        "reset must replace the Recovery key"
+    );
+    assert_ne!(
+        new_group.short_network_id, old_group.short_network_id,
+        "reset must produce a new short network id"
+    );
+
+    let chain = store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+    assert_eq!(chain.active_epoch().expect("epoch"), ROOT_EPOCH);
+    chain.verify().expect("reset chain verifies from root");
+    let ring = store
+        .read_content_key_ring()
+        .expect("read ring")
+        .expect("ring");
+    assert_eq!(ring.active_epoch(), ROOT_EPOCH);
+    assert!(ring.key_for_epoch(ROOT_EPOCH).is_some());
+
+    let new_secret = rua_sync::identity::NetworkSecret::load(&sync_dir)
+        .expect("load secret")
+        .expect("secret")
+        .to_bytes();
+    assert_ne!(new_secret, old_secret, "reset must create a new namespace");
+
+    // The old password derives the old Recovery key, which cannot sign the new
+    // group manifest.
+    let old_recovery = derive_recovery_signing_key(
+        TEST_GROUP_PASSWORD,
+        &old_group.salt_bytes().expect("old salt"),
+        &old_group.kdf,
+    )
+    .expect("derive old recovery");
+    assert_ne!(
+        old_recovery.verifying_key().as_bytes(),
+        &new_group.recovery_public_key
+    );
+
+    assert!(
+        state
+            .sync_enabled
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "reset leaves sync enabled for the new group"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("prompt_library/kept.md"))
+            .expect("domain data must survive"),
+        "domain data survives a reset"
+    );
+    assert!(
+        tmp.path().join("sync/iroh-docs").exists(),
+        "the new namespace replica is bound"
+    );
+
+    state.clear_sync_node().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leaving_device_publishes_an_epoch_without_itself_and_clears_local_sync() {
+    let (app, tmp, state) = build_sync_enabled_app();
+    let peer = DeviceIdentity::generate();
+    seed_credentialed_group(&state, &[&peer], TEST_GROUP_PASSWORD);
+    state
+        .ensure_device_network_runtime()
+        .await
+        .expect("start Device Network Runtime");
+    state
+        .ensure_sync_runtime_active()
+        .await
+        .expect("start Sync Runtime");
+    let sync_dir = tmp.path().join("sync");
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    assert_eq!(
+        store
+            .read_epoch_chain()
+            .expect("read chain")
+            .expect("chain")
+            .active_epoch()
+            .expect("epoch"),
+        2
+    );
+    std::fs::create_dir_all(tmp.path().join("prompt_library")).expect("prompt dir");
+    std::fs::write(
+        tmp.path().join("prompt_library/kept.md"),
+        "domain data survives leaving",
+    )
+    .expect("write domain data");
+
+    let resp = post_json(
+        &app,
+        "/api/sync/devices/leave",
+        serde_json::json!({ "password": TEST_GROUP_PASSWORD }),
+    )
+    .await;
+    let status = resp.status();
+    let body = json_body(resp).await;
+    assert_eq!(status, StatusCode::OK, "leave response: {body}");
+    assert_eq!(body["left"], true);
+    assert_eq!(body["rotated_epoch"], 3);
+    assert_eq!(body["members_remaining"], 1);
+    assert_eq!(body["epoch_publication_status"], "Published");
+
+    assert!(
+        !state
+            .sync_enabled
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "the leaving Device stops syncing"
+    );
+    assert!(
+        store.read_epoch_chain().expect("chain read").is_none(),
+        "leaving clears the local epoch chain"
+    );
+    assert!(
+        store.read_content_key_ring().expect("ring read").is_none(),
+        "leaving drops every local Content Key"
+    );
+    assert!(
+        rua_sync::identity::NetworkSecret::load(&sync_dir)
+            .expect("load secret")
+            .is_none(),
+        "leaving removes the old namespace secret"
+    );
+    assert_eq!(
+        read_device_list(tmp.path()).devices.len(),
+        1,
+        "only the local Device row survives"
+    );
+    assert_eq!(
+        std::fs::read_to_string(tmp.path().join("prompt_library/kept.md"))
+            .expect("domain data must survive"),
+        "domain data survives leaving"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_requires_the_device_group_password() {
+    let (app, tmp, state) = build_sync_enabled_app();
+    let peer = DeviceIdentity::generate();
+    seed_credentialed_group(&state, &[&peer], TEST_GROUP_PASSWORD);
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"));
+
+    let resp = post_json(
+        &app,
+        "/api/sync/devices/leave",
+        serde_json::json!({ "password": "definitely not the password" }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::FORBIDDEN);
+    assert_eq!(
+        store
+            .read_epoch_chain()
+            .expect("read chain")
+            .expect("chain")
+            .active_epoch()
+            .expect("epoch"),
+        2,
+        "a wrong password must not rotate the epoch"
+    );
+    assert!(
+        state
+            .sync_enabled
+            .load(std::sync::atomic::Ordering::SeqCst),
+        "a wrong password must not disable sync"
+    );
+}

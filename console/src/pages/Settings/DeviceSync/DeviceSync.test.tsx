@@ -37,6 +37,8 @@ const mockGetStatus = vi.fn();
 const mockGetConfig = vi.fn();
 const mockGetDiagnostics = vi.fn();
 const mockCreateNetwork = vi.fn();
+const mockResetNetwork = vi.fn();
+const mockLeaveGroup = vi.fn();
 const mockEnable = vi.fn();
 const mockDisable = vi.fn();
 const mockGetPowerPolicy = vi.fn();
@@ -64,6 +66,7 @@ vi.mock("../../../api/modules/sync", () => ({
     getStatus: () => mockGetStatus(),
     getDiagnostics: () => mockGetDiagnostics(),
     createNetwork: (request: unknown) => mockCreateNetwork(request),
+    resetNetwork: (request: unknown) => mockResetNetwork(request),
     enable: () => mockEnable(),
     disable: () => mockDisable(),
     getPowerPolicy: () => mockGetPowerPolicy(),
@@ -75,6 +78,7 @@ vi.mock("../../../api/modules/sync", () => ({
     removeDevice: (id: string, password: string) =>
       mockRemoveDevice(id, password),
     renameDevice: (id: string, name: string) => mockRenameDevice(id, name),
+    leaveGroup: (password: string) => mockLeaveGroup(password),
   },
   upsertPresenceLease: (leaseId: string, body: unknown) =>
     mockUpsertPresenceLease(leaseId, body),
@@ -242,6 +246,8 @@ describe("DeviceSyncPage", () => {
     mockGetConfig.mockReset();
     mockGetDiagnostics.mockReset();
     mockCreateNetwork.mockReset();
+    mockResetNetwork.mockReset();
+    mockLeaveGroup.mockReset();
     mockEnable.mockReset();
     mockDisable.mockReset();
     mockGetPowerPolicy.mockReset();
@@ -1216,6 +1222,84 @@ describe("DeviceSyncPage", () => {
         screen.getByRole("button", { name: "Create device group" }),
       ).toBeDisabled();
       expect(mockCreateNetwork).not.toHaveBeenCalled();
+    });
+
+    it("resets the group and requires acknowledging the new password", async () => {
+      const newPassword = "a brand new group passphrase with several words";
+      mockResetNetwork.mockResolvedValue({
+        reset: true,
+        enabled: true,
+        namespace_id: "ns-2",
+        active_epoch: 1,
+        device_group: {
+          name: "New home",
+          short_network_id: "aa11bb",
+          active_epoch: 1,
+        },
+      });
+      renderPage();
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Reset device group" }),
+      );
+      fireEvent.change(screen.getByLabelText("New group name"), {
+        target: { value: "New home" },
+      });
+      fireEvent.change(screen.getByLabelText("New group password"), {
+        target: { value: newPassword },
+      });
+      fireEvent.change(screen.getByLabelText("Confirm new password"), {
+        target: { value: newPassword },
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: "Reset and re-encrypt" }),
+      );
+
+      await waitFor(() => {
+        expect(mockResetNetwork).toHaveBeenCalledWith({
+          group_name: "New home",
+          password: newPassword,
+          password_confirm: newPassword,
+        });
+      });
+      expect(
+        (await screen.findAllByText("New home · aa11bb")).length,
+      ).toBeGreaterThan(0);
+
+      const acknowledge = screen.getByTestId("reset-acknowledge");
+      expect(acknowledge).toBeDisabled();
+      fireEvent.click(screen.getByLabelText("I have saved the new password"));
+      expect(acknowledge).not.toBeDisabled();
+    });
+
+    it("requires the password before leaving the group", async () => {
+      mockLeaveGroup.mockResolvedValue({
+        left: true,
+        rotated_epoch: 2,
+        members_remaining: 1,
+      });
+      renderPage();
+
+      fireEvent.click(
+        await screen.findByRole("button", { name: "Leave device group" }),
+      );
+      expect(
+        screen.getByRole("button", { name: "Leave group" }),
+      ).toBeDisabled();
+      expect(mockLeaveGroup).not.toHaveBeenCalled();
+
+      fireEvent.change(screen.getByLabelText("Device group password"), {
+        target: { value: "correct horse battery staple" },
+      });
+      mockGetConfig.mockResolvedValue({ enabled: false, device_group: null });
+      fireEvent.click(screen.getByRole("button", { name: "Leave group" }));
+
+      await waitFor(() => {
+        expect(mockLeaveGroup).toHaveBeenCalledWith(
+          "correct horse battery staple",
+        );
+      });
+      expect(await screen.findByTestId("disabled-overlay")).toBeInTheDocument();
     });
 
     it("creates a device group and renders it", async () => {

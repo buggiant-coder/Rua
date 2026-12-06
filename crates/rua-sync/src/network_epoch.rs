@@ -365,6 +365,37 @@ impl NetworkEpochManifest {
         Ok(())
     }
 
+    /// Sign a manifest with a Device that was a member of `parent`.
+    ///
+    /// A voluntary leave produces an epoch that no longer lists the leaving
+    /// Device, so [`Self::sign`] (which requires current membership) cannot be
+    /// used. The parent manifest is the authority for who may author the next
+    /// epoch, matching the rule [`verify_chain`] enforces.
+    pub fn sign_as_parent_member(
+        &mut self,
+        parent: &NetworkEpochManifest,
+        signer: &DeviceIdentity,
+    ) -> Result<(), EpochError> {
+        let device_id = signer.device_id_short();
+        let member = parent
+            .members
+            .iter()
+            .find(|member| member.device_id == device_id)
+            .ok_or(EpochError::UnknownDeviceSigner(device_id))?;
+        if member.ed25519_public_key != *signer.public_key().as_bytes() {
+            return Err(EpochError::SignerKeyMismatch);
+        }
+        let signature = signer.signing_key().sign(&self.signing_bytes()?).to_bytes();
+        self.signatures
+            .retain(|existing| existing.signer != EpochSigner::Device(device_id));
+        self.signatures.push(EpochSignature {
+            signer: EpochSigner::Device(device_id),
+            public_key: member.ed25519_public_key,
+            signature: SignatureBytes(signature),
+        });
+        Ok(())
+    }
+
     /// Verify member shape and the signature set independent of the parent.
     pub fn verify_signatures(&self) -> Result<(), EpochError> {
         self.verify_members()?;
@@ -477,7 +508,20 @@ pub fn verify_chain(manifests: &[NetworkEpochManifest]) -> Result<(), EpochError
 
     let mut previous: Option<&NetworkEpochManifest> = None;
     for manifest in manifests {
-        manifest.verify_signatures()?;
+        manifest.verify_members()?;
+        let signing_bytes = manifest.signing_bytes()?;
+        let recovery_ok = manifest.signatures.iter().any(|signature| {
+            signature.signer == EpochSigner::Recovery
+                && signature.public_key == manifest.recovery_public_key
+                && verify_signature(
+                    &manifest.recovery_public_key,
+                    &signing_bytes,
+                    &signature.signature,
+                )
+        });
+        if !recovery_ok {
+            return Err(EpochError::MissingRecoverySignature);
+        }
 
         if let Some(parent) = previous {
             let expected = parent
@@ -510,7 +554,6 @@ pub fn verify_chain(manifests: &[NetworkEpochManifest]) -> Result<(), EpochError
         let allowed_members = previous
             .map(|parent| parent.members.as_slice())
             .unwrap_or(manifest.members.as_slice());
-        let signing_bytes = manifest.signing_bytes()?;
         let parent_device_signed =
             manifest
                 .device_signatures()
@@ -835,6 +878,134 @@ pub fn rotate_content_key(
     let mut ring = ring.clone();
     ring.advance(next_epoch, new_key)?;
     Ok(RotatedEpochState { chain, ring })
+}
+
+/// A brand-new network root: epoch 1 signed by its creator and the Recovery key.
+///
+/// Used by "reset device group", which must not carry over any old namespace,
+/// credential, chain, or Content Key.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RootEpochState {
+    pub chain: EpochChain,
+    pub ring: ContentKeyRing,
+}
+
+/// Initialize a fresh epoch-1 chain (and its ring) for the local Device.
+///
+/// `content_key` becomes the only key in the ring; the manifest itself carries
+/// no grants because the creator already holds the key.
+pub fn initialize_root_epoch(
+    creator: &DeviceIdentity,
+    recovery_signing_key: &SigningKey,
+    kdf_salt_hex: String,
+    kdf: Argon2KdfParams,
+    content_key: ContentKey,
+) -> Result<RootEpochState, EpochError> {
+    let mut manifest = NetworkEpochManifest::root(
+        EpochMember::from_identity(creator),
+        *recovery_signing_key.verifying_key().as_bytes(),
+        kdf_salt_hex,
+        kdf,
+    );
+    manifest.sign(
+        EpochSigner::Device(creator.device_id_short()),
+        &creator.signing_key(),
+    )?;
+    manifest.sign(EpochSigner::Recovery, recovery_signing_key)?;
+    let chain = EpochChain::new(manifest);
+    chain.verify()?;
+    Ok(RootEpochState {
+        chain,
+        ring: ContentKeyRing::single(ROOT_EPOCH, content_key),
+    })
+}
+
+/// Chain produced when the local Device voluntarily leaves the group.
+///
+/// The ring is deliberately absent: the leaving Device generated the next
+/// Content Key only long enough to seal one grant per remaining member, and
+/// must not retain it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeavingEpoch {
+    pub chain: EpochChain,
+}
+
+impl LeavingEpoch {
+    pub fn active_epoch(&self) -> u64 {
+        self.chain
+            .active_epoch()
+            .expect("leaving epoch chain is non-empty")
+    }
+
+    pub fn active_manifest(&self) -> Option<&NetworkEpochManifest> {
+        self.chain.manifests.last()
+    }
+
+    pub fn remaining_members(&self) -> Vec<[u8; 8]> {
+        self.active_manifest()
+            .map(|manifest| {
+                manifest
+                    .members
+                    .iter()
+                    .map(|member| member.device_id)
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+}
+
+/// Append an epoch that removes the local Device and seals the new Content Key
+/// for every remaining member.
+///
+/// The leaving Device was a member of the parent epoch, so its signature is
+/// accepted by [`verify_chain`] even though the new epoch no longer lists it.
+/// The new Content Key is dropped when this function returns.
+pub fn rotate_epoch_without_local_device(
+    chain: &EpochChain,
+    ring: &ContentKeyRing,
+    local_device: &DeviceIdentity,
+    recovery_signing_key: &SigningKey,
+) -> Result<LeavingEpoch, EpochError> {
+    chain.verify()?;
+    let active = chain.active()?;
+    if ring.active_epoch() != active.epoch {
+        return Err(EpochError::NonSequentialEpoch {
+            expected: active.epoch,
+            found: ring.active_epoch(),
+        });
+    }
+    let local_device_id = local_device.device_id_short();
+    let Some(local_member) = active.members.iter().find(|member| {
+        member.device_id == local_device_id
+            && member.ed25519_public_key == *local_device.public_key().as_bytes()
+    }) else {
+        return Err(EpochError::UnknownDeviceSigner(local_device_id));
+    };
+    let remaining: Vec<EpochMember> = active
+        .members
+        .iter()
+        .filter(|member| member.device_id != local_member.device_id)
+        .cloned()
+        .collect();
+    if remaining.is_empty() {
+        return Err(EpochError::EmptyMembers);
+    }
+
+    let mut next = active.next(remaining)?;
+    let new_key = ContentKey::generate();
+    let sender_secret = local_device.x25519_secret();
+    let grants = next
+        .members
+        .iter()
+        .map(|member| seal_content_key_for_member(&new_key, next.epoch, member, &sender_secret))
+        .collect::<Result<Vec<_>, _>>()?;
+    next = next.with_grants(grants);
+    next.sign_as_parent_member(active, local_device)?;
+    next.sign(EpochSigner::Recovery, recovery_signing_key)?;
+
+    let mut chain = chain.clone();
+    chain.push(next)?;
+    Ok(LeavingEpoch { chain })
 }
 
 /// Adopt an advertised chain only after verifying it from epoch 1.
