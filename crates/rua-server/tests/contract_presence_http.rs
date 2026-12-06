@@ -34,8 +34,7 @@ fn build_paired_app(profile: ServerProfile) -> (Router, TempDir, AppState, Strin
     store.write_enabled(true).expect("enable sync");
     let peer = DeviceIdentity::generate();
     let peer_device_id = peer.device_id_short();
-    let mut device_list = DeviceList::new();
-    device_list.add_device(DeviceEntry {
+    let peer_entry = DeviceEntry {
         device_id: peer_device_id,
         public_key: *peer.public_key().as_bytes(),
         label: "peer".to_string(),
@@ -43,11 +42,14 @@ fn build_paired_app(profile: ServerProfile) -> (Router, TempDir, AppState, Strin
         added_at_ms: 1,
         last_seen_ms: 1,
         direct_addrs: Vec::new(),
-    });
+    };
+    let mut device_list = DeviceList::new();
+    device_list.add_device(peer_entry.clone());
     store
         .write_device_list(&device_list)
         .expect("write device list");
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), profile);
+    write_epoch_members(&tmp, &state, &[peer_entry]);
     let local_device_id = hex::encode(
         state
             .sync_device
@@ -327,16 +329,75 @@ fn peer_entry_for_byte(secret_byte: u8, added_at_ms: u64, last_seen_ms: u64) -> 
     }
 }
 
-fn write_device_list(tmp: &TempDir, entries: Vec<DeviceEntry>) {
+fn epoch_member_for_entry(entry: &DeviceEntry) -> rua_sync::network_epoch::EpochMember {
+    // Presence only needs a non-empty X25519 key for the member table; these
+    // tests never open a sealed Content Key grant.
+    let mut x25519 = [0u8; 32];
+    x25519[..8].copy_from_slice(&entry.device_id);
+    x25519[8..].copy_from_slice(&entry.public_key[..24]);
+    if x25519 == [0u8; 32] {
+        x25519 = [1u8; 32];
+    }
+    rua_sync::network_epoch::EpochMember::new(entry.device_id, entry.public_key, x25519)
+}
+
+/// Write the active epoch member table for `entries` plus the local Device.
+fn write_epoch_members(tmp: &TempDir, state: &AppState, entries: &[DeviceEntry]) {
+    use rua_sync::network_epoch::{EpochChain, EpochSigner, NetworkEpochManifest};
+
+    let local_device = state
+        .sync_device
+        .read()
+        .expect("device identity lock")
+        .as_ref()
+        .expect("local device identity")
+        .clone();
+    let mut members = vec![rua_sync::network_epoch::EpochMember::from_identity(
+        &local_device,
+    )];
+    members.extend(entries.iter().map(epoch_member_for_entry));
+    let local_id = local_device.device_id_short();
+    let recovery = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
+    let mut root = NetworkEpochManifest::root(
+        members[0].clone(),
+        *recovery.verifying_key().as_bytes(),
+        hex::encode([7u8; 16]),
+        rua_sync::device_group_credential::Argon2KdfParams::recommended(),
+    );
+    root.sign(EpochSigner::Device(local_id), &local_device.signing_key())
+        .expect("sign root");
+    root.sign(EpochSigner::Recovery, &recovery)
+        .expect("sign root recovery");
+    let mut chain = EpochChain::new(root);
+    if members.len() > 1 {
+        let mut next = chain
+            .active()
+            .expect("root")
+            .next(members)
+            .expect("next epoch");
+        next.sign(EpochSigner::Device(local_id), &local_device.signing_key())
+            .expect("sign epoch");
+        next.sign(EpochSigner::Recovery, &recovery)
+            .expect("sign epoch recovery");
+        chain.push(next).expect("append epoch");
+    }
+    chain.verify().expect("valid root chain");
+    rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"))
+        .write_epoch_chain(&chain)
+        .expect("write epoch chain");
+}
+
+fn write_device_list(tmp: &TempDir, state: &AppState, entries: Vec<DeviceEntry>) {
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
     let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
     store
         .write_device_list(&DeviceList {
-            devices: entries,
+            devices: entries.clone(),
             ..Default::default()
         })
         .expect("write device list");
+    write_epoch_members(tmp, state, &entries);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -345,7 +406,7 @@ async fn global_presence_caps_desired_devices_at_32() {
     let peers = (1u8..=33)
         .map(|byte| peer_entry_for_byte(byte, 1, 1))
         .collect();
-    write_device_list(&tmp, peers);
+    write_device_list(&tmp, &state, peers);
 
     let diagnostics = state.device_presence.diagnostics();
     assert_eq!(
@@ -402,7 +463,7 @@ async fn execution_target_is_retained_beyond_the_presence_cap() {
     let mut hex_ids = peers.iter().map(peer_id_hex).collect::<Vec<_>>();
     hex_ids.sort();
     let target = hex_ids.last().expect("target peer").clone();
-    write_device_list(&tmp, peers);
+    write_device_list(&tmp, &state, peers);
 
     state
         .device_presence
@@ -453,7 +514,7 @@ async fn presence_priority_orders_by_success_then_recency_then_device_id() {
         never_b.clone(),
         never_c.clone(),
     ];
-    write_device_list(&tmp, peers);
+    write_device_list(&tmp, &state, peers);
     write_peer_health(
         &tmp,
         &[
@@ -492,10 +553,10 @@ async fn device_list_changes_add_new_pairs_without_restart() {
     let (_app, tmp, state, _peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
     let first = peer_entry_for_byte(21, 1, 1);
     let second = peer_entry_for_byte(22, 1, 1);
-    write_device_list(&tmp, vec![first.clone()]);
+    write_device_list(&tmp, &state, vec![first.clone()]);
     assert_eq!(state.device_presence.diagnostics().desired_peers.len(), 1);
 
-    write_device_list(&tmp, vec![first.clone(), second.clone()]);
+    write_device_list(&tmp, &state, vec![first.clone(), second.clone()]);
     state.device_presence.on_device_list_changed().await;
 
     let desired = state.device_presence.diagnostics().desired_peers;
@@ -529,7 +590,7 @@ async fn device_removal_prunes_leases_and_interests() {
         "paired Device must hold demand"
     );
 
-    write_device_list(&tmp, Vec::new());
+    write_device_list(&tmp, &state, Vec::new());
     state.device_presence.on_device_list_changed().await;
 
     let diagnostics = state.device_presence.diagnostics();
@@ -545,7 +606,25 @@ async fn device_removal_prunes_leases_and_interests() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn revocation_releases_all_demand() {
+async fn member_table_is_the_presence_eligibility_source() {
+    let (_app, tmp, state, peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
+    // The Device List projection can lag the epoch chain. Membership is the
+    // single fact source, so a current member stays eligible even when the
+    // local Device List has not caught up with it.
+    rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"))
+        .write_device_list(&DeviceList::default())
+        .expect("empty device list projection");
+
+    let desired = state.device_presence.diagnostics().desired_peers;
+    assert_eq!(
+        desired,
+        vec![peer_id],
+        "current member must remain desired without a Device List entry: {desired:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn member_removal_releases_all_demand() {
     let (_app, tmp, state, peer_id, _local_id) = build_paired_app(ServerProfile::Desktop);
     state
         .device_presence
@@ -559,21 +638,26 @@ async fn revocation_releases_all_demand() {
         .expect("picker lease");
     wait_for_device_network_runtime(&state).await;
     state.device_presence.reconcile().await;
+    assert!(
+        state.device_presence.diagnostics().interests.len() == 1,
+        "paired member must hold demand"
+    );
 
-    let mut detector = rua_sync::revocation::RevocationDetector::new();
-    detector.mark_revoked();
-    std::fs::write(
-        tmp.path().join("sync/revocation_state.json"),
-        serde_json::to_vec(&detector).expect("serialize revocation"),
-    )
-    .expect("write revocation state");
-
-    state.device_presence.on_revocation_changed().await;
+    // The peer leaves the active epoch member table; the Device List is
+    // aligned in the same pass, exactly as remove_device does.
+    write_device_list(&tmp, &state, Vec::new());
+    state.device_presence.on_device_list_changed().await;
 
     let diagnostics = state.device_presence.diagnostics();
     assert!(diagnostics.desired_peers.is_empty(), "{diagnostics:?}");
     assert!(diagnostics.interests.is_empty(), "{diagnostics:?}");
-    assert!(diagnostics.leases.is_empty(), "{diagnostics:?}");
+    assert!(
+        diagnostics
+            .leases
+            .iter()
+            .all(|lease| lease.device_ids.is_empty()),
+        "removed member must disappear from every lease: {diagnostics:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -582,7 +666,7 @@ async fn reconcile_caps_retained_interests_at_32() {
     let peers: Vec<DeviceEntry> = (1u8..=33)
         .map(|byte| peer_entry_for_byte(byte, 1, 1))
         .collect();
-    write_device_list(&tmp, peers);
+    write_device_list(&tmp, &state, peers);
     wait_for_device_network_runtime(&state).await;
 
     state.device_presence.reconcile().await;

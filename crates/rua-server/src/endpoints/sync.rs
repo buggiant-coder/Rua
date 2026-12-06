@@ -1949,7 +1949,6 @@ async fn disable_sync_impl(state: &AppState, publish_self_removal: bool) -> Resu
             );
         }
     }
-    let _ = std::fs::remove_file(sync_dir.join("revocation_state.json"));
     let pending_ops_dir = sync_dir.join("pending_ops");
     if pending_ops_dir.exists() {
         let _ = std::fs::remove_dir_all(&pending_ops_dir);

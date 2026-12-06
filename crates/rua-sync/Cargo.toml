@@ -125,10 +125,6 @@ name = "sync_power_policy"
 path = "tests/sync_power_policy.rs"
 
 [[test]]
-name = "revocation"
-path = "tests/revocation.rs"
-
-[[test]]
 name = "pairing_e2e"
 path = "tests/pairing_e2e.rs"
 required-features = ["test-util"]

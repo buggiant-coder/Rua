@@ -159,8 +159,8 @@ impl DevicePresenceService {
 
     /// Creates or refreshes one idempotent UI Demand Lease.
     ///
-    /// Device ids that are not an eligible paired peer (local, unknown, or
-    /// revoked) are dropped. Repeated calls with the same `lease_id` replace
+    /// Device ids that are not current network members (local or unknown) are
+    /// dropped. Repeated calls with the same `lease_id` replace
     /// the device set and renew the TTL instead of accumulating demand.
     pub async fn upsert_lease(
         &self,
@@ -216,23 +216,13 @@ impl DevicePresenceService {
         self.leases.lock().await.remove(lease_id.trim()).is_some()
     }
 
-    /// Reconciles presence after pairing or a Device List apply changed which
-    /// peers are eligible. A newly paired Device joins an active Global
-    /// Presence without restarting the resident runtime.
+    /// Reconciles presence after pairing or a network membership change.
+    ///
+    /// The active epoch member table is the only source of eligibility, so a
+    /// Device that joined or left the network is reflected in the same pass
+    /// without restarting the resident runtime.
     pub async fn on_device_list_changed(&self) {
         self.reconcile().await;
-    }
-
-    /// Drops demand for revoked Devices. A full network revocation releases
-    /// every lease and interest; otherwise the next reconcile prunes peers that
-    /// are no longer eligible.
-    pub async fn on_revocation_changed(&self) {
-        let sync_dir = self.data_dir.join("sync");
-        if device_list_revoked(&sync_dir) {
-            self.release_all().await;
-        } else {
-            self.reconcile().await;
-        }
     }
 
     /// Aligns retained Device Session demand with the current desired set.
@@ -254,8 +244,8 @@ impl DevicePresenceService {
             }
         };
         {
-            // Expired leases and Devices that left the eligible set (unpair,
-            // revocation, Device List removal) must not keep demand alive.
+            // Expired leases and Devices that left the eligible set (unpair or
+            // epoch member removal) must not keep demand alive.
             let mut leases = self.leases.lock().await;
             let now = now_ms();
             leases.retain(|_, lease| lease.expires_at_ms > now);
@@ -467,9 +457,10 @@ impl DevicePresenceService {
         }
     }
 
-    /// Paired peers eligible for demand, independent of whether Global Presence
-    /// is currently on. Leases intersect with this set, so local/unpaired or
-    /// revoked ids can never retain a Device Session.
+    /// Peers eligible for demand, derived from the active Network Epoch
+    /// manifest's member table, independent of whether Global Presence is
+    /// currently on. Leases intersect with this set, so a Device that is not a
+    /// current member can never retain a Device Session.
     fn eligible_peers(&self) -> Result<Vec<String>, String> {
         if !self.sync_enabled.load(Ordering::SeqCst) {
             return Ok(Vec::new());
@@ -485,20 +476,21 @@ impl DevicePresenceService {
             // Without a local identity we cannot distinguish self from peers.
             return Ok(Vec::new());
         };
-        let device_list = match rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir)
-            .read_device_list()
+        let chain = match rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir)
+            .read_epoch_chain()
         {
-            Ok(device_list) => device_list,
-            Err(_) => return Ok(Vec::new()),
+            Ok(Some(chain)) => chain,
+            Ok(None) => return Ok(Vec::new()),
+            Err(error) => return Err(format!("read epoch chain: {error}")),
         };
-        if device_list_revoked(&sync_dir) {
-            return Ok(Vec::new());
-        }
-        let mut peers = device_list
-            .devices
+        let active = chain
+            .active()
+            .map_err(|error| format!("read active epoch: {error}"))?;
+        let mut peers = active
+            .members
             .iter()
-            .filter(|entry| entry.device_id != local_device_id)
-            .map(|entry| hex::encode(entry.device_id))
+            .filter(|member| member.device_id != local_device_id)
+            .map(|member| hex::encode(member.device_id))
             .collect::<Vec<_>>();
         peers.sort();
         peers.dedup();
@@ -645,13 +637,4 @@ fn now_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
         .unwrap_or_default()
-}
-
-fn device_list_revoked(sync_dir: &std::path::Path) -> bool {
-    let Ok(content) = std::fs::read_to_string(sync_dir.join("revocation_state.json")) else {
-        return false;
-    };
-    serde_json::from_str::<rua_sync::revocation::RevocationDetector>(&content)
-        .map(|detector| detector.is_revoked())
-        .unwrap_or(false)
 }
