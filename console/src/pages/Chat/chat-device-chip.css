@@ -2,11 +2,10 @@
 .rua-chat-execution-directory {
   display: inline-flex;
   align-items: center;
-  gap: var(--space-1);
   height: var(--height-sm);
   min-width: 0;
   max-width: 118px;
-  padding: 0 var(--space-3) 0 var(--space-2);
+  padding: 0 var(--space-3);
   background: var(--success-bg);
   color: var(--success-fg);
   border: 1px solid var(--success-bg);
@@ -38,12 +37,6 @@
   background: var(--success-bg);
   color: var(--success-fg);
   border-color: var(--success-bg);
-}
-.rua-chat-device-chip.is-unavailable,
-.rua-chat-execution-directory.is-unavailable {
-  background: var(--card);
-  color: var(--text-2);
-  border-color: var(--border);
 }
 .rua-chat-device-chip:disabled,
 .rua-chat-execution-directory:disabled {

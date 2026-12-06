@@ -93,3 +93,5 @@ export { terminalApi } from "./modules/terminal";
 export { syncTransferApi } from "./modules/syncTransfer";
 export { taskApi } from "./modules/task";
 export { userInboxApi } from "./modules/userInbox";
+export { releasePresenceLease, upsertPresenceLease } from "./modules/sync";
+export type { PresenceLeaseReason } from "./modules/sync";

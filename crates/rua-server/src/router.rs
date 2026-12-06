@@ -281,6 +281,7 @@ fn api_routes(state: &AppState) -> Router<AppState> {
         .merge(endpoints::memory::agent_scoped_router())
         .merge(endpoints::tunnel_status::router())
         .merge(endpoints::sync_devices::router())
+        .merge(endpoints::sync_presence::router())
         .merge(endpoints::sync_transfer::router())
         .merge(endpoints::sync::router())
         .merge(endpoints::platform::router())

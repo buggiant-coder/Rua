@@ -1,8 +1,22 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { it, expect, vi } from "vitest";
+import { beforeEach, it, expect, vi } from "vitest";
 import type { ChatHistory } from "@/api/types";
 import type { DeviceDto } from "@/api/modules/sync";
 import ExecutionDirectoryControl from "./ExecutionDirectoryControl";
+
+const leaseApi = vi.hoisted(() => ({
+  upsert: vi.fn(),
+  release: vi.fn(),
+}));
+
+vi.mock("@/api/modules/sync", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/api/modules/sync")>();
+  return {
+    ...actual,
+    upsertPresenceLease: leaseApi.upsert,
+    releasePresenceLease: leaseApi.release,
+  };
+});
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
@@ -85,9 +99,15 @@ it("keeps the directory editable with only background work", () => {
   ).toBeEnabled();
 });
 
+beforeEach(() => {
+  leaseApi.upsert.mockReset().mockResolvedValue({});
+  leaseApi.release.mockReset().mockResolvedValue({ released: true });
+});
+
 it("shows only the concise Device name on the chip", () => {
   const button = show({}, [localDevice]);
 
+  expect(button.querySelector("svg")).toBeNull();
   expect(button).toHaveTextContent("chat.deviceChip.localShort");
   expect(button).not.toHaveTextContent("/old");
   expect(button).toHaveAttribute("title", "chat.deviceChip.localShort");
@@ -158,4 +178,35 @@ it("hands off a saved Chat to another authority Device through the same chip", a
     expect(onSwitchDevice).toHaveBeenCalledWith({ device_id: "remote" }),
   );
   expect(onSaved).not.toHaveBeenCalled();
+});
+
+it("requests a device_picker lease while the picker is open and releases it on close", async () => {
+  const selected = { device_id: "remote", path: "/old", managed: false };
+  const button = show({}, [localDevice, remoteDevice], selected);
+
+  fireEvent.click(button);
+  await waitFor(() =>
+    expect(leaseApi.upsert).toHaveBeenCalledWith(expect.any(String), {
+      reason: "device_picker",
+      device_ids: ["remote"],
+      ttl_ms: 120000,
+    }),
+  );
+  expect(button).toHaveClass("is-connecting");
+
+  fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+  await waitFor(() => expect(leaseApi.release).toHaveBeenCalled());
+  await waitFor(() => expect(button).not.toHaveClass("is-connecting"));
+});
+
+it("keeps a disconnected remote chip clickable and optimistically yellow", async () => {
+  const selected = { device_id: "remote", path: "/old", managed: false };
+  const button = show({}, [offlineRemoteDevice], selected);
+
+  expect(button).toHaveClass("is-not-connected");
+  expect(button).toBeEnabled();
+
+  fireEvent.click(button);
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  expect(button).toHaveClass("is-connecting");
 });
