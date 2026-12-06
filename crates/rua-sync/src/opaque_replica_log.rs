@@ -144,12 +144,66 @@ impl OpaqueReplicaLog {
             let entry =
                 entry.map_err(|error| SyncError::Store(format!("read payload root: {error}")))?;
             live.insert(entry.content_hash());
+            if crate::network_epoch::is_epoch_manifest_entry_key(entry.key()) {
+                // Epoch manifests are plaintext, signature-protected control
+                // entries. They carry no encrypted change payloads.
+                continue;
+            }
             let frame = self.read_entry_frame(&entry).await?;
             for change in frame.into_changes() {
                 protect_change_payloads(&change, live)?;
             }
         }
         Ok(())
+    }
+
+    /// Store a plaintext, non-change control entry under an exact doc key.
+    ///
+    /// Epoch manifests use this path: their location is namespace-derived and
+    /// their body is signed by the manifest itself, so no Content Key may
+    /// participate in either the key or the encoding.
+    pub async fn append_plaintext_entry(
+        &self,
+        key: Vec<u8>,
+        plaintext: &[u8],
+    ) -> Result<(), SyncError> {
+        let hash = store_encrypted_blob_bytes(&self.blobs_store, Bytes::copy_from_slice(plaintext))
+            .await?;
+        self.doc
+            .set_hash(
+                self.author.id(),
+                Bytes::from(key),
+                hash,
+                plaintext.len() as u64,
+            )
+            .await
+            .map_err(|e| SyncError::Store(format!("replica log set_hash: {e}")))?;
+        Ok(())
+    }
+
+    /// Read a plaintext control entry by exact key, independent of author.
+    pub async fn read_plaintext_entry(&self, key: &[u8]) -> Result<Option<Vec<u8>>, SyncError> {
+        let entries = self
+            .doc
+            .get_many(iroh_docs::store::Query::all())
+            .await
+            .map_err(|error| SyncError::Store(format!("list plaintext entries: {error}")))?;
+        tokio::pin!(entries);
+        while let Some(entry) = entries.next().await {
+            let entry = entry
+                .map_err(|error| SyncError::Store(format!("read plaintext entry: {error}")))?;
+            if entry.key() != key {
+                continue;
+            }
+            let mut reader = self.blobs_store.reader(entry.content_hash());
+            let mut raw = Vec::new();
+            reader
+                .read_to_end(&mut raw)
+                .await
+                .map_err(|e| SyncError::Store(format!("read plaintext blob: {e}")))?;
+            return Ok(Some(raw));
+        }
+        Ok(None)
     }
 
     pub async fn put_encrypted_blob(&self, plaintext: &[u8]) -> Result<String, SyncError> {

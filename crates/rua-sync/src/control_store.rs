@@ -9,7 +9,6 @@ use crate::device_group_credential::DeviceGroupMetadata;
 use crate::device_list::{default_friendly_name, DeviceEntry, DeviceList, DeviceNameRecord};
 use crate::hlc::HlcTimestamp;
 use crate::network_epoch::{ContentKeyRing, EpochChain};
-use crate::network_migration_adapter::NetworkMigrationPayload;
 use crate::{SyncError, SyncResult};
 
 static DEVICE_LIST_WRITE_LOCK: Mutex<()> = Mutex::new(());
@@ -119,27 +118,6 @@ impl SyncControlStore {
 
     pub fn remove_device_list(&self) -> SyncResult<()> {
         remove_file_if_exists(&self.device_list_path())
-    }
-
-    pub fn pending_migration_path(&self) -> PathBuf {
-        self.sync_dir.join("pending_migration.json")
-    }
-
-    pub fn write_pending_migration(&self, payload: &NetworkMigrationPayload) -> SyncResult<()> {
-        let migration_data = serde_json::json!({
-            "target_namespace_id": payload.target_namespace_id,
-            "target_namespace_secret_bytes": payload.target_namespace_secret_bytes,
-            "migrated_at_ms": payload.migrated_at_ms,
-            "detected_at_ms": std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64,
-        });
-        write_json_file(self.pending_migration_path(), &migration_data)
-    }
-
-    pub fn remove_pending_migration(&self) -> SyncResult<()> {
-        remove_file_if_exists(&self.pending_migration_path())
     }
 
     // ---- Device group credential and epoch state -------------------------

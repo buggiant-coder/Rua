@@ -1682,6 +1682,9 @@ function AddDeviceModal({
   const [loading, setLoading] = useState(false);
   const [paired, setPaired] = useState(false);
   const [finalizing, setFinalizing] = useState(false);
+  const [password, setPassword] = useState("");
+  const [requiresPassword, setRequiresPassword] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null);
 
@@ -1696,17 +1699,19 @@ function AddDeviceModal({
     }
   }, []);
 
-  const startPairing = useCallback(async () => {
+  const startPairing = useCallback(async (deviceGroupPassword?: string) => {
     setLoading(true);
     setPaired(false);
     setFinalizing(false);
+    setStatusError(null);
     setPin(null);
     try {
-      const res = await pairingApi.initiate();
+      const res = await pairingApi.initiate(deviceGroupPassword);
       setPin(res.pin);
       setRemainingSecs(res.expires_in_secs);
     } catch (err: unknown) {
       const e = err as { message?: string };
+      setStatusError(e.message || "Failed to start pairing");
       toast.error(e.message || "Failed to start pairing");
     } finally {
       setLoading(false);
@@ -1715,13 +1720,29 @@ function AddDeviceModal({
 
   useEffect(() => {
     if (open) {
-      startPairing();
+      setPassword("");
+      setStatusError(null);
+      Promise.all([syncApi.getStatus(), syncApi.getConfig()])
+        .then(([status, config]) => {
+          const needsPassword =
+            !!config.device_group ||
+            status.paired ||
+            status.membership?.state === "network_created";
+          setRequiresPassword(needsPassword);
+          if (!needsPassword) void startPairing();
+        })
+        .catch(() => {
+          setRequiresPassword(false);
+          void startPairing();
+        });
     } else {
       cleanup();
       setPin(null);
       setPaired(false);
       setFinalizing(false);
       setRemainingSecs(0);
+      setPassword("");
+      setStatusError(null);
     }
     return cleanup;
   }, [open, startPairing, cleanup]);
@@ -1769,15 +1790,18 @@ function AddDeviceModal({
         } else if (status.status === "failed" || status.status === "expired") {
           cleanup();
           setFinalizing(false);
-          toast.error(
-            status.status === "expired"
-              ? t("devices.pairing_expired", "PIN expired. Please try again.")
-              : t(
-                  "devices.pairing_failed",
-                  "Pairing failed. Please try again.",
-                ),
-          );
-          onClose();
+          setPin(null);
+          if (status.status === "expired") {
+            toast.error(
+              t("devices.pairing_expired", "PIN expired. Please try again."),
+            );
+            onClose();
+          } else {
+            setStatusError(
+              status.error ||
+                t("devices.pairing_failed", "Pairing failed. Please try again."),
+            );
+          }
         }
       } catch {}
     }, 2000);
@@ -1873,16 +1897,60 @@ function AddDeviceModal({
             </div>
           </>
         ) : (
-          <Btn loading={loading} onClick={startPairing}>
-            {t("devices.generate_pin", "Generate PIN")}
-          </Btn>
+          <div style={{ maxWidth: 320, margin: "0 auto" }}>
+            {requiresPassword && (
+              <div style={{ textAlign: "left", marginBottom: 16 }}>
+                <p
+                  style={{
+                    marginBottom: 8,
+                    fontSize: 14,
+                    color: "var(--text-mute)",
+                  }}
+                >
+                  {t(
+                    "devices.enter_group_password",
+                    "Enter the device group password to authorize this new device.",
+                  )}
+                </p>
+                <input
+                  type="password"
+                  aria-label={t("deviceSync.groupPassword", "Password")}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  style={{ width: "100%" }}
+                />
+              </div>
+            )}
+            {statusError && (
+              <p
+                style={{ color: "var(--danger-fg)", marginBottom: 12 }}
+                role="alert"
+              >
+                {statusError}
+              </p>
+            )}
+            <Btn
+              loading={loading}
+              disabled={requiresPassword && password.length === 0}
+              onClick={() => startPairing(requiresPassword ? password : undefined)}
+            >
+              {requiresPassword
+                ? t("devices.start_pairing", "Start pairing")
+                : t("devices.generate_pin", "Generate PIN")}
+            </Btn>
+          </div>
         )}
       </div>
     </Modal>
   );
 }
 
-type JoinErrorReason = "wrong-pin" | "expired" | "network";
+type JoinErrorReason =
+  | "wrong-pin"
+  | "expired"
+  | "wrong-password"
+  | "needs-direction"
+  | "network";
 
 function JoinDeviceModal({
   open,
@@ -1948,6 +2016,14 @@ function JoinDeviceModal({
     expired: t(
       "join.error_expired",
       "This PIN has expired. Ask the other device to generate a new one.",
+    ),
+    "wrong-password": t(
+      "join.error_wrong_password",
+      "The device group password on the other device is incorrect.",
+    ),
+    "needs-direction": t(
+      "join.error_needs_direction",
+      "Both devices already belong to different networks. Choose which network to keep.",
     ),
     network: t(
       "join.error_network",

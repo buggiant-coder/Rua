@@ -298,6 +298,9 @@ impl InboundApplyRuntime {
                     }
                 }
                 for entry in entries {
+                    if rua_sync::network_epoch::is_epoch_manifest_entry_key(&entry.key) {
+                        continue;
+                    }
                     self.sync_stage_recorder
                         .record_transport_arrival(entry.author, &entry.key);
                     if let Err(e) = self.inbound_inbox.record_remote_insert(

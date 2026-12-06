@@ -1,6 +1,5 @@
 use rua_sync::control_store::SyncControlStore;
 use rua_sync::device_list::{DeviceEntry, DeviceList};
-use rua_sync::network_migration_adapter::NetworkMigrationPayload;
 
 fn sample_device() -> DeviceEntry {
     DeviceEntry {
@@ -165,31 +164,6 @@ fn legacy_entry_names_are_not_imported_as_name_records() {
         "a bare entry name is not a current NameRecord and must not be imported"
     );
     assert_eq!(list.extra["future_pairing_metadata"], true);
-}
-
-#[test]
-fn pending_migration_marker_roundtrips_and_removes() {
-    let tmp = tempfile::tempdir().unwrap();
-    let store = SyncControlStore::from_data_dir(tmp.path());
-    store
-        .write_pending_migration(&NetworkMigrationPayload {
-            target_namespace_id: "target".to_string(),
-            target_namespace_secret_bytes: vec![7; 32],
-            migrated_at_ms: 42,
-        })
-        .unwrap();
-
-    let content: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(store.pending_migration_path()).unwrap())
-            .unwrap();
-    assert_eq!(content["target_namespace_id"], "target");
-    assert_eq!(
-        content["target_namespace_secret_bytes"],
-        serde_json::json!(vec![7; 32])
-    );
-
-    store.remove_pending_migration().unwrap();
-    assert!(!store.pending_migration_path().exists());
 }
 
 #[test]

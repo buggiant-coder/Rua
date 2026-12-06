@@ -85,5 +85,4 @@ async fn apply_catalog_registers_all_inbound_apply_domains() {
         .collect::<BTreeSet<_>>();
     let actual = registry.domains().into_iter().collect::<BTreeSet<_>>();
     assert_eq!(actual, expected);
-    assert!(actual.contains("network_migration"));
 }

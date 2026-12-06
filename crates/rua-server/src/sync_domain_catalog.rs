@@ -12,7 +12,6 @@ use rua_sync::endpoint::BlobsApiStore;
 use rua_sync::event::SyncMeta;
 use rua_sync::evergreen_chat_adapter::{EvergreenChatSyncAdapter, EVERGREEN_CHAT_DOMAIN};
 use rua_sync::media_adapter::{MediaSyncAdapter, MEDIA_DOMAIN};
-use rua_sync::network_migration_adapter::{NetworkMigrationSyncAdapter, NETWORK_MIGRATION_DOMAIN};
 use rua_sync::project_adapter::{ProjectCatalogSyncAdapter, PROJECT_CATALOG_DOMAIN};
 use rua_sync::prompt_adapter::{PromptLibrarySyncAdapter, PROMPT_DOMAIN};
 use rua_sync::provider_adapter::{ProviderSecretSyncAdapter, PROVIDER_SECRET_DOMAIN};
@@ -56,7 +55,6 @@ pub const APPLY_DOMAIN_IDS: &[&str] = &[
     EVERGREEN_CHAT_DOMAIN,
     DEVICE_LIST_DOMAIN,
     PROJECT_CATALOG_DOMAIN,
-    NETWORK_MIGRATION_DOMAIN,
     PROMPT_DOMAIN,
     AGENT_PROMPT_FILE_DOMAIN,
     STRUCTURED_MEMORY_DOMAIN,
@@ -197,7 +195,6 @@ pub fn build_apply_registry(
         data_dir.clone(),
         local_device_id.clone(),
     )))?;
-    registry.register(Arc::new(NetworkMigrationSyncAdapter::new(data_dir.clone())))?;
     registry.register(Arc::new(PromptLibrarySyncAdapter::new(
         data_dir.clone(),
         local_device_id.clone(),

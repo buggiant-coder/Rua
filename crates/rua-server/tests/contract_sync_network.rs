@@ -1,13 +1,10 @@
 use std::sync::Arc;
 
-use rua_server::sync_migration::{apply_pending_network_migration, NetworkMigrationApplyOutcome};
 use rua_server::sync_network::{BoundSyncNetwork, BoundSyncNetworkError};
-use rua_server::{AppState, ServerProfile};
 use rua_sync::endpoint::SyncNode;
 use rua_sync::identity::{DeviceIdentity, NetworkSecret};
-use rua_sync::network_migration_adapter::{
-    pending_migration_path, write_pending_migration_file, NetworkMigrationPayload,
-};
+use rua_sync::pairing::NetworkState;
+use rua_sync::pairing_orchestrator::{determine_action, PairingAction};
 
 async fn bind_node(
     sync_dir: &std::path::Path,
@@ -177,78 +174,44 @@ async fn bound_sync_network_reports_corrupt_disk_secret() {
     node.shutdown().await;
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn pending_network_migration_switches_secret_rebinds_runtime_and_clears_marker() {
+#[test]
+fn two_existing_networks_require_an_explicit_direction_without_writing_state() {
+    let ns_a = NetworkSecret::generate();
+    let ns_b = NetworkSecret::generate();
+    let state_a = NetworkState {
+        has_network: true,
+        namespace_id: Some(*ns_a.namespace_id().as_bytes()),
+        created_at_ms: None,
+    };
+    let state_b = NetworkState {
+        has_network: true,
+        namespace_id: Some(*ns_b.namespace_id().as_bytes()),
+        created_at_ms: None,
+    };
+
     let tmp = tempfile::tempdir().expect("tempdir");
-    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
-    std::fs::create_dir_all(tmp.path().join("prompt_library")).expect("prompt dir");
-    std::fs::write(
-        tmp.path().join("prompt_library/pre-migration.md"),
-        "pre-migration local state",
-    )
-    .expect("write pre-migration prompt");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
-    std::fs::write(sync_dir.join("enabled"), "true").expect("enable sync");
-    let old_secret = NetworkSecret::generate();
-    old_secret.save(&sync_dir).expect("save old secret");
-    let target_secret = NetworkSecret::generate();
-    let marker_path = pending_migration_path(tmp.path());
-    write_pending_migration_file(
-        &marker_path,
-        &NetworkMigrationPayload {
-            target_namespace_id: hex::encode(target_secret.namespace_id().as_bytes()),
-            target_namespace_secret_bytes: target_secret.to_bytes().to_vec(),
-            migrated_at_ms: 42,
-        },
-    )
-    .expect("write migration marker");
-    let state = AppState::from_tempdir(tmp.path().to_path_buf(), ServerProfile::Desktop);
-    let old_endpoint = state
-        .device_network
-        .lock()
-        .await
-        .as_ref()
-        .expect("old Device Network Runtime")
-        .endpoint()
-        .clone();
+    let before = std::fs::read_dir(&sync_dir)
+        .expect("list sync dir")
+        .map(|entry| entry.expect("dir entry").file_name())
+        .collect::<Vec<_>>();
 
-    let outcome = apply_pending_network_migration(&state)
-        .await
-        .expect("apply migration");
-
-    assert_eq!(outcome, NetworkMigrationApplyOutcome::Migrated);
-    let loaded = NetworkSecret::load(&sync_dir)
-        .expect("load migrated secret")
-        .expect("migrated secret exists");
-    assert_eq!(loaded.to_bytes(), target_secret.to_bytes());
-    let bound = state
-        .bound_sync_network()
-        .await
-        .expect("runtime rebound to migrated namespace");
-    assert_eq!(bound.namespace_id(), target_secret.namespace_id());
-    let log = bound.opaque_replica_log();
-    let key = log.record_entry_key("prompts", "pre-migration.md");
-    let exported = log
-        .read_change(bound.local_author(), &key)
-        .await
-        .expect("read migrated Full Export")
-        .expect("pre-migration state was published");
-    assert_eq!(exported.payload["content"], "pre-migration local state");
-    assert!(old_endpoint.is_closed());
-    let migrated_runtime = state
-        .device_network
-        .lock()
-        .await
-        .as_ref()
-        .cloned()
-        .expect("migrated Device Network Runtime");
     assert_eq!(
-        migrated_runtime.diagnostics().network_id,
-        hex::encode(target_secret.namespace_id().as_bytes())
+        determine_action(&state_a, &state_b, false),
+        PairingAction::NeedsDirection
     );
-    assert!(!migrated_runtime.endpoint().is_closed());
-    assert!(!marker_path.exists(), "migration marker should be cleared");
+    assert_eq!(
+        determine_action(&state_a, &state_b, true),
+        PairingAction::NeedsDirection
+    );
 
-    state.clear_sync_node().await;
+    let after = std::fs::read_dir(&sync_dir)
+        .expect("list sync dir")
+        .map(|entry| entry.expect("dir entry").file_name())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        before, after,
+        "direction choice must not write namespace state"
+    );
 }

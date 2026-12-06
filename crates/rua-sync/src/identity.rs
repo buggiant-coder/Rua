@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use ed25519_dalek::SigningKey;
 use rand::rngs::OsRng;
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
 use crate::crypto::DeviceKey;
 use crate::SyncError;
@@ -122,6 +124,26 @@ impl DeviceIdentity {
 
     pub fn public_key(&self) -> ed25519_dalek::VerifyingKey {
         self.signing_key().verifying_key()
+    }
+
+    /// X25519 static secret used to open sealed epoch Content Key grants.
+    ///
+    /// It is deterministically derived from the Ed25519 secret with a distinct
+    /// HKDF domain, so existing `device_identity.json` files keep working
+    /// without a second persisted key. The derivation separates the signing
+    /// and key-agreement keys.
+    pub fn x25519_secret(&self) -> StaticSecret {
+        use hkdf::Hkdf;
+
+        let hk = Hkdf::<Sha256>::new(Some(b"rua-device-x25519-v1"), &self.secret_bytes);
+        let mut secret = [0u8; 32];
+        hk.expand(b"static-secret", &mut secret)
+            .expect("32-byte output is always valid for HKDF-SHA256");
+        StaticSecret::from(secret)
+    }
+
+    pub fn x25519_public_key(&self) -> X25519PublicKey {
+        X25519PublicKey::from(&self.x25519_secret())
     }
 
     pub fn device_id_short(&self) -> [u8; 8] {

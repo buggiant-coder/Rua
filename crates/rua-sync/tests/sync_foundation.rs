@@ -36,8 +36,6 @@ mod merge_store;
 mod merge_three_way;
 #[path = "sync_foundation/network_epoch.rs"]
 mod network_epoch;
-#[path = "sync_foundation/network_migration_adapter.rs"]
-mod network_migration_adapter;
 #[path = "sync_foundation/owner_scoped_media_adapter.rs"]
 mod owner_scoped_media_adapter;
 #[path = "sync_foundation/project_adapter.rs"]
