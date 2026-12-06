@@ -1,7 +1,8 @@
 import { __resetConversationViewportForTests } from "../useConversationViewport";
 import { useState } from "react";
 import { consoleApi } from "@/api/modules/console";
-import type { ChatHistory } from "@/api/types";
+import type { ChatHistory, ExecutionPosition } from "@/api/types";
+import type { DeviceDto } from "@/api/modules/sync";
 import {
   act,
   fireEvent,
@@ -303,6 +304,70 @@ function submitCalls(fetchMock: ReturnType<typeof vi.fn>) {
   return fetchMock.mock.calls.filter(([url]) =>
     String(url).includes("/console/submit"),
   );
+}
+
+function presenceLeaseCalls(
+  fetchMock: ReturnType<typeof vi.fn>,
+  method: "PUT" | "DELETE",
+) {
+  return fetchMock.mock.calls
+    .filter(
+      ([url, init]) =>
+        String(url).includes("/sync/presence/leases/") &&
+        String(init?.method || "GET") === method &&
+        String(url).includes("ui-execution_target-"),
+    )
+    .map(([url, init]) => ({
+      url: String(url),
+      body: init?.body ? JSON.parse(String(init.body)) : null,
+    }));
+}
+
+function leaseDevices(): {
+  local: DeviceDto;
+  remote: DeviceDto;
+  secondRemote: DeviceDto;
+  offlineRemote: DeviceDto;
+} {
+  const base: DeviceDto = {
+    device_id: "device-local",
+    public_key: "local-key",
+    friendly_name: "mac",
+    label: "",
+    added_at_ms: 1,
+    last_seen_ms: 2,
+    is_self: true,
+    connectivity_state: "not_connected",
+    session_path: null,
+    session_rtt_ms: null,
+  };
+  return {
+    local: base,
+    remote: {
+      ...base,
+      device_id: "device-remote",
+      public_key: "remote-key",
+      friendly_name: "Studio",
+      is_self: false,
+      connectivity_state: "connected",
+    },
+    secondRemote: {
+      ...base,
+      device_id: "device-remote-2",
+      public_key: "remote-2-key",
+      friendly_name: "Studio Two",
+      is_self: false,
+      connectivity_state: "connected",
+    },
+    offlineRemote: {
+      ...base,
+      device_id: "device-remote",
+      public_key: "remote-key",
+      friendly_name: "Studio",
+      is_self: false,
+      connectivity_state: "not_connected",
+    },
+  };
 }
 
 function deferred<T>() {
@@ -1134,6 +1199,241 @@ describe("OwnedConversationSurface", () => {
     );
     expect(screen.getByText("device-target")).toBeVisible();
     expect(screen.queryByText(/source-only/)).not.toBeInTheDocument();
+  });
+
+  describe("execution target presence lease", () => {
+    it("leases a remote draft execution target immediately and reuses the lease id across targets", async () => {
+      const fetchMock = routeFetch();
+      vi.stubGlobal("fetch", fetchMock);
+      const devices = leaseDevices();
+      function DraftHarness() {
+        const [position, setPosition] = useState<ExecutionPosition>({
+          device_id: devices.local.device_id,
+        });
+        return (
+          <MemoryRouter>
+            <OwnedConversationSurface
+              address={{ chatId: "draft-chat" }}
+              executionAgentId="default"
+              unmaterialized
+              authorityPlacementDeviceId={position.device_id}
+              draftExecutionPosition={position}
+              executionLocation={{
+                devices: [devices.local, devices.remote, devices.secondRemote],
+                onDraftChange: (next) => setPosition(next),
+              }}
+            />
+          </MemoryRouter>
+        );
+      }
+      render(<DraftHarness />);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "executionLocation.title" }),
+      );
+      fireEvent.click(
+        screen.getByRole("combobox", { name: "executionLocation.device" }),
+      );
+      fireEvent.click(screen.getByRole("option", { name: "Studio" }));
+      fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+
+      await waitFor(() =>
+        expect(presenceLeaseCalls(fetchMock, "PUT")).toHaveLength(1),
+      );
+      const [firstPut] = presenceLeaseCalls(fetchMock, "PUT");
+      expect(firstPut.body).toMatchObject({
+        reason: "execution_target",
+        device_ids: ["device-remote"],
+      });
+      expect(submitCalls(fetchMock)).toHaveLength(0);
+
+      fireEvent.click(
+        screen.getByRole("button", { name: "executionLocation.title" }),
+      );
+      fireEvent.click(
+        screen.getByRole("combobox", { name: "executionLocation.device" }),
+      );
+      fireEvent.click(screen.getByRole("option", { name: "Studio Two" }));
+      fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+
+      await waitFor(() =>
+        expect(presenceLeaseCalls(fetchMock, "PUT")).toHaveLength(2),
+      );
+      const secondPut = presenceLeaseCalls(fetchMock, "PUT")[1];
+      expect(secondPut.url).toBe(firstPut.url);
+      expect(secondPut.body).toMatchObject({
+        reason: "execution_target",
+        device_ids: ["device-remote-2"],
+      });
+      expect(submitCalls(fetchMock)).toHaveLength(0);
+    });
+
+    it("keeps the target lease through a failed handoff so the red chip can be retried", async () => {
+      mockGetChat.mockResolvedValue(idleHistory());
+      const fetchMock = routeFetch();
+      vi.stubGlobal("fetch", fetchMock);
+      const devices = leaseDevices();
+      const switchResult = deferred<boolean>();
+      const switchDevice = vi.fn(() => switchResult.promise);
+      function ExistingHarness() {
+        const [deviceId, setDeviceId] = useState(
+          devices.offlineRemote.device_id,
+        );
+        return (
+          <MemoryRouter>
+            <OwnedConversationSurface
+              address={{ chatId: "chat-1" }}
+              executionAgentId="default"
+              authorityPlacementDeviceId={deviceId}
+              executionLocation={{
+                devices: [devices.local, devices.offlineRemote],
+                onDraftChange: vi.fn(),
+                onSwitchDevice: async (position) => {
+                  const switched = await switchDevice(position);
+                  if (switched) setDeviceId(position.device_id);
+                  return switched;
+                },
+              }}
+            />
+          </MemoryRouter>
+        );
+      }
+      render(<ExistingHarness />);
+
+      await waitFor(() =>
+        expect(presenceLeaseCalls(fetchMock, "PUT")).toHaveLength(1),
+      );
+      const chip = screen.getByRole("button", {
+        name: "executionLocation.title",
+      });
+      await waitFor(() => expect(chip).toHaveTextContent("Studio"));
+      expect(chip).toHaveClass("is-not-connected");
+
+      fireEvent.click(chip);
+      fireEvent.click(
+        screen.getByRole("combobox", { name: "executionLocation.device" }),
+      );
+      fireEvent.click(screen.getByRole("option", { name: "mac" }));
+      fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+
+      await waitFor(() => expect(switchDevice).toHaveBeenCalled());
+      expect(chip).toHaveClass("is-connecting");
+      expect(chip).not.toHaveTextContent("Studio");
+
+      switchResult.resolve(false);
+      await waitFor(() => expect(chip).toHaveClass("is-not-connected"));
+      expect(chip).not.toHaveClass("is-connecting");
+      expect(presenceLeaseCalls(fetchMock, "DELETE")).toHaveLength(0);
+    });
+
+    it("releases the target lease when a successful handoff returns to the local device", async () => {
+      mockGetChat.mockResolvedValue(idleHistory());
+      const fetchMock = routeFetch();
+      vi.stubGlobal("fetch", fetchMock);
+      const devices = leaseDevices();
+      function ExistingHarness() {
+        const [deviceId, setDeviceId] = useState(devices.remote.device_id);
+        return (
+          <MemoryRouter>
+            <OwnedConversationSurface
+              address={{ chatId: "chat-1" }}
+              executionAgentId="default"
+              authorityPlacementDeviceId={deviceId}
+              executionLocation={{
+                devices: [devices.local, devices.remote],
+                onDraftChange: vi.fn(),
+                onSwitchDevice: async (position) => {
+                  setDeviceId(position.device_id);
+                  return true;
+                },
+              }}
+            />
+          </MemoryRouter>
+        );
+      }
+      render(<ExistingHarness />);
+
+      await waitFor(() =>
+        expect(presenceLeaseCalls(fetchMock, "PUT")).toHaveLength(1),
+      );
+      const chip = screen.getByRole("button", {
+        name: "executionLocation.title",
+      });
+      await waitFor(() => expect(chip).toHaveTextContent("Studio"));
+      expect(chip).toHaveClass("is-connected");
+
+      fireEvent.click(chip);
+      fireEvent.click(
+        screen.getByRole("combobox", { name: "executionLocation.device" }),
+      );
+      fireEvent.click(screen.getByRole("option", { name: "mac" }));
+      fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+
+      await waitFor(() => expect(chip).toHaveClass("is-local"));
+      await waitFor(() =>
+        expect(presenceLeaseCalls(fetchMock, "DELETE")).toHaveLength(1),
+      );
+    });
+
+    it("releases the target lease when the Chat becomes archived", async () => {
+      mockGetChat.mockResolvedValue(idleHistory());
+      const fetchMock = routeFetch();
+      vi.stubGlobal("fetch", fetchMock);
+      const devices = leaseDevices();
+      const show = (archived: boolean) => (
+        <MemoryRouter>
+          <OwnedConversationSurface
+            address={{ chatId: "chat-1" }}
+            executionAgentId="default"
+            authorityPlacementDeviceId={devices.remote.device_id}
+            executionLocation={{
+              devices: [devices.local, devices.remote],
+              archived,
+              onDraftChange: vi.fn(),
+            }}
+          />
+        </MemoryRouter>
+      );
+      const { rerender } = render(show(false));
+
+      await waitFor(() =>
+        expect(presenceLeaseCalls(fetchMock, "PUT")).toHaveLength(1),
+      );
+      rerender(show(true));
+      await waitFor(() =>
+        expect(presenceLeaseCalls(fetchMock, "DELETE")).toHaveLength(1),
+      );
+    });
+
+    it("releases the target lease when the surface unmounts", async () => {
+      mockGetChat.mockResolvedValue(idleHistory());
+      const fetchMock = routeFetch();
+      vi.stubGlobal("fetch", fetchMock);
+      const devices = leaseDevices();
+      const { unmount } = render(
+        <MemoryRouter>
+          <OwnedConversationSurface
+            address={{ chatId: "chat-1" }}
+            executionAgentId="default"
+            authorityPlacementDeviceId={devices.remote.device_id}
+            executionLocation={{
+              devices: [devices.local, devices.remote],
+              onDraftChange: vi.fn(),
+            }}
+          />
+        </MemoryRouter>,
+      );
+
+      await waitFor(() =>
+        expect(presenceLeaseCalls(fetchMock, "PUT")).toHaveLength(1),
+      );
+      const [lease] = presenceLeaseCalls(fetchMock, "PUT");
+      unmount();
+      await waitFor(() =>
+        expect(presenceLeaseCalls(fetchMock, "DELETE")).toHaveLength(1),
+      );
+      expect(presenceLeaseCalls(fetchMock, "DELETE")[0].url).toBe(lease.url);
+    });
   });
 
   it("reconciles a terminal-only automatic continuation without a new user message", async () => {

@@ -32,6 +32,8 @@ export default function ExecutionDirectoryControl({
   history,
   disabled,
   loading = false,
+  pending = false,
+  pendingTargetDeviceId,
   archived,
   deviceSwitchDisabled,
   deviceSwitchBlockedReason,
@@ -46,6 +48,8 @@ export default function ExecutionDirectoryControl({
   history: ChatHistory | null;
   disabled?: boolean;
   loading?: boolean;
+  pending?: boolean;
+  pendingTargetDeviceId?: string | null;
   archived?: boolean;
   deviceSwitchDisabled?: boolean;
   deviceSwitchBlockedReason?: string;
@@ -83,7 +87,15 @@ export default function ExecutionDirectoryControl({
   const blockedReason = blocker
     ? t(`executionLocation.blockers.${blockerKeys[blocker]}`)
     : undefined;
+  // A handoff keeps the chip optimistic: while the mutation is in flight show
+  // the requested target in yellow instead of falling back to the old remote
+  // Device's connectivity colour.
+  const switchPending = pending || saving || loading;
+  const pendingDeviceId = switchPending
+    ? pendingTargetDeviceId ?? editing?.device_id ?? current?.device_id
+    : current?.device_id;
   const resolvedDevice =
+    devices.find((d) => d.device_id === pendingDeviceId) ??
     devices.find((d) => d.device_id === current?.device_id) ??
     devices.find((d) => d.is_self) ??
     devices[0];
@@ -106,7 +118,7 @@ export default function ExecutionDirectoryControl({
   // UI Demand Leases make remote presence optimistic: while the picker is
   // open (or the Device switch is pending) the chip is yellow. Only green,
   // yellow and red exist; the local authority always stays green.
-  const chipState = loading
+  const chipState = switchPending
     ? "is-connecting"
     : resolvedDevice?.is_self
     ? "is-local"
@@ -114,6 +126,8 @@ export default function ExecutionDirectoryControl({
     ? "is-connecting"
     : connectivityState === "connected"
     ? "is-connected"
+    : connectivityState === "connecting"
+    ? "is-connecting"
     : "is-not-connected";
   const pickerDeviceIds = useMemo(
     () =>
@@ -158,7 +172,12 @@ export default function ExecutionDirectoryControl({
           );
           return;
         }
-        if (!(await onSwitchDevice(position))) return;
+        if (!(await onSwitchDevice(position))) {
+          // The handoff failed. Keep the execution-target lease in place and
+          // close the picker so the red chip itself is the retry affordance.
+          setEditing(null);
+          return;
+        }
       } else {
         onSaved(await executionDirectoryApi.update(chatId, position));
       }

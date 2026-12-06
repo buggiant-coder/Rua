@@ -25,6 +25,10 @@ import {
 } from "@/pages/Chat/conversationAddress";
 import { prepareChatTransition } from "../preparedChatTransition";
 import ExecutionDirectoryControl from "../ExecutionDirectoryControl";
+import {
+  executionTargetLeaseId,
+  usePresenceLease,
+} from "@/hooks/usePresenceLease";
 import * as drafts from "../drafts";
 import { projectChatDraftKey } from "../../Projects/projectChatNavigation";
 import { Modal, TextArea, toast } from "@/ui";
@@ -679,6 +683,45 @@ export default function OwnedConversationSurface({
   const draftKey = externalDraftKey ?? viewKey;
   const [recalledDraft, setRecalledDraft] =
     useState<RecalledComposerDraft | null>(null);
+  const [pendingTargetDeviceId, setPendingTargetDeviceId] = useState<
+    string | null
+  >(null);
+  const executionTargetDeviceId =
+    draftExecutionPosition?.device_id ?? authorityPlacementDeviceId ?? null;
+  const executionTargetDevice = executionLocation?.devices.find(
+    (device) => device.device_id === executionTargetDeviceId,
+  );
+  const executionTargetDeviceIds =
+    executionLocation &&
+    !executionLocation.archived &&
+    executionTargetDevice &&
+    !executionTargetDevice.is_self
+      ? [executionTargetDevice.device_id]
+      : [];
+  usePresenceLease({
+    // One deterministic lease per Chat/surface: switching the target mutates
+    // the same lease's device set instead of creating a new demand.
+    leaseId: executionTargetLeaseId(conversationId ?? draftKey, unmaterialized),
+    enabled:
+      Boolean(executionLocation) &&
+      !executionLocation?.archived &&
+      Boolean(conversationId),
+    deviceIds: executionTargetDeviceIds,
+    reason: "execution_target",
+  });
+  const switchExecutionDevice = executionLocation?.onSwitchDevice;
+  const handleSwitchDevice = useCallback(
+    async (position: ExecutionPosition) => {
+      if (!switchExecutionDevice) return false;
+      setPendingTargetDeviceId(position.device_id);
+      try {
+        return await switchExecutionDevice(position);
+      } finally {
+        setPendingTargetDeviceId(null);
+      }
+    },
+    [switchExecutionDevice],
+  );
 
   useEffect(() => {
     if (chatModel !== undefined) {
@@ -1114,6 +1157,16 @@ export default function OwnedConversationSurface({
                     : null)
                 }
                 history={runtime.authoritativeHistory}
+                pending={
+                  pendingTargetDeviceId !== null ||
+                  Boolean(executionLocation.loading)
+                }
+                pendingTargetDeviceId={pendingTargetDeviceId}
+                onSwitchDevice={
+                  executionLocation.onSwitchDevice
+                    ? handleSwitchDevice
+                    : undefined
+                }
                 onSaved={runtime.applyCommittedExecutionDirectory}
               />
             ) : undefined

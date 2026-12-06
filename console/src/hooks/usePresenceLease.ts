@@ -10,6 +10,11 @@ const RENEW_INTERVAL_MS = 30_000;
 
 let fallbackLeaseSequence = 0;
 
+/** Stable lease id for the Chat's remote execution target across switches. */
+export function executionTargetLeaseId(chatId: string, draft: boolean): string {
+  return `ui-execution_target-${draft ? "draft" : "chat"}-${chatId}`;
+}
+
 function createLeaseId(reason: PresenceLeaseReason): string {
   if (typeof crypto !== "undefined" && "randomUUID" in crypto) {
     return `ui-${reason}-${crypto.randomUUID()}`;
