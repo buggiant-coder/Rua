@@ -46,6 +46,7 @@ pub mod console_user_notification;
 pub mod device_command_bus;
 pub mod device_context;
 pub mod device_network_availability;
+pub mod device_presence;
 pub mod device_read_check;
 pub mod device_session_access;
 pub mod durable_publication_watermark;

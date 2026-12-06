@@ -60,6 +60,10 @@ pub struct InboundApplyRuntime {
     active_stream_broadcast_hub:
         Option<Arc<crate::services::active_stream_broadcast::ActiveStreamBroadcastHub>>,
     chat_activity_wake_hub: Option<Arc<crate::services::chat_activity_wake::ChatActivityWakeHub>>,
+    /// Weak on purpose: the apply runtime is rebuilt per drain and must not keep
+    /// the server-owned presence service (which lives on `AppState`) alive.
+    device_presence:
+        Option<std::sync::Weak<crate::services::device_presence::DevicePresenceService>>,
 }
 
 impl InboundApplyRuntime {
@@ -102,6 +106,7 @@ impl InboundApplyRuntime {
             apply_lock: Arc::clone(&state.inbound_apply_lock),
             active_stream_broadcast_hub: Some(Arc::clone(&state.active_stream_broadcast_hub)),
             chat_activity_wake_hub: Some(Arc::clone(&state.chat_activity_wake_hub)),
+            device_presence: Some(Arc::downgrade(&state.device_presence)),
         }
     }
 
@@ -138,6 +143,7 @@ impl InboundApplyRuntime {
             apply_lock,
             active_stream_broadcast_hub: None,
             chat_activity_wake_hub: None,
+            device_presence: None,
         }
     }
 
@@ -229,6 +235,7 @@ impl InboundApplyRuntime {
             active_stream_broadcast_hub: self.active_stream_broadcast_hub.clone(),
             chat_activity_wake_hub: self.chat_activity_wake_hub.clone(),
             device_session_manager,
+            device_presence: self.device_presence.clone(),
             sync_stage_recorder: Arc::clone(&self.sync_stage_recorder),
         })
         .await;
@@ -440,6 +447,7 @@ impl InboundApplyRuntime {
             active_stream_broadcast_hub: self.active_stream_broadcast_hub.clone(),
             chat_activity_wake_hub: self.chat_activity_wake_hub.clone(),
             device_session_manager,
+            device_presence: self.device_presence.clone(),
             sync_stage_recorder: Arc::clone(&self.sync_stage_recorder),
         })
         .await;
@@ -507,6 +515,8 @@ struct InboundDrainContext<'a> {
         Option<Arc<crate::services::active_stream_broadcast::ActiveStreamBroadcastHub>>,
     chat_activity_wake_hub: Option<Arc<crate::services::chat_activity_wake::ChatActivityWakeHub>>,
     device_session_manager: Option<rua_device_network::DeviceSessionManager>,
+    device_presence:
+        Option<std::sync::Weak<crate::services::device_presence::DevicePresenceService>>,
     sync_stage_recorder: Arc<rua_sync::stage_diagnostics::SyncStageRecorder>,
 }
 
@@ -537,6 +547,7 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
         active_stream_broadcast_hub,
         chat_activity_wake_hub,
         device_session_manager,
+        device_presence,
         sync_stage_recorder,
     } = args;
     let started = Instant::now();
@@ -638,6 +649,7 @@ async fn drain_inbound_inbox(args: InboundDrainContext<'_>) -> InboundDrainResul
             active_stream_broadcast_hub: active_stream_broadcast_hub.clone(),
             chat_activity_wake_hub: chat_activity_wake_hub.clone(),
             device_session_manager: device_session_manager.clone(),
+            device_presence: device_presence.clone(),
             sync_stage_recorder: Arc::clone(&sync_stage_recorder),
         })
         .await;
@@ -681,6 +693,8 @@ struct InboundBatchContext<'a> {
         Option<Arc<crate::services::active_stream_broadcast::ActiveStreamBroadcastHub>>,
     chat_activity_wake_hub: Option<Arc<crate::services::chat_activity_wake::ChatActivityWakeHub>>,
     device_session_manager: Option<rua_device_network::DeviceSessionManager>,
+    device_presence:
+        Option<std::sync::Weak<crate::services::device_presence::DevicePresenceService>>,
     sync_stage_recorder: Arc<rua_sync::stage_diagnostics::SyncStageRecorder>,
 }
 
@@ -719,6 +733,8 @@ struct InboundApplyContext<'a> {
     chat_activity_wake_hub:
         &'a Option<Arc<crate::services::chat_activity_wake::ChatActivityWakeHub>>,
     device_session_manager: &'a Option<rua_device_network::DeviceSessionManager>,
+    device_presence:
+        &'a Option<std::sync::Weak<crate::services::device_presence::DevicePresenceService>>,
     sync_stage_recorder: &'a rua_sync::stage_diagnostics::SyncStageRecorder,
 }
 
@@ -750,6 +766,7 @@ async fn drain_inbound_batch(args: InboundBatchContext<'_>) -> InboundBatchResul
         active_stream_broadcast_hub,
         chat_activity_wake_hub,
         device_session_manager,
+        device_presence,
         sync_stage_recorder,
     } = args;
     let Some(log) = v4_log else {
@@ -794,6 +811,7 @@ async fn drain_inbound_batch(args: InboundBatchContext<'_>) -> InboundBatchResul
         active_stream_broadcast_hub: &active_stream_broadcast_hub,
         chat_activity_wake_hub: &chat_activity_wake_hub,
         device_session_manager: &device_session_manager,
+        device_presence: &device_presence,
         sync_stage_recorder: sync_stage_recorder.as_ref(),
     };
     let mut result = InboundBatchResult::default();
@@ -953,6 +971,13 @@ async fn apply_readable_inbound_change(
                             | rua_sync::sync_registry::RegistryApplyStatus::AlreadyApplied
                     )
                 {
+                    if let Some(device_presence) = context
+                        .device_presence
+                        .as_ref()
+                        .and_then(|presence| presence.upgrade())
+                    {
+                        device_presence.reconcile().await;
+                    }
                     if let Some(session_manager) = context.device_session_manager {
                         match session_manager.reconcile_peer_directory() {
                             Ok(invalidated) if !invalidated.is_empty() => {

@@ -223,6 +223,7 @@ pub struct AppState {
     pub device_network: Arc<crate::services::device_session_access::DeviceNetworkAccess>,
     pub device_network_availability:
         Arc<crate::services::device_network_availability::DeviceNetworkAvailability>,
+    pub device_presence: Arc<crate::services::device_presence::DevicePresenceService>,
     pub user_notifications: Arc<crate::services::user_notification::UserNotificationService>,
     pub user_notification_events:
         Arc<crate::services::console_user_notification::ConsoleUserNotificationAdapter>,
@@ -300,6 +301,7 @@ struct ForegroundOperationLifecycleContext {
     device_network: Weak<crate::services::device_session_access::DeviceNetworkAccess>,
     device_network_availability:
         Weak<crate::services::device_network_availability::DeviceNetworkAvailability>,
+    device_presence: Weak<crate::services::device_presence::DevicePresenceService>,
     sync_node: Weak<tokio::sync::Mutex<Option<rua_sync::endpoint::SyncNode>>>,
     sync_transfer_session_manager:
         Weak<std::sync::RwLock<Option<rua_device_network::DeviceSessionManager>>>,
@@ -323,6 +325,9 @@ impl ForegroundOperationLifecycleContext {
         else {
             return;
         };
+        if let Some(device_presence) = self.device_presence.upgrade() {
+            device_presence.release_all().await;
+        }
         clear_sync_node_parts(
             &inbound_apply_lock,
             &device_network,
@@ -998,6 +1003,15 @@ impl AppState {
             rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir).read_enabled();
 
         let sync_enabled = Arc::new(AtomicBool::new(sync_enabled_flag));
+        let device_presence = Arc::new(
+            crate::services::device_presence::DevicePresenceService::new(
+                data_dir.clone(),
+                profile.sync_runtime_host_profile(),
+                Arc::clone(&sync_device_cell),
+                Arc::clone(&device_network_cell),
+                Arc::clone(&sync_enabled),
+            ),
+        );
         let sync_trigger = Arc::new(tokio::sync::RwLock::new(None));
         let sync_runtime = Arc::new(SyncRuntimeController::new(Arc::clone(&sync_trigger)));
         let sync_ns_cell: Arc<std::sync::RwLock<Option<Arc<rua_sync::identity::NetworkSecret>>>> =
@@ -1767,6 +1781,7 @@ impl AppState {
             device_key,
             device_network: device_network_cell,
             device_network_availability,
+            device_presence,
             user_notifications,
             user_notification_events,
             sync_node: sync_node_cell,
@@ -2044,6 +2059,7 @@ impl AppState {
         }
         if self.sync_node.lock().await.is_some() {
             self.device_network_availability.mark_ready();
+            self.device_presence.reconcile().await;
             return Ok(());
         }
         self.device_network_availability.mark_starting();
@@ -2246,6 +2262,7 @@ impl AppState {
         };
         *self.sync_transfer_session_manager.write().unwrap() = Some(session_manager);
         self.device_network_availability.mark_ready();
+        self.device_presence.reconcile().await;
         if let Some(old_node) = old_node.as_ref() {
             old_node.shutdown().await;
         } else if let Some(old_runtime) = old_runtime.as_ref() {
@@ -2258,6 +2275,7 @@ impl AppState {
 
     pub async fn clear_sync_node(&self) {
         self.sync_runtime.mark_not_paired().await;
+        self.device_presence.release_all().await;
         clear_sync_node_parts(
             &self.inbound_apply_lock,
             &self.device_network,
@@ -2269,6 +2287,7 @@ impl AppState {
     }
 
     pub async fn suspend_device_network_runtime(&self) {
+        self.device_presence.release_all().await;
         clear_sync_node_parts(
             &self.inbound_apply_lock,
             &self.device_network,
@@ -2297,6 +2316,7 @@ impl AppState {
             inbound_apply_lock: Arc::downgrade(&self.inbound_apply_lock),
             device_network: Arc::downgrade(&self.device_network),
             device_network_availability: Arc::downgrade(&self.device_network_availability),
+            device_presence: Arc::downgrade(&self.device_presence),
             sync_node: Arc::downgrade(&self.sync_node),
             sync_transfer_session_manager: Arc::downgrade(&self.sync_transfer_session_manager),
         };

@@ -1199,6 +1199,9 @@ async fn enable_sync(state: axum::extract::State<AppState>) -> Response {
         tracing::error!(error = %e, "[sync] failed to write enabled flag");
     }
 
+    // Enabling Sync makes every paired Device eligible for Global Presence.
+    state.device_presence.reconcile().await;
+
     (
         StatusCode::OK,
         Json(EnableResponse {
@@ -1331,6 +1334,7 @@ async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
 
     // Block new work before draining the runtime and releasing persistent stores.
     state.sync_enabled.store(false, Ordering::SeqCst);
+    state.device_presence.release_all().await;
     state.sync_runtime.shutdown_unavailable().await;
     state.clear_sync_node().await;
     let _apply_guard = state.inbound_apply_lock.lock().await;

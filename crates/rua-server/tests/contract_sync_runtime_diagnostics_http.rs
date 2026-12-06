@@ -28,8 +28,92 @@ fn build_app(profile: ServerProfile) -> (Router, TempDir, AppState) {
     let app = Router::new()
         .nest("/api", sync_router())
         .nest("/api", platform_router())
+        .nest("/api", rua_server::endpoints::sync_devices::router())
         .with_state(state.clone());
     (app, tmp, state)
+}
+
+/// A paired Test/Desktop root whose Device List already contains one remote
+/// peer, mirroring a completed pairing handshake without running one.
+fn build_paired_app_with_peer(profile: ServerProfile) -> (Router, TempDir, AppState, String) {
+    let tmp = TempDir::new().expect("tempdir");
+    std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
+    let sync_dir = tmp.path().join("sync");
+    std::fs::create_dir_all(&sync_dir).expect("sync dir");
+    NetworkSecret::generate()
+        .save(&sync_dir)
+        .expect("network secret");
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+    store.write_enabled(true).expect("enable sync");
+    let peer = DeviceIdentity::generate();
+    let peer_device_id = peer.device_id_short();
+    let mut device_list = DeviceList::new();
+    device_list.add_device(DeviceEntry {
+        device_id: peer_device_id,
+        public_key: *peer.public_key().as_bytes(),
+        label: "peer".to_string(),
+        friendly_name: "Peer".to_string(),
+        added_at_ms: 1,
+        last_seen_ms: 1,
+        direct_addrs: Vec::new(),
+    });
+    store
+        .write_device_list(&device_list)
+        .expect("write device list");
+    let state = AppState::from_tempdir(tmp.path().to_path_buf(), profile);
+    let app = Router::new()
+        .nest("/api", sync_router())
+        .nest("/api", platform_router())
+        .nest("/api", rua_server::endpoints::sync_devices::router())
+        .with_state(state.clone());
+    (app, tmp, state, hex::encode(peer_device_id))
+}
+
+async fn wait_for_presence_interests(state: &AppState, expected: &[&str]) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let diagnostics = state.device_presence.diagnostics();
+        if diagnostics
+            .interests
+            .iter()
+            .map(String::as_str)
+            .eq(expected.iter().copied())
+        {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "Device Presence interests never settled on {expected:?}: {diagnostics:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}
+
+async fn wait_for_device_connectivity_state(
+    app: &Router,
+    device_id: &str,
+    expected: &str,
+) -> Value {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+    loop {
+        let body = read_json(request(app, Method::GET, "/api/sync/devices", None).await).await;
+        let state = body["devices"]
+            .as_array()
+            .and_then(|devices| {
+                devices
+                    .iter()
+                    .find(|device| device["device_id"] == device_id)
+            })
+            .map(|device| device["connectivity_state"].clone());
+        if state.as_ref().and_then(Value::as_str) == Some(expected) {
+            return body;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "connectivity for {device_id} never became {expected}: {body}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
 }
 
 async fn request(
@@ -992,4 +1076,79 @@ async fn persisted_membership_rejects_a_different_namespace_after_suspension() {
     assert_eq!(diagnostics["identity"]["status"], "identity_mismatch");
     assert_eq!(diagnostics["progress"]["state"], "identity_mismatch");
     assert!(state.sync_node.lock().await.is_none());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(device_network_lifecycle)]
+async fn desktop_global_presence_retains_paired_peers_and_projects_connecting() {
+    let (app, _tmp, state, peer_device_id) = build_paired_app_with_peer(ServerProfile::Desktop);
+    state
+        .ensure_sync_runtime_active()
+        .await
+        .expect("start paired runtime");
+
+    wait_for_presence_interests(&state, &[peer_device_id.as_str()]).await;
+    let diagnostics = state.device_presence.diagnostics();
+    assert!(diagnostics.global_presence);
+    assert_eq!(diagnostics.interests, vec![peer_device_id.clone()]);
+    assert_eq!(diagnostics.retain_failures, 0, "{diagnostics:?}");
+
+    // The peer is offline, so the retained interest is still an attempt. It
+    // must project as `connecting`, never as `not_connected`.
+    wait_for_device_connectivity_state(&app, &peer_device_id, "connecting").await;
+
+    state.clear_sync_node().await;
+    assert!(
+        state.device_presence.diagnostics().interests.is_empty(),
+        "clearing the runtime must release every retained interest"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[serial_test::serial(device_network_lifecycle)]
+async fn test_profile_global_presence_is_explicit_and_releases_on_disable() {
+    let (app, _tmp, state, peer_device_id) = build_paired_app_with_peer(ServerProfile::Test);
+    state
+        .ensure_sync_runtime_active()
+        .await
+        .expect("start paired runtime");
+
+    // Test profile starts with Global Presence off: pairing eligibility alone
+    // never calls `retain_peer`.
+    let before = state.device_presence.diagnostics();
+    assert!(!before.global_presence, "{before:?}");
+    assert!(before.interests.is_empty(), "{before:?}");
+    assert!(before.desired_peers.is_empty(), "{before:?}");
+    assert_eq!(before.retain_failures, 0, "{before:?}");
+
+    state.device_presence.set_global_presence(true).await;
+    state.device_presence.reconcile().await;
+    wait_for_presence_interests(&state, &[peer_device_id.as_str()]).await;
+    wait_for_device_connectivity_state(&app, &peer_device_id, "connecting").await;
+
+    state.device_presence.set_global_presence(false).await;
+    state.device_presence.release_all().await;
+    assert!(
+        state.device_presence.diagnostics().interests.is_empty(),
+        "disabling Global Presence must release every interest"
+    );
+    wait_for_device_connectivity_state(&app, &peer_device_id, "not_connected").await;
+
+    // Re-enabling and reconciling rebuilds demand; disabling Sync afterwards
+    // releases it again and a later reconcile cannot resurrect it.
+    state.device_presence.set_global_presence(true).await;
+    state.device_presence.reconcile().await;
+    wait_for_presence_interests(&state, &[peer_device_id.as_str()]).await;
+
+    let resp = request(&app, Method::POST, "/api/sync/disable", None).await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        state.device_presence.diagnostics().interests.is_empty(),
+        "disabling Sync must release every retained interest"
+    );
+    state.device_presence.reconcile().await;
+    assert!(
+        state.device_presence.diagnostics().interests.is_empty(),
+        "reconcile must not retain demand while Sync is disabled"
+    );
 }

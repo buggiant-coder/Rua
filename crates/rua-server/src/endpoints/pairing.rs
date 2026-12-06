@@ -397,6 +397,10 @@ async fn handle_pairing_outcome(
         }
     }
 
+    // Pairing only updates eligibility. Session demand appears only when
+    // Global Presence is active for this host profile.
+    state.device_presence.reconcile().await;
+
     match outcome {
         PairingOutcome::Joined { .. } => {
             reinit_sync_after_pairing(state, None, "reinit_after_pairing").await?;

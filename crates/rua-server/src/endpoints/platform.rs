@@ -200,6 +200,7 @@ async fn handle_mobile_foreground(
     host_profile: rua_sync::power_policy::SyncRuntimeHostProfile,
 ) -> Response {
     state.foreground_operations.enter_foreground();
+    state.device_presence.set_global_presence(true).await;
     let needs_rebind = state.device_network_availability.snapshot().state
         != crate::services::device_network_availability::DeviceNetworkAvailabilityState::Ready;
     state.device_network_availability.mark_starting();
@@ -245,6 +246,7 @@ async fn handle_mobile_foreground(
             "[platform-lifecycle] foreground Device Session recovery completed"
         );
         resume_state.device_network_availability.mark_ready();
+        resume_state.device_presence.reconcile().await;
         if let Err(error) = resume_state.repair_scan_and_drain_sync_inbox().await {
             tracing::warn!(
                 error = %error,
@@ -277,6 +279,8 @@ async fn handle_mobile_background(
         .foreground_operations
         .enter_background(policy.allow_background_runtime);
     if policy.allow_background_runtime {
+        state.device_presence.set_global_presence(true).await;
+        state.device_presence.reconcile().await;
         return lifecycle_response(
             LifecycleEvent::Background,
             host_profile,
@@ -289,6 +293,8 @@ async fn handle_mobile_background(
         if let Err(error) = state.retain_device_network_for_foreground_operation().await {
             return sync_runtime_error_response(error);
         }
+        state.device_presence.set_global_presence(true).await;
+        state.device_presence.reconcile().await;
         return lifecycle_response(
             LifecycleEvent::Background,
             host_profile,
@@ -296,6 +302,11 @@ async fn handle_mobile_background(
             state.sync_runtime.state().await,
         );
     }
+
+    // Leaving the foreground without a retained background runtime drops
+    // Global Presence demand before the runtime is suspended.
+    state.device_presence.set_global_presence(false).await;
+    state.device_presence.release_all().await;
 
     let grace = Duration::from_secs(policy.background_flush_grace_secs);
     let app_state = state.clone();
