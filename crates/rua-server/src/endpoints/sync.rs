@@ -1358,8 +1358,51 @@ async fn disable_sync(state: axum::extract::State<AppState>) -> Response {
         *trigger_guard = None;
     }
 
+    // Keep the local Device row and its name fact: disabling sync must not
+    // delete the user's saved local name. Membership/export still stops because
+    // sync is disabled; unrelated remote rows are dropped from the projection.
     let control_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
-    let _ = control_store.remove_device_list();
+    let local_device_id_hex = state.sync_device.read().ok().and_then(|guard| {
+        guard
+            .as_ref()
+            .map(|device| hex::encode(device.device_id_short()))
+    });
+    let device_list_exists = control_store.device_list_path().exists();
+    match (
+        local_device_id_hex,
+        device_list_exists
+            .then(|| control_store.read_device_list())
+            .transpose(),
+    ) {
+        (Some(local_device_id_hex), Ok(Some(mut device_list))) => {
+            device_list
+                .devices
+                .retain(|entry| hex::encode(entry.device_id) == local_device_id_hex);
+            device_list
+                .name_records
+                .retain(|key, _| key == &local_device_id_hex);
+            if let Err(error) = control_store.write_device_list(&device_list) {
+                tracing::warn!(
+                    error = %error,
+                    "[sync] failed to preserve the local Device name while disabling"
+                );
+            }
+        }
+        (Some(_), Ok(None)) => {
+            // No projection file exists yet: nothing to preserve.
+        }
+        (_, Err(error)) => {
+            tracing::warn!(
+                error = %error,
+                "[sync] failed to read the device list while disabling; keeping it unchanged"
+            );
+        }
+        (None, _) => {
+            tracing::warn!(
+                "[sync] local Device identity unavailable while disabling; keeping the device list unchanged"
+            );
+        }
+    }
     let _ = std::fs::remove_file(sync_dir.join("revocation_state.json"));
     let pending_ops_dir = sync_dir.join("pending_ops");
     if pending_ops_dir.exists() {

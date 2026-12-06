@@ -133,7 +133,10 @@ async fn list_devices(state: axum::extract::State<AppState>) -> Response {
             DeviceDto {
                 device_id: device_id.clone(),
                 public_key: hex::encode(d.public_key),
-                friendly_name: d.friendly_name.clone(),
+                friendly_name: device_list
+                    .display_name(&d.device_id)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| d.friendly_name.clone()),
                 label: d.label.clone(),
                 added_at_ms: d.added_at_ms,
                 last_seen_ms: d.last_seen_ms,
@@ -152,16 +155,18 @@ async fn list_devices(state: axum::extract::State<AppState>) -> Response {
 }
 
 fn local_device_dto(state: &AppState) -> Option<DeviceDto> {
-    let guard = state.sync_device.read().ok()?;
-    let device = guard.as_ref()?;
-    let public_key = device.public_key().to_bytes();
+    let (device_id, public_key) = {
+        let guard = state.sync_device.read().ok()?;
+        let device = guard.as_ref()?;
+        (device.device_id_short(), device.public_key().to_bytes())
+    };
+    let friendly_name = saved_local_device_name(&state.rua_root, &device_id).unwrap_or_else(|| {
+        rua_sync::device_list::default_friendly_name(std::env::consts::OS, &public_key)
+    });
     Some(DeviceDto {
-        device_id: hex::encode(device.device_id_short()),
+        device_id: hex::encode(device_id),
         public_key: hex::encode(public_key),
-        friendly_name: rua_sync::device_list::default_friendly_name(
-            std::env::consts::OS,
-            &public_key,
-        ),
+        friendly_name,
         label: std::env::consts::OS.to_string(),
         added_at_ms: 0,
         last_seen_ms: 0,
@@ -170,6 +175,13 @@ fn local_device_dto(state: &AppState) -> Option<DeviceDto> {
         session_path: None,
         session_rtt_ms: None,
     })
+}
+
+fn saved_local_device_name(rua_root: &std::path::Path, device_id: &[u8; 8]) -> Option<String> {
+    rua_sync::control_store::SyncControlStore::from_sync_dir(rua_root.join("sync"))
+        .read_device_list()
+        .ok()
+        .and_then(|device_list| device_list.display_name(device_id).map(str::to_string))
 }
 
 async fn device_activity(State(state): State<AppState>) -> Response {
@@ -292,8 +304,9 @@ async fn rename_device(
     if let Some(r) = require_sync_enabled(&state) {
         return r;
     }
-    if body.friendly_name.is_empty() {
-        return ApiError::BadRequest("friendly_name must not be empty".into()).into_response();
+    let friendly_name = body.friendly_name.trim();
+    if friendly_name.is_empty() {
+        return ApiError::BadRequest("friendly_name must not be blank".into()).into_response();
     }
 
     let device_id_bytes = match parse_device_id(&body.device_id) {
@@ -301,44 +314,57 @@ async fn rename_device(
         Err(e) => return ApiError::BadRequest(e).into_response(),
     };
 
-    let author = match state
+    let local_device = state
         .sync_device
         .read()
         .ok()
-        .and_then(|guard| guard.as_ref().map(|device| device.device_id_short()))
-    {
-        Some(author) => author,
-        None => {
-            return ApiError::Internal("local Device identity unavailable".into()).into_response()
-        }
+        .and_then(|guard| guard.as_ref().cloned());
+    let Some(local_device) = local_device else {
+        return ApiError::Internal("local Device identity unavailable".into()).into_response();
     };
+    let local_device_id = local_device.device_id_short();
+    let is_self = is_self_device(&state, &device_id_bytes);
+
     let record = {
         let _apply_guard = state.inbound_apply_lock.lock().await;
-        match rua_sync::control_store::SyncControlStore::from_data_dir(&state.rua_root)
-            .commit_device_name(&device_id_bytes, &body.friendly_name, author)
-        {
-            Ok(record) => record,
-            Err(error) => {
-                return ApiError::Internal(format!("commit device name: {error}")).into_response()
-            }
+        let store = rua_sync::control_store::SyncControlStore::from_data_dir(&state.rua_root);
+        if is_self {
+            store
+                .commit_local_device_name(
+                    &device_id_bytes,
+                    &local_device.public_key().to_bytes(),
+                    friendly_name,
+                )
+                .map(Some)
+        } else {
+            store.commit_device_name(&device_id_bytes, friendly_name, local_device_id)
         }
     };
 
-    if let Some(name_record) = record {
-        let _ = crate::sync_publication::publish_sync_fact(
-            &state,
-            crate::sync_publication::SyncPublicationFact::DeviceListDeviceRenamed {
-                device_id_hex: hex::encode(device_id_bytes),
-                name_record,
-            },
-        )
-        .await;
-    }
+    let name_record = match record {
+        Ok(Some(record)) => record,
+        Ok(None) => {
+            return ApiError::NotFound(format!("unknown device: {}", body.device_id))
+                .into_response()
+        }
+        Err(error) => {
+            return ApiError::Internal(format!("commit device name: {error}")).into_response()
+        }
+    };
+
+    let _ = crate::sync_publication::publish_sync_fact(
+        &state,
+        crate::sync_publication::SyncPublicationFact::DeviceListDeviceRenamed {
+            device_id_hex: hex::encode(device_id_bytes),
+            name_record,
+        },
+    )
+    .await;
 
     let resp = serde_json::json!({
         "renamed": true,
         "device_id": body.device_id,
-        "friendly_name": body.friendly_name
+        "friendly_name": friendly_name,
     });
     (StatusCode::OK, Json(resp)).into_response()
 }

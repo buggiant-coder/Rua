@@ -191,3 +191,96 @@ fn pending_migration_marker_roundtrips_and_removes() {
     store.remove_pending_migration().unwrap();
     assert!(!store.pending_migration_path().exists());
 }
+
+#[test]
+fn local_name_commit_creates_the_missing_local_row_and_name_record() {
+    use rua_sync::hlc::HlcTimestamp;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SyncControlStore::from_data_dir(tmp.path());
+    let public_key = [7u8; 32];
+
+    let record = store
+        .commit_local_device_name(&[5; 8], &public_key, "admin的Mac Mini")
+        .unwrap();
+
+    assert_eq!(record.friendly_name, "admin的Mac Mini");
+    assert_eq!(
+        HlcTimestamp::from_sortable_bytes(&record.revision).device_id,
+        [5; 8],
+        "local name facts are authored by the local Device"
+    );
+    let stored = store.read_device_list().unwrap();
+    let entry = stored
+        .devices
+        .iter()
+        .find(|device| device.device_id == [5; 8])
+        .expect("local row is materialized");
+    assert_eq!(entry.public_key, public_key);
+    assert_eq!(entry.label, std::env::consts::OS);
+    assert_eq!(entry.friendly_name, "admin的Mac Mini");
+    assert_eq!(stored.name_records[&hex::encode([5; 8])], record);
+    assert_eq!(stored.display_name(&[5; 8]), Some("admin的Mac Mini"));
+}
+
+#[test]
+fn local_name_commit_advances_hlc_and_preserves_unknown_fields() {
+    use rua_sync::device_list::DeviceNameRecord;
+    use rua_sync::hlc::HlcTimestamp;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SyncControlStore::from_data_dir(tmp.path());
+    let observed = HlcTimestamp {
+        wall_ms: u64::MAX - 1,
+        counter: u32::MAX,
+        device_id: [9; 8],
+    };
+    let mut list = DeviceList {
+        devices: vec![sample_device()],
+        ..Default::default()
+    };
+    list.extra.insert(
+        "future_list_metadata".into(),
+        serde_json::json!({"kept": true}),
+    );
+    let mut previous = DeviceNameRecord {
+        friendly_name: "remote name".into(),
+        revision: observed.to_sortable_bytes(),
+        ..Default::default()
+    };
+    previous
+        .extra
+        .insert("future_name_metadata".into(), serde_json::json!(42));
+    list.name_records.insert(hex::encode([1; 8]), previous);
+    store.write_device_list(&list).unwrap();
+
+    let first = store
+        .commit_local_device_name(&[1; 8], &[1; 32], "first local name")
+        .unwrap();
+    assert!(HlcTimestamp::from_sortable_bytes(&first.revision) > observed);
+    let second = store
+        .commit_local_device_name(&[1; 8], &[1; 32], "second local name")
+        .unwrap();
+    assert!(
+        HlcTimestamp::from_sortable_bytes(&second.revision)
+            > HlcTimestamp::from_sortable_bytes(&first.revision)
+    );
+
+    let stored = store.read_device_list().unwrap();
+    assert_eq!(stored.devices[0].friendly_name, "second local name");
+    assert_eq!(stored.name_records[&hex::encode([1; 8])], second);
+    assert_eq!(stored.extra["future_list_metadata"]["kept"], true);
+    assert_eq!(second.extra["future_name_metadata"], 42);
+}
+
+#[test]
+fn remote_name_commit_still_requires_existing_membership() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = SyncControlStore::from_data_dir(tmp.path());
+
+    let committed = store
+        .commit_device_name(&[5; 8], "unknown device", [1; 8])
+        .unwrap();
+    assert!(committed.is_none());
+    assert!(store.read_device_list().unwrap().devices.is_empty());
+}

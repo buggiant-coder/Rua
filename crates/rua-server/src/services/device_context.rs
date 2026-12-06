@@ -29,13 +29,12 @@ pub fn known_devices_for_runtime(
 }
 
 pub fn device_name_snapshot(data_dir: &Path, device_id: &str) -> Option<String> {
-    load_device_list(data_dir).and_then(|device_list| {
-        device_list
-            .devices
-            .iter()
-            .find(|device| hex::encode(device.device_id) == device_id)
-            .and_then(device_display_name)
-    })
+    let device_list = load_device_list(data_dir)?;
+    let device = device_list
+        .devices
+        .iter()
+        .find(|device| hex::encode(device.device_id) == device_id)?;
+    device_display_name(&device_list, device)
 }
 
 fn load_device_list(data_dir: &Path) -> Option<DeviceList> {
@@ -58,10 +57,9 @@ fn device_to_runtime_json(
     })
 }
 
-fn device_display_name(device: &DeviceEntry) -> Option<String> {
-    let friendly = device.friendly_name.trim();
-    if !friendly.is_empty() {
-        return Some(friendly.to_string());
+fn device_display_name(device_list: &DeviceList, device: &DeviceEntry) -> Option<String> {
+    if let Some(name) = device_list.display_name(&device.device_id) {
+        return Some(name.to_string());
     }
     let label = device.label.trim();
     if !label.is_empty() {

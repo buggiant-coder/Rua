@@ -620,3 +620,33 @@ async fn removal_keeps_name_fact_without_exporting_membership_and_repair_restore
         "My Phone"
     );
 }
+
+#[tokio::test]
+async fn unpaired_local_rename_survives_pairing_merge_with_stale_snapshot() {
+    let data = tempfile::tempdir().unwrap();
+    let control = rua_sync::control_store::SyncControlStore::from_data_dir(data.path());
+    let renamed = control
+        .commit_local_device_name(&[1; 8], &[1; 32], "My Mac")
+        .unwrap();
+
+    // Pairing captured a projection before the rename: it only carries the
+    // automatic default name and no committed name fact.
+    let captured = DeviceList {
+        devices: vec![sample_device(1, "auto-default")],
+        ..Default::default()
+    };
+    let mut paired = captured.clone();
+    paired.merge_name_facts_from(&control.read_device_list().unwrap());
+
+    assert_eq!(
+        paired.devices[0].friendly_name, "My Mac",
+        "pairing must keep the locally committed name"
+    );
+    assert_eq!(paired.name_records[&hex::encode([1; 8])], renamed);
+
+    control.write_device_list(&paired).unwrap();
+    assert_eq!(
+        control.read_device_list().unwrap().display_name(&[1; 8]),
+        Some("My Mac")
+    );
+}
