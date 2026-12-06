@@ -3,7 +3,7 @@ import ExecutionDirectoryFields from "../Chat/ExecutionDirectoryFields";
 import { validateExecutionPosition } from "@/api/modules/executionDirectory";
 import { useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { FolderPen, Plus, X } from "lucide-react";
+import { Folder, FolderPen, Plus, X } from "lucide-react";
 import { projectsApi } from "@/api/modules/projects";
 import type { DeviceDto } from "@/api/modules/sync";
 import type {
@@ -232,7 +232,10 @@ export default function ProjectEditDialog(props: ProjectFormProps) {
               disabled={saving}
             />
           </FormField>
-          <section aria-label={t("executionLocation.projectDefault")}>
+          <section
+            className={styles.section}
+            aria-label={t("executionLocation.projectDefault")}
+          >
             <h3>{t("executionLocation.projectDefault")}</h3>
             <ExecutionDirectoryFields
               position={executionDefault}
@@ -246,83 +249,89 @@ export default function ProjectEditDialog(props: ProjectFormProps) {
               onError={(cause) => setError(extractFriendlyMessage(cause))}
             />
           </section>
-          <section aria-label={t("projects.resourceFolders")}>
+          <section
+            className={styles.section}
+            aria-label={t("projects.resourceFolders")}
+          >
             <div className={styles.sectionHeader}>
               <h3>{t("projects.resourceFolders")}</h3>
               <Btn
-                variant="outline"
+                size="sm"
+                variant="ghost"
                 disabled={saving}
                 onClick={() => openPicker("add")}
               >
-                <Plus size={15} />
+                <Plus size={14} />
                 {t("projects.addFolder")}
               </Btn>
             </div>
             {!directories.length && <p>{t("projects.noResourceFolders")}</p>}
             <div className={styles.folderList}>
-              {directories.map((row, i) => (
-                <div
-                  key={
-                    row.directory_id ??
-                    JSON.stringify([row.device_id, row.resource_root])
-                  }
-                  className={styles.folderRow}
-                >
-                  <div className={styles.folderDetails}>
-                    <TextInput
-                      aria-label={t("projects.resourceName")}
-                      placeholder={
-                        row.resource_root
-                          .split(/[\\/]/)
-                          .filter(Boolean)
-                          .pop() || row.resource_root
-                      }
-                      disabled={saving}
-                      value={row.display_name ?? ""}
-                      onChange={(e) => {
-                        const value = e.target.value;
-                        setDirectories((previous) =>
-                          previous.map((item, n) =>
-                            n === i
-                              ? { ...item, display_name: value || undefined }
-                              : item,
-                          ),
-                        );
-                      }}
-                    />
-                    <span>
-                      {projectResourceDeviceLabel(row.device_id, devices)}
-                    </span>
-                    <code
-                      className={styles.folderPath}
-                      title={row.resource_root}
-                    >
-                      {row.resource_root}
-                    </code>
-                  </div>
-                  <Btn
-                    variant="ghost"
-                    title={t("projects.changeFolder")}
-                    aria-label={t("projects.changeFolder")}
-                    disabled={saving}
-                    onClick={() => openPicker(i)}
-                  >
-                    <FolderPen size={16} />
-                  </Btn>
-                  <button
-                    type="button"
-                    className={styles.removeFolder}
-                    title={t("projects.detachFolder")}
-                    aria-label={t("projects.detachFolder")}
-                    disabled={saving}
-                    onClick={() =>
-                      setDirectories(directories.filter((_, n) => n !== i))
+              {directories.map((row, i) => {
+                const folderName =
+                  row.display_name ??
+                  row.resource_root.split(/[\\/]/).filter(Boolean).pop() ??
+                  row.resource_root;
+                return (
+                  <div
+                    key={
+                      row.directory_id ??
+                      JSON.stringify([row.device_id, row.resource_root])
                     }
+                    className={styles.folderRow}
                   >
-                    <X size={16} />
-                  </button>
-                </div>
-              ))}
+                    <span className={styles.folderIcon} aria-hidden="true">
+                      <Folder size={16} />
+                    </span>
+                    <div className={styles.folderMain}>
+                      <span className={styles.folderName} title={folderName}>
+                        {folderName}
+                      </span>
+                      <div className={styles.folderMeta}>
+                        <span className={styles.folderDevice}>
+                          {projectResourceDeviceLabel(row.device_id, devices)}
+                        </span>
+                        <span
+                          className={styles.folderSeparator}
+                          aria-hidden="true"
+                        >
+                          ·
+                        </span>
+                        <code
+                          className={styles.folderPath}
+                          title={row.resource_root}
+                        >
+                          {row.resource_root}
+                        </code>
+                      </div>
+                    </div>
+                    <div className={styles.folderActions}>
+                      <Btn
+                        size="sm"
+                        variant="ghost"
+                        title={t("projects.changeFolder")}
+                        aria-label={t("projects.changeFolder")}
+                        disabled={saving}
+                        onClick={() => openPicker(i)}
+                      >
+                        <FolderPen size={15} />
+                      </Btn>
+                      <button
+                        type="button"
+                        className={styles.removeFolder}
+                        title={t("projects.detachFolder")}
+                        aria-label={t("projects.detachFolder")}
+                        disabled={saving}
+                        onClick={() =>
+                          setDirectories(directories.filter((_, n) => n !== i))
+                        }
+                      >
+                        <X size={15} />
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
             </div>
           </section>
           {error && <div role="alert">{error}</div>}

@@ -368,7 +368,7 @@ test("Project execution defaults survive creation and stay independent of a rest
     .getByRole("button", { name: "Actions for Work" })
     .click();
   await page.getByRole("menuitem", { name: "Edit project" }).click();
-  await select(page, "Execution device", "Connected Rua service");
+  await select(page, "Execution device", "Current device");
   await dialog.getByRole("button", { name: "Save", exact: true }).click();
   await expect.poll(() => state.getProject()?.execution_default).toBeNull();
   await expectLocationDetails(location, "Chat-managed directory");

@@ -147,3 +147,21 @@ fn inaccessible_directory_is_rejected() {
         Err(ProjectError::DirectoryUnavailable { .. })
     ));
 }
+
+#[test]
+fn directory_roots_are_unique_and_lead_with_home() {
+    let listing = list_project_directory("~").unwrap();
+    assert_eq!(
+        listing.roots.first().map(|root| root.name.as_str()),
+        Some("Home")
+    );
+    let mut paths = std::collections::HashSet::new();
+    for root in &listing.roots {
+        assert!(root.path.is_dir(), "root must exist: {:?}", root.path);
+        assert!(
+            paths.insert(root.path.clone()),
+            "duplicate root path: {:?}",
+            root.path
+        );
+    }
+}

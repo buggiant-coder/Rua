@@ -3,6 +3,7 @@ import type { ExecutionPosition } from "@/api/types/chat";
 import { executionDirectoryApi } from "@/api/modules/executionDirectory";
 import type { DeviceDto } from "@/api/modules/sync";
 import DirectoryPicker from "@/components/DirectoryPicker";
+import { directoryRootLabel } from "@/components/DirectoryPicker/rootLabel";
 import { FormField, Select } from "@/ui";
 
 export default function ExecutionDirectoryFields({
@@ -95,7 +96,10 @@ export default function ExecutionDirectoryFields({
                 return {
                   path: result.path,
                   parent: result.parent_path,
-                  roots: result.roots,
+                  roots: result.roots.map((root) => ({
+                    ...root,
+                    name: directoryRootLabel(root.name, t),
+                  })),
                   directories: result.entries.filter(
                     (e) => e.kind === "directory",
                   ),

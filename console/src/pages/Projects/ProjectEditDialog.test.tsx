@@ -303,19 +303,13 @@ describe("Project resources", () => {
     save();
     expect(api.editResources).not.toHaveBeenCalled();
   });
-  it("renames an offline resource with its original id, without browsing or changing its location", async () => {
+  it("shows the resource name as read-only text", async () => {
     open([]);
-    fireEvent.change(
-      screen.getByRole("textbox", { name: "projects.resourceName" }),
-      { target: { value: "Films" } },
-    );
-    save();
-    await waitFor(() =>
-      expect(api.editResources).toHaveBeenCalledWith("project", 4, [
-        { ...one, display_name: "Films" },
-      ]),
-    );
-    expect(api.browseDirectory).not.toHaveBeenCalled();
+    expect(
+      screen.queryByRole("textbox", { name: "projects.resourceName" }),
+    ).toBeNull();
+    expect(screen.getByText("Initial")).toBeInTheDocument();
+    expect(screen.getByTitle("/shared")).toBeInTheDocument();
   });
   it("detaches the last offline resource and preserves the Project", async () => {
     const saved = open([]);
@@ -363,11 +357,7 @@ describe("Project resources", () => {
     await screen.findByRole("alert");
     expect(folder("common.save")).toBeDisabled();
     click("projects.reloadResources");
-    await waitFor(() =>
-      expect(
-        screen.getByRole("textbox", { name: "projects.resourceName" }),
-      ).toHaveValue("Remote"),
-    );
+    await waitFor(() => expect(screen.getByText("Remote")).toBeVisible());
     click("projects.detachFolder");
     save();
     await waitFor(() =>

@@ -15,6 +15,8 @@
 
   > input {
     width: 100%;
+    font-family: var(--font-mono);
+    font-size: var(--font-sm);
   }
 }
 
@@ -70,103 +72,144 @@
   margin-top: 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
-  background: var(--surface-2);
+  background: var(--surface);
 }
 
-.browserHeader {
-  display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto;
-  align-items: center;
-  gap: 7px;
-  min-height: 34px;
-  padding: 5px 8px;
-  border-bottom: 1px solid var(--border);
-  color: var(--text-2);
-  font-family: var(--font-mono);
-  font-size: 12px;
-
-  > button {
-    padding: 2px 6px;
-    border: 0;
-    border-radius: 4px;
-    color: inherit;
-    background: transparent;
-    cursor: pointer;
-
-    &:hover:not(:disabled) {
-      color: var(--text);
-      background: var(--row-hover);
-    }
-
-    &:disabled {
-      opacity: 0.35;
-      cursor: default;
-    }
-  }
-
-  > span {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-}
-
-.locations,
-.createFolder {
+.locations {
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 8px;
-  padding: 8px;
-  border-bottom: 1px solid var(--border);
-  font-size: 12px;
-  > input {
-    flex: 1;
-    min-width: 120px;
-  }
-  > button {
-    min-height: 36px;
-  }
+  padding: 5px 8px 5px 10px;
+  border-bottom: 1px solid var(--border-soft);
+  font-size: var(--font-xs);
+}
+
+.locationsLabel {
+  color: var(--text-mute);
+  font-size: 11px;
+  white-space: nowrap;
 }
 
 .locations > button {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  border: 1px solid var(--border);
-  border-radius: 5px;
-  padding: 6px 10px;
+  height: 24px;
+  padding: 0 9px;
+  border: 1px solid var(--border-soft);
+  border-radius: var(--radius-md);
   background: transparent;
-  color: var(--text-2);
+  color: var(--text-3);
+  font-size: var(--font-xs);
   cursor: pointer;
+
   &:hover:not(:disabled) {
+    border-color: var(--border);
     background: var(--row-hover);
+    color: var(--text);
+  }
+}
+
+.browserHeader {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 38px;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--border);
+  background: color-mix(in srgb, var(--text) 4%, var(--surface));
+}
+
+.upButton {
+  display: inline-flex;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 0;
+  border-radius: 5px;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  background: transparent;
+  cursor: pointer;
+
+  &:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--row-hover);
+  }
+
+  &:disabled {
+    opacity: 0.35;
+    cursor: default;
+  }
+}
+
+.crumb {
+  flex: 1;
+  overflow: hidden;
+  min-width: 0;
+  padding-left: 2px;
+  color: var(--text-3);
+  font-family: var(--font-mono);
+  font-size: var(--font-xs);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.createButton {
+  flex-shrink: 0;
+}
+
+.createFolder {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-bottom: 1px solid var(--border-soft);
+  background: color-mix(in srgb, var(--text) 4%, var(--surface));
+
+  > input {
+    flex: 1;
+    height: 30px;
+    min-width: 120px;
+    font-size: var(--font-sm);
   }
 }
 
 .entries {
-  max-height: 210px;
+  max-height: 238px;
   overflow: auto;
-  padding: 5px;
+  padding: 4px;
 
   > button {
     display: grid;
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: 16px minmax(0, 1fr) 14px;
     width: 100%;
+    height: 34px;
     align-items: center;
-    gap: 7px;
-    padding: 7px 8px;
+    gap: 8px;
+    padding: 0 8px;
     border: 0;
-    border-radius: 5px;
-    color: var(--text-2);
+    border-radius: 6px;
+    color: var(--text-3);
     background: transparent;
-    cursor: pointer;
+    font-size: var(--font-sm);
     text-align: left;
+    cursor: pointer;
 
     span {
       overflow: hidden;
       text-overflow: ellipsis;
       white-space: nowrap;
+    }
+
+    svg:last-child {
+      color: var(--text-mute);
+      opacity: 0.7;
     }
 
     &:hover {
@@ -180,7 +223,7 @@
   padding: 18px 8px;
   color: var(--text-3);
   text-align: center;
-  font-size: 12px;
+  font-size: var(--font-xs);
 }
 
 .spinner {

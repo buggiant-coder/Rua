@@ -1,6 +1,7 @@
 import { useEffect, useState, type RefObject } from "react";
 import { useTranslation } from "react-i18next";
 import DirectoryPicker from "@/components/DirectoryPicker";
+import { directoryRootLabel } from "@/components/DirectoryPicker/rootLabel";
 import { projectsApi } from "@/api/modules/projects";
 import type { DeviceDto } from "@/api/modules/sync";
 import type {
@@ -148,12 +149,7 @@ export default function ProjectResourcePicker({
     parent: value.parent_path,
     roots: value.roots.map((root) => ({
       ...root,
-      name:
-        root.name === "Home"
-          ? t("projects.ruaRoot")
-          : root.name === "Shared storage"
-          ? t("projects.phoneStorage")
-          : root.name,
+      name: directoryRootLabel(root.name, t),
     })),
     directories: value.entries.filter((entry) => entry.kind === "directory"),
   });

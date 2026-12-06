@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Folder, FolderOpen, Loader2 } from "lucide-react";
+import { ChevronRight, Folder, FolderOpen, Loader2, Plus } from "lucide-react";
 
 import { Btn, TextInput } from "@/ui";
 
@@ -310,7 +310,7 @@ export default function DirectoryPicker<T = unknown>({
               role="group"
               aria-label={rootsLabel}
             >
-              <span>{rootsLabel}</span>
+              <span className={styles.locationsLabel}>{rootsLabel}</span>
               {listing.roots.map((root) => (
                 <button
                   key={root.path}
@@ -331,6 +331,7 @@ export default function DirectoryPicker<T = unknown>({
           <div className={styles.browserHeader}>
             <button
               type="button"
+              className={styles.upButton}
               disabled={
                 disabled || loading || creatingFolder || !listing?.parent
               }
@@ -341,7 +342,9 @@ export default function DirectoryPicker<T = unknown>({
             >
               ..
             </button>
-            <span title={listing?.path ?? value}>{listing?.path ?? value}</span>
+            <span className={styles.crumb} title={listing?.path ?? value}>
+              {listing?.path ?? value}
+            </span>
             {loading && (
               <Loader2
                 size={14}
@@ -349,57 +352,55 @@ export default function DirectoryPicker<T = unknown>({
                 aria-label="Loading"
               />
             )}
+            {createDirectory && listing && !newFolderOpen && (
+              <Btn
+                type="button"
+                size="sm"
+                variant="ghost"
+                className={styles.createButton}
+                disabled={disabled || loading || creatingFolder}
+                onClick={() => setNewFolderOpen(true)}
+              >
+                <Plus size={14} aria-hidden="true" />
+                {createLabel}
+              </Btn>
+            )}
           </div>
-          {createDirectory && listing && (
+          {createDirectory && listing && newFolderOpen && (
             <div className={styles.createFolder}>
-              {newFolderOpen ? (
-                <>
-                  <TextInput
-                    value={folderName}
-                    onChange={(event) => setFolderName(event.target.value)}
-                    aria-label={folderNameLabel}
-                    placeholder={folderNameLabel}
-                    autoFocus
-                    disabled={creatingFolder}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        void createFolder();
-                      }
-                    }}
-                  />
-                  <Btn
-                    type="button"
-                    size="sm"
-                    disabled={
-                      disabled ||
-                      loading ||
-                      creatingFolder ||
-                      !folderName.trim()
-                    }
-                    onClick={() => void createFolder()}
-                  >
-                    {createLabel}
-                  </Btn>
-                  <Btn
-                    type="button"
-                    size="sm"
-                    disabled={disabled || creatingFolder}
-                    onClick={() => setNewFolderOpen(false)}
-                  >
-                    {cancelLabel}
-                  </Btn>
-                </>
-              ) : (
-                <Btn
-                  type="button"
-                  size="sm"
-                  disabled={disabled || loading || creatingFolder}
-                  onClick={() => setNewFolderOpen(true)}
-                >
-                  {createLabel}
-                </Btn>
-              )}
+              <TextInput
+                value={folderName}
+                onChange={(event) => setFolderName(event.target.value)}
+                aria-label={folderNameLabel}
+                placeholder={folderNameLabel}
+                autoFocus
+                disabled={creatingFolder}
+                onKeyDown={(event) => {
+                  if (event.key === "Enter") {
+                    event.preventDefault();
+                    void createFolder();
+                  }
+                }}
+              />
+              <Btn
+                type="button"
+                size="sm"
+                disabled={
+                  disabled || loading || creatingFolder || !folderName.trim()
+                }
+                onClick={() => void createFolder()}
+              >
+                {createLabel}
+              </Btn>
+              <Btn
+                type="button"
+                size="sm"
+                variant="ghost"
+                disabled={disabled || creatingFolder}
+                onClick={() => setNewFolderOpen(false)}
+              >
+                {cancelLabel}
+              </Btn>
             </div>
           )}
           <div className={styles.entries}>

@@ -120,6 +120,18 @@ fn project_directory_roots() -> Vec<ProjectDirectoryEntry> {
     if let Some(home) = dirs::home_dir() {
         candidates.push(("Home".to_string(), home));
     }
+    #[cfg(not(target_os = "android"))]
+    {
+        for (name, directory) in [
+            ("Desktop", dirs::desktop_dir()),
+            ("Documents", dirs::document_dir()),
+            ("Downloads", dirs::download_dir()),
+        ] {
+            if let Some(path) = directory {
+                candidates.push((name.to_string(), path));
+            }
+        }
+    }
     #[cfg(target_os = "android")]
     {
         candidates.push((
@@ -135,8 +147,11 @@ fn project_directory_roots() -> Vec<ProjectDirectoryEntry> {
             }
         }
     }
+    let mut seen = std::collections::HashSet::new();
     candidates
         .into_iter()
+        .filter(|(_, path)| path.is_dir())
+        .filter(|(_, path)| seen.insert(path.clone()))
         .map(|(name, path)| ProjectDirectoryEntry {
             name,
             path,
