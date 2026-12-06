@@ -63,8 +63,18 @@ if [[ ! "$PLATFORM" =~ ^[0-9]+$ ]]; then
 fi
 
 if ! command -v cargo-ndk >/dev/null 2>&1; then
-    echo "ERROR: cargo-ndk not found. Install: cargo install cargo-ndk"
-    exit 1
+    # cargo-ndk is a per-user cargo install; installing it on demand keeps the
+    # packaging entry point usable on a fresh host. RUA_AUTO_INSTALL_DEPS=0
+    # restores strict prerequisite checking (for example in CI).
+    if [[ "${RUA_AUTO_INSTALL_DEPS:-1}" != 0 ]]; then
+        echo "Installing missing build dependency: cargo-ndk" >&2
+        cargo install cargo-ndk --locked || true
+        hash -r
+    fi
+    if ! command -v cargo-ndk >/dev/null 2>&1; then
+        echo "ERROR: cargo-ndk not found. Install: cargo install cargo-ndk --locked" >&2
+        exit 1
+    fi
 fi
 
 if ! rustup target list --installed | grep -q aarch64-linux-android; then

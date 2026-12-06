@@ -4,7 +4,9 @@ import argparse
 import hashlib
 import io
 import json
+import sys
 import tarfile
+import urllib.error
 import urllib.request
 import os
 from pathlib import Path
@@ -37,11 +39,64 @@ def sync_dir(path):
         os.close(fd)
 
 
+def load_manifest(repo):
+    return json.loads((repo / "mobile/runtime/native-dependencies.json").read_text())
+
+
+def native_dependency_dir(repo):
+    """Git-ignored home of the pinned .deb bytes, independent of target/ cleans."""
+    override = os.environ.get("RUA_NATIVE_VENDOR_DIR")
+    return Path(override) if override else repo / "mobile/runtime/vendor"
+
+
+def native_artifact_cache(repo):
+    """Legacy build-time cache; still read so existing checkouts keep working."""
+    return repo / "target/native-runtime-inputs"
+
+
+def download_package(manifest, package, destination):
+    """Fetch a pinned .deb, turning a rotated-away upstream package into an actionable error."""
+    url = manifest["repository"] + package["Filename"]
+    try:
+        with urllib.request.urlopen(url, timeout=60) as response:
+            atomic_bytes(destination, response.read())
+    except urllib.error.HTTPError as error:
+        # Termux removes superseded .debs when a package version moves on;
+        # say what to update instead of surfacing a bare 404.
+        raise SystemExit(
+            f"Native dependency download failed ({package['Package']} {package['Version']}): "
+            f"HTTP {error.code} for {url}. The pinned package is no longer published; update "
+            "mobile/runtime/native-dependencies.json (filename, size, SHA-256, source archive "
+            "and Termux recipe snapshot)."
+        ) from error
+
+
+def verify_archive(package, archive):
+    """Return the verified .deb bytes; reject anything that is not the pinned package."""
+    data = archive.read_bytes()
+    if len(data) != int(package["Size"]) or hashlib.sha256(data).hexdigest() != package["SHA256"]:
+        raise ValueError(f"Native dependency checksum mismatch: {archive}")
+    if not data.startswith(b"!<arch>\n"):
+        raise ValueError("Invalid Debian archive")
+    return data
+
+
+def pinned_archive(repo, manifest, package):
+    """Prefer the vendored copy, then the legacy cache, then download once into the vendor dir."""
+    name = Path(package["Filename"]).name
+    vendored = native_dependency_dir(repo) / name
+    for candidate in (vendored, native_artifact_cache(repo) / name):
+        if candidate.exists():
+            return candidate
+    download_package(manifest, package, vendored)
+    print(f"Fetched native dependency {name} into {vendored.parent}", file=sys.stderr)
+    return vendored
+
+
 def stage_proot(destination):
     """Reuse pinned Android ELF dependencies, not a Termux bootstrap or installer."""
     repo = Path(__file__).resolve().parents[2]
-    manifest = json.loads((repo / "mobile/runtime/native-dependencies.json").read_text())
-    cache = repo / "target/native-runtime-inputs"
+    manifest = load_manifest(repo)
     names = {
         "bin/proot": "libproot.so",
         "libexec/proot/loader": "libproot-loader.so",
@@ -49,15 +104,8 @@ def stage_proot(destination):
         "lib/libandroid-shmem.so": "libandroid-shmem.so",
     }
     for package in manifest["packages"]:
-        archive = cache / Path(package["Filename"]).name
-        if not archive.exists():
-            with urllib.request.urlopen(manifest["repository"] + package["Filename"], timeout=60) as response:
-                atomic_bytes(archive, response.read())
-        data = archive.read_bytes()
-        if len(data) != int(package["Size"]) or hashlib.sha256(data).hexdigest() != package["SHA256"]:
-            raise ValueError(f"Native dependency checksum mismatch: {archive}")
-        if not data.startswith(b"!<arch>\n"):
-            raise ValueError("Invalid Debian archive")
+        archive = pinned_archive(repo, manifest, package)
+        data = verify_archive(package, archive)
         offset = 8
         while offset < len(data):
             header = data[offset:offset + 60]

@@ -28,21 +28,21 @@
     },
     {
       "Package": "proot",
-      "Version": "5.1.107.102",
-      "Filename": "pool/main/p/proot/proot_5.1.107.102_aarch64.deb",
-      "Size": "103028",
-      "SHA256": "10a394b585c2fc2b2c8502544f4e5f1be581dc8bfff79e8ba62f16207423e030",
+      "Version": "5.1.107.104",
+      "Filename": "pool/main/p/proot/proot_5.1.107.104_aarch64.deb",
+      "Size": "116360",
+      "SHA256": "deecd14c8f2e05f2235d9edddc211ba288033091e10dbc06c0619a5af6f064db",
       "Homepage": "https://proot-me.github.io/",
       "License": "GPL-2.0",
       "SourceLicense": "GPL-2.0-or-later",
-      "SourceURL": "https://github.com/termux/proot/archive/v5.1.107.102.zip",
-      "SourceSHA256": "30d12a6e2cc4147123756ff58edea262d3083bbc238c12d0ab9b39e3d1c40852"
+      "SourceURL": "https://github.com/termux/proot/archive/v5.1.107.104.zip",
+      "SourceSHA256": "7d4886c519b743afcdb30a0b796038c7bf58ecd3447e9edb517062ba3ca15de8"
     }
   ],
   "buildRecipes": {
     "repository": "https://github.com/termux/termux-packages",
-    "commit": "ead77f879d6e931b249f51e3a5f16a060759f933",
-    "url": "https://codeload.github.com/termux/termux-packages/tar.gz/ead77f879d6e931b249f51e3a5f16a060759f933",
-    "sha256": "386a5206a3984ef9142534480e27cf961f9a80f39f5af5541eb8b76ec2f99a23"
+    "commit": "db2fe1d0b7ab2678496502de144a9bed7c628f5c",
+    "url": "https://codeload.github.com/termux/termux-packages/tar.gz/db2fe1d0b7ab2678496502de144a9bed7c628f5c",
+    "sha256": "ece426caf2e0591b06107b4c58affab4a8f9c40fa3f12986389cbe4338eb08e5"
   }
 }

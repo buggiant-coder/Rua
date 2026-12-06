@@ -149,7 +149,7 @@ inspect the actual target inventory and assembled contents for each release.
 - [Apache-2.0](https://www.apache.org/licenses/LICENSE-2.0.txt), sections 3–6.
 - [Pinned public Anthropic skills README](https://github.com/anthropics/skills/blob/2c5958ecac7cee2b583967a2c4981d0f4a75c579/README.md)
   and each public skill's `LICENSE.txt`.
-- [Pinned PRoot source](https://github.com/termux/proot/tree/v5.1.107.102),
+- [Pinned PRoot source](https://github.com/termux/proot/tree/v5.1.107.104),
   especially `src/cli/proot.c`, `src/loader/loader.c`, and `COPYING`;
   the native manifest pins the talloc source archive.
 - [GPL v3](https://www.gnu.org/licenses/gpl-3.0.html) and

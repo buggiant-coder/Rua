@@ -31,26 +31,31 @@ Usage: scripts/package-mobile-apk.sh [options]
   -h, --help                Show this help.
 
 Requires JDK 17, Android SDK/NDK, Rust + cargo-ndk, Node/npm, Python 3 and patchelf.
-Set RUA_GRADLE to use a specific Gradle executable instead of PATH or the wrapper.
+Missing helper tools (currently patchelf) are installed with the host package
+manager when possible; set RUA_AUTO_INSTALL_DEPS=0 to require them up front.
+Set RUA_GRADLE to override the repository Gradle wrapper.
 The APK contains native Rua, WebUI and PRoot dependencies. Debian and language
 runtimes are downloaded automatically on first launch; no bootstrap is required.
 EOF
 }
-# Gradle entry point. Prefer a Gradle already on PATH so hosts without a usable
-# wrapper (for example Android PRoot, where /sdcard is noexec and the wrapper
-# would re-download a distribution) can build without network access. Fall back
-# to the wrapper bundled with the mobile shell.
-GRADLE="${RUA_GRADLE:-}"
-if [[ -z "$GRADLE" ]]; then
-    if command -v gradle >/dev/null 2>&1; then
-        GRADLE=gradle
-    else
-        GRADLE="mobile/mobile-shell/gradlew"
-    fi
-fi
-gradle_run() { "$GRADLE" -p mobile/mobile-shell "$@"; }
-
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
+# Gradle entry point. Default to the repository wrapper so builds use the
+# version pinned in gradle-wrapper.properties; AGP 8.13.2 relies on a Gradle
+# internal API that was removed in Gradle 9.6. RUA_GRADLE overrides the wrapper
+# for hosts where it cannot run (for example Android PRoot, where /sdcard is
+# noexec and the distribution is not cached); PATH is only a last resort.
+GRADLE_CMD=()
+if [[ -n "${RUA_GRADLE:-}" ]]; then
+    GRADLE_CMD=("$RUA_GRADLE")
+elif [[ -f "$REPO_ROOT/mobile/mobile-shell/gradlew" ]]; then
+    # Invoke through bash so the wrapper also works on noexec mounts.
+    GRADLE_CMD=(bash "$REPO_ROOT/mobile/mobile-shell/gradlew")
+elif command -v gradle >/dev/null 2>&1; then
+    GRADLE_CMD=(gradle)
+else
+    die 'Gradle not found: restore mobile/mobile-shell/gradlew or set RUA_GRADLE'
+fi
+gradle_run() { "${GRADLE_CMD[@]}" -p mobile/mobile-shell "$@"; }
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --debug) BUILD_TYPE=debug; shift ;;
@@ -75,7 +80,52 @@ if [[ ! "$PORT" =~ ^[0-9]+$ ]] || ((10#$PORT < 0 || 10#$PORT > 65535)); then
     die 'invalid port'
 fi
 PORT=$((10#$PORT))
-for tool in java python3 patchelf; do command -v "$tool" >/dev/null || die "$tool is required"; done
+for tool in java python3; do command -v "$tool" >/dev/null || die "$tool is required"; done
+
+# Helper tools are installed on demand instead of stopping the build: patchelf
+# only rewrites SONAMEs/NEEDED entries of the staged PRoot libraries, so a
+# missing copy is a host tooling gap, not a source problem. Set
+# RUA_AUTO_INSTALL_DEPS=0 to require every tool to be pre-installed (CI keeps
+# its own images and may prefer that).
+AUTO_INSTALL_DEPS="${RUA_AUTO_INSTALL_DEPS:-1}"
+
+run_privileged() {
+    if ((EUID == 0)); then "$@"; return; fi
+    command -v sudo >/dev/null 2>&1 || return 1
+    # Never block on a password prompt when there is no terminal to answer it.
+    if [[ -t 0 ]]; then sudo "$@"; else sudo -n "$@"; fi
+}
+
+package_manager_install() {
+    local pkg="$1"
+    if command -v brew >/dev/null 2>&1; then
+        brew install "$pkg"
+    elif command -v apt-get >/dev/null 2>&1; then
+        run_privileged apt-get install -y "$pkg" ||
+            { run_privileged apt-get update && run_privileged apt-get install -y "$pkg"; }
+    elif command -v dnf >/dev/null 2>&1; then run_privileged dnf install -y "$pkg"
+    elif command -v yum >/dev/null 2>&1; then run_privileged yum install -y "$pkg"
+    elif command -v zypper >/dev/null 2>&1; then run_privileged zypper --non-interactive install "$pkg"
+    elif command -v pacman >/dev/null 2>&1; then run_privileged pacman -S --needed --noconfirm "$pkg"
+    elif command -v apk >/dev/null 2>&1; then run_privileged apk add --no-cache "$pkg"
+    else return 1; fi
+}
+
+ensure_tool() { # $1 = command, $2 = package name, $3 = manual install hint
+    command -v "$1" >/dev/null 2>&1 && return 0
+    if ((AUTO_INSTALL_DEPS)); then
+        printf 'Installing missing build dependency: %s\n' "$1" >&2
+        if package_manager_install "$2" && command -v "$1" >/dev/null 2>&1; then
+            printf 'Installed %s\n' "$1" >&2
+            return 0
+        fi
+        printf 'Could not install %s automatically.\n' "$1" >&2
+        die "$1 is required; install it manually (e.g. $3)"
+    fi
+    die "$1 is required; install it manually (e.g. $3); automatic installation is disabled by RUA_AUTO_INSTALL_DEPS=0"
+}
+
+ensure_tool patchelf patchelf 'brew install patchelf / sudo apt-get install -y patchelf'
 ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
 [[ -d "$ANDROID_HOME" ]] || die 'Set ANDROID_HOME to the Android SDK'
 NDK_VERSION=$(sed -n 's/^ndkVersion=//p' mobile/mobile-shell/gradle.properties)
@@ -136,12 +186,37 @@ finally:
     if os.path.exists(temporary): os.unlink(temporary)
 COPY
 python3 scripts/android/report-native-apk.py --apk "$APK" --out "$OUT_DIR/rua-$BUILD_TYPE-payload.json"
+# Install targets are resolved only after packaging, so a missing, unauthorized
+# or ambiguous device never prevents an APK from being built.
 if ((INSTALL)); then
+    ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+    [[ -n "$ANDROID_HOME" ]] || die "APK built at $APK, but ANDROID_HOME is unset; cannot install"
     ADB="$ANDROID_HOME/platform-tools/adb"
+    [[ -x "$ADB" ]] || die "APK built at $APK, but adb is missing: $ADB"
+    DEVICE_TABLE="$("$ADB" devices)"
+    CONNECTED=()
+    while IFS= read -r serial; do [[ -z "$serial" ]] || CONNECTED+=("$serial"); done < <(printf '%s\n' "$DEVICE_TABLE" | awk 'NR > 1 && $2 == "device" { print $1 }')
+    READY="none"
+    ((${#CONNECTED[@]} == 0)) || READY="${CONNECTED[*]}"
     if ((${#SERIALS[@]} == 0)); then
-        while IFS= read -r serial; do [[ -z "$serial" ]] || SERIALS+=("$serial"); done < <("$ADB" devices | awk 'NR>1 && $2=="device" {print $1}')
-        ((${#SERIALS[@]} > 0)) || die 'no connected device'
-        ((INSTALL_ALL || ${#SERIALS[@]} == 1)) || die 'multiple devices: specify --serial or --install-all'
+        if ((${#CONNECTED[@]} == 0)); then
+            printf '%s\n' "$DEVICE_TABLE" >&2
+            die "APK built at $APK, but no device is ready to install to; connect one or pass -s SERIAL / --install-all"
+        fi
+        if ((!INSTALL_ALL && ${#CONNECTED[@]} > 1)); then
+            die "APK built at $APK, but ${#CONNECTED[@]} devices are ready ($READY); pass -s SERIAL or --install-all"
+        fi
+        SERIALS=("${CONNECTED[@]}")
+    elif ((!INSTALL_ALL)); then
+        MISSING=()
+        for serial in "${SERIALS[@]}"; do
+            found=0
+            for connected in "${CONNECTED[@]}"; do
+                [[ "$connected" == "$serial" ]] && { found=1; break; }
+            done
+            ((found)) || MISSING+=("$serial")
+        done
+        ((${#MISSING[@]} == 0)) || die "APK built at $APK, but requested device(s) not ready: ${MISSING[*]} (ready: $READY)"
     fi
     for serial in "${SERIALS[@]}"; do "$ADB" -s "$serial" install -r "$APK"; done
 fi

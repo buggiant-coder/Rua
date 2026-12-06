@@ -1,4 +1,8 @@
 /target
+# Local, verified native .deb inputs for the APK. Third-party binaries stay out
+# of Git; see mobile/runtime/native-dependencies.json for the pinned hashes.
+# Populated by APK staging or scripts/android/vendor-native-dependencies.py.
+/mobile/runtime/vendor/
 **/*.rs.bk
 *.swp
 *.swo
@@ -100,6 +104,7 @@ android-signing.properties
 !/scripts/android/prepare-aarch64-host.sh
 !/scripts/android/report-native-apk.py
 !/scripts/android/stage-native-payload.py
+!/scripts/android/vendor-native-dependencies.py
 !/scripts/ci/
 /scripts/ci/*
 !/scripts/ci/build-desktop.sh

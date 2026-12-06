@@ -20,7 +20,7 @@ scripts/package-mobile-apk.sh --debug
 
 当前 APK 仅 ARM64；min SDK 26、target SDK 28、compile SDK 36。x86_64 Rust target 检查不代表提供 x86_64 APK。支持范围以本次设备矩阵实际结果为准；旧 Android 镜像不可用或未测时不得记为通过。
 
-构建并安装到指定设备时，使用 `scripts/package-mobile-apk.sh --debug --install -s SERIAL`；正式构建改用 `--release`。打包过程会先校验 APK 载荷再安装。安装已有 APK 时，先运行 `python3 scripts/android/report-native-apk.py --apk PATH --out target/apk-payload.json` 校验，再用 `adb -s SERIAL install -r PATH` 覆盖安装。
+构建并安装到指定设备时，使用 `scripts/package-mobile-apk.sh --debug --install -s SERIAL`；正式构建改用 `--release`。打包过程会先校验 APK 载荷再安装。缺失的构建辅助工具（`patchelf`、`cargo-ndk`）会由脚本通过宿主包管理器或 `cargo install` 自动安装；设置 `RUA_AUTO_INSTALL_DEPS=0` 可恢复为仅校验前置依赖。APK 原生依赖的 `.deb` 校验通过后缓存到 Git 忽略的 `mobile/runtime/vendor/`（`RUA_NATIVE_VENDOR_DIR` 可覆盖）；`python3 scripts/android/vendor-native-dependencies.py --check` 可校验本地副本，`--prune` 清理已不再钉住的旧版本。缓存不随 `target/` 清理丢失，因此上游 Termux 删除旧包后仍可离线打包。安装已有 APK 时，先运行 `python3 scripts/android/report-native-apk.py --apk PATH --out target/apk-payload.json` 校验，再用 `adb -s SERIAL install -r PATH` 覆盖安装。
 
 ### arm64 主机（Linux / Android PRoot Debian）
 
@@ -150,12 +150,13 @@ gradle.allprojects { p ->
 ```bash
 export ANDROID_HOME=/path/to/android-sdk GRADLE_USER_HOME="$HOME/.gradle"
 export RUA_ANDROID_BINARY=/path/to/target/aarch64-linux-android/debug/rua
-export RUA_GRADLE=/path/to/gradle        # 优先使用已安装的 Gradle，跳过 wrapper 下载
+export RUA_GRADLE=/path/to/gradle        # 覆盖默认 wrapper（wrapper 无法运行或发行版未缓存时）
 scripts/package-mobile-apk.sh --debug
 ```
 
-`RUA_GRADLE` 未设置时，脚本优先使用 `PATH` 上的 `gradle`，否则回退到仓库自带的
-`gradlew`。
+`RUA_GRADLE` 未设置时，脚本默认使用仓库自带的 `gradlew`（当前固定 Gradle
+9.2.1），仅在 wrapper 缺失时才回退到 `PATH` 上的 `gradle`。AGP 8.13.2 与
+Gradle 9.6+ 不兼容，不要让 PATH 上的新版 Gradle 覆盖项目锁定版本。
 
 **5）其它注意点**
 

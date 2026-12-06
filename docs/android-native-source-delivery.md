@@ -9,7 +9,7 @@ the downloaded binary package hashes separately from the source archive hashes.
 The packaging job verifies all source hashes and checks that each recipe's
 version and upstream source hash match the native manifest.
 
-The recipe snapshot is `ead77f879d6e931b249f51e3a5f16a060759f933` from
+The recipe snapshot is `db2fe1d0b7ab2678496502de144a9bed7c628f5c` from
 <https://github.com/termux/termux-packages>. Its `packages/proot/`,
 `packages/libtalloc/`, and `packages/libandroid-shmem/` directories contain the
 matching version recipes and patches. The snapshot also contains the common
@@ -29,8 +29,10 @@ components do not change the Apache-2.0 license on Rua's own code.
    build host. Use its `build-package.sh -a aarch64` command for
    `libandroid-shmem`, `libtalloc`, and `proot`, retaining your modifications.
    Toolchain requirements are recorded in the snapshot's build scripts.
-2. Put the resulting `.deb` files under the Rua checkout's
-   `target/native-runtime-inputs/`. Update the corresponding entries in
+2. Put the resulting `.deb` files under the Rua checkout's git-ignored
+   `mobile/runtime/vendor/` directory (override with `RUA_NATIVE_VENDOR_DIR`;
+   `scripts/android/vendor-native-dependencies.py --check` verifies the local
+   copies). Update the corresponding entries in
    `mobile/runtime/native-dependencies.json` to your package filenames, byte
    lengths and SHA-256 hashes. For source redistribution, update the source
    hashes and build recipe snapshot as well. Staging deliberately rejects a

@@ -116,6 +116,9 @@ sys.exit(int(os.environ.get('RUA_SCRIPT_TEST_VERIFY_EXIT', '0')))
         mobile = self.root / "mobile/mobile-shell"
         mobile.mkdir(parents=True)
         (mobile / "gradle.properties").write_text("ndkVersion=test\n")
+        native = self.root / "target/aarch64-linux-android/release-android/rua"
+        native.parent.mkdir(parents=True)
+        native.write_bytes(b"fixture native binary")
         (self.root / "sdk").mkdir(exist_ok=True)
         for tool in ("java", "patchelf"):
             self.script("bin/" + tool, "#!/bin/sh\nexit 0\n")
@@ -145,11 +148,11 @@ elif Path(sys.argv[0]).name == 'gradlew':
         self.script("bin/npm", probe)
         self.script("mobile/mobile-shell/gradlew", probe)
         (self.root / "console").mkdir()
-        # Pin the Gradle entry point. The packaging script prefers RUA_GRADLE,
-        # then whatever `gradle` is on PATH, then the repository wrapper; on a
-        # host that has Gradle installed, PATH would win and this stub (the only
-        # thing that reports buildDir and writes the fixture APK) never runs.
+        # Pin the Gradle entry point so the test always runs the fixture
+        # wrapper rather than a host-installed Gradle.
         env = {**self.env, "RUA_GRADLE": str(mobile / "gradlew")}
+        env.pop("CARGO_TARGET_DIR", None)
+        env.pop("RUA_ANDROID_BINARY", None)
         result = subprocess.run(
             ["bash", str(self.root / "scripts/package-mobile-apk.sh"),
              "--release", "--skip-runtime-build", "--out-dir", str(self.root / "APK output")],
