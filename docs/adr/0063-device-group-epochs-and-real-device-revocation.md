@@ -1,6 +1,6 @@
 # ADR-0063: Device group credentials, network epochs, and real Device revocation
 
-> **Status:** Proposed
+> **Status:** Accepted
 > **Date:** 2026-12-06
 > **Supersedes:** ADR-0036 D1 and D6 once accepted
 
