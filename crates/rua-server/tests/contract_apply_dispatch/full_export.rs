@@ -48,13 +48,8 @@ fn pairing_freezes_full_export_before_starting_inbound_apply() {
     let reinit_sync_after_pairing = src
         .split("async fn reinit_sync_after_pairing")
         .nth(1)
-        .and_then(|tail| tail.split("async fn run_network_merge").next())
+        .and_then(|tail| tail.split("fn schedule_post_pairing_full_export").next())
         .expect("reinit_sync_after_pairing function should exist");
-    let run_network_merge = src
-        .split("async fn run_network_merge")
-        .nth(1)
-        .and_then(|tail| tail.split("async fn write_migration_marker").next())
-        .expect("run_network_merge function should exist");
 
     assert!(
         handle_pairing_outcome.contains("reinit_sync_after_pairing(state, None"),
@@ -71,19 +66,6 @@ fn pairing_freezes_full_export_before_starting_inbound_apply() {
         capture < start_runtime
             && reinit_sync_after_pairing.contains("schedule_post_pairing_full_export("),
         "First Sync must freeze export input before LiveActor can apply inbound state, then publish the frozen snapshot in the background"
-    );
-
-    let merge_capture = run_network_merge
-        .find("capture_full_export_v4_bootstrap_for_network")
-        .expect("network merge must capture pre-merge state");
-    let namespace_switch = run_network_merge
-        .find("winner_ns.save(sync_dir)")
-        .expect("network merge must switch namespace");
-    assert!(
-        merge_capture < namespace_switch
-            && run_network_merge.contains("Some(frozen_export)")
-            && run_network_merge.contains("schedule_post_pairing_full_export"),
-        "network merge must reuse the frozen Full Export boundary before switching namespaces"
     );
 
     let scheduler = src
@@ -128,24 +110,6 @@ fn pairing_failure_must_not_be_reported_as_paired_from_stale_device_list() {
             && !listener_error_branch.contains("PairingResult::Paired"),
         "a failed pairing handshake must not be converted to Paired based on stale device_list; \
          otherwise network_secret.key can remain on the wrong namespace while the UI reports paired"
-    );
-}
-
-#[test]
-fn network_merge_does_not_migrate_business_data_from_legacy_sync_store() {
-    let src = include_str!("../../src/endpoints/pairing.rs");
-    let run_network_merge = src
-        .split("async fn run_network_merge")
-        .nth(1)
-        .and_then(|tail| tail.split("async fn").next())
-        .expect("run_network_merge function should exist");
-
-    assert!(
-        !run_network_merge.contains("read_all_decrypted")
-            && !run_network_merge.contains("legacy_entry_to_v4_change")
-            && !run_network_merge.contains("state.entity_store")
-            && !run_network_merge.contains("open_entity_store_for_namespace"),
-        "network merge must switch namespaces and use v4 full export, not migrate legacy sync business data"
     );
 }
 
@@ -368,7 +332,6 @@ fn live_inbound_registry_registers_all_v4_apply_adapters() {
         "chat",
         "evergreen_chat",
         "device_list",
-        "network_migration",
         "prompts",
         "agent_prompt_file",
         "structured_memory",

@@ -22,7 +22,6 @@ pub mod media_adapter;
 pub mod merge;
 pub mod merge_store;
 pub mod network_epoch;
-pub mod network_migration_adapter;
 pub mod opaque_replica_log;
 pub mod pairing;
 pub mod pairing_orchestrator;

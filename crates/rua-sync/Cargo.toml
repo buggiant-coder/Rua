@@ -28,6 +28,7 @@ base64.workspace = true
 
 age = { workspace = true }
 ed25519-dalek = { workspace = true, features = ["serde", "rand_core"] }
+x25519-dalek = { version = "2", features = ["static_secrets"] }
 rand = { workspace = true }
 spake2 = { workspace = true }
 argon2 = "0.5"

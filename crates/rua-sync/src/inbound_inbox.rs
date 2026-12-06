@@ -702,6 +702,9 @@ impl InboundInbox {
                     continue;
                 }
             };
+            if crate::network_epoch::is_epoch_manifest_entry_key(entry.key()) {
+                continue;
+            }
             batch.push((entry.author(), entry.key().to_vec(), entry.content_hash()));
             if batch.len() == REPAIR_SCAN_BATCH_SIZE {
                 self.flush_repair_batch(&mut batch, &mut report);

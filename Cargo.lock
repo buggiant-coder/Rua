@@ -9052,6 +9052,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "x25519-dalek",
 ]
 
 [[package]]

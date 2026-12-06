@@ -32,7 +32,6 @@ pub mod streaming;
 pub mod sync_cycle;
 pub mod sync_domain_catalog;
 pub mod sync_inbound_apply;
-pub mod sync_migration;
 pub mod sync_network;
 pub mod sync_peer_directory;
 pub mod sync_publication;

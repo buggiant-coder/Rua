@@ -272,3 +272,243 @@ async fn symmetric_different_networks_returns_merge_needed() {
     assert!(state_b.has_network);
     assert_ne!(state_a.namespace_id, state_b.namespace_id);
 }
+
+mod member_pairing {
+    use std::path::Path;
+
+    use rua_sync::control_store::SyncControlStore;
+    use rua_sync::device_group_credential::{validate_new_credential_with_salt, Argon2KdfParams};
+    use rua_sync::device_list::DeviceList;
+    use rua_sync::identity::DeviceIdentity;
+    use rua_sync::network_epoch::{
+        ContentKeyRing, EpochChain, EpochMember, EpochSigner, NetworkEpochManifest,
+    };
+    use rua_sync::pairing::NetworkState;
+    use rua_sync::pairing_orchestrator::{
+        accept_epoch_grant, authorize_member_join, determine_action, persist_epoch_state,
+        PairingAction,
+    };
+
+    const PASSWORD: &str = "correct horse battery staple";
+
+    fn test_kdf() -> Argon2KdfParams {
+        Argon2KdfParams {
+            m_cost_kib: 8 * 1024,
+            t_cost: 1,
+            p_cost: 1,
+        }
+    }
+
+    fn seed_network(sync_dir: &Path, owner: &DeviceIdentity) -> EpochChain {
+        let kdf = test_kdf();
+        let salt = [5u8; 16];
+        let validated =
+            validate_new_credential_with_salt("home", PASSWORD, PASSWORD, kdf, salt).unwrap();
+        let mut manifest = NetworkEpochManifest::root(
+            EpochMember::from_identity(owner),
+            validated.recovery_public_key(),
+            hex::encode(salt),
+            kdf,
+        );
+        manifest
+            .sign(
+                EpochSigner::Device(owner.device_id_short()),
+                &owner.signing_key(),
+            )
+            .unwrap();
+        manifest
+            .sign(EpochSigner::Recovery, &validated.recovery_signing_key)
+            .unwrap();
+        let chain = EpochChain::new(manifest);
+
+        let store = SyncControlStore::from_sync_dir(sync_dir);
+        store.write_epoch_chain(&chain).unwrap();
+        store
+            .write_content_key_ring(&ContentKeyRing::generate_root())
+            .unwrap();
+        store.write_device_group(&validated.metadata(42)).unwrap();
+        chain
+    }
+
+    fn entry(device: &DeviceIdentity) -> rua_sync::device_list::DeviceEntry {
+        rua_sync::device_list::DeviceEntry {
+            device_id: device.device_id_short(),
+            public_key: device.public_key().to_bytes(),
+            label: String::new(),
+            friendly_name: String::new(),
+            added_at_ms: 1,
+            last_seen_ms: 0,
+            direct_addrs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn authorized_join_rotates_epoch_and_new_device_gets_only_active_key() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = DeviceIdentity::generate();
+        let peer = DeviceIdentity::generate();
+        seed_network(tmp.path(), &owner);
+
+        let state = authorize_member_join(
+            tmp.path(),
+            &owner,
+            PASSWORD,
+            &entry(&peer),
+            *peer.x25519_public_key().as_bytes(),
+        )
+        .expect("authorize join");
+
+        assert!(state.rotated);
+        assert_eq!(state.chain.active_epoch().unwrap(), 2);
+        assert_eq!(state.ring.active_epoch(), 2);
+        assert_ne!(state.ring.key_for_epoch(1), state.ring.key_for_epoch(2));
+
+        let active_key = state.ring.active_content_key().unwrap().clone();
+        let grant = state
+            .chain
+            .active()
+            .unwrap()
+            .grant_for(&peer.device_id_short())
+            .expect("peer grant");
+        assert_eq!(
+            grant
+                .open(peer.device_id_short(), &peer.x25519_secret())
+                .unwrap(),
+            active_key
+        );
+
+        persist_epoch_state(tmp.path(), &state).unwrap();
+
+        let accepted =
+            accept_epoch_grant(&peer, state.chain.manifests.clone(), None).expect("adopt grant");
+        assert_eq!(accepted.ring.active_content_key(), Some(&active_key));
+        assert_eq!(
+            accepted.ring.retired_epochs().count(),
+            0,
+            "a newly joining Device must not receive historical epoch keys"
+        );
+
+        let store = SyncControlStore::from_sync_dir(tmp.path());
+        assert_eq!(
+            store
+                .read_epoch_chain()
+                .unwrap()
+                .unwrap()
+                .active_epoch()
+                .unwrap(),
+            2
+        );
+    }
+
+    #[test]
+    fn wrong_device_group_password_changes_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = DeviceIdentity::generate();
+        let peer = DeviceIdentity::generate();
+        seed_network(tmp.path(), &owner);
+        let store = SyncControlStore::from_sync_dir(tmp.path());
+        let mut device_list = DeviceList::new();
+        device_list.add_device(entry(&owner));
+        store.write_device_list(&device_list).unwrap();
+
+        let chain_before = std::fs::read(store.epoch_chain_path()).unwrap();
+        let ring_before = std::fs::read(store.content_key_ring_path()).unwrap();
+        let devices_before = std::fs::read(store.device_list_path()).unwrap();
+
+        let error = authorize_member_join(
+            tmp.path(),
+            &owner,
+            "definitely wrong password",
+            &entry(&peer),
+            *peer.x25519_public_key().as_bytes(),
+        )
+        .expect_err("wrong password must be rejected");
+        assert!(error
+            .to_string()
+            .contains("device group password is incorrect"));
+
+        assert_eq!(
+            std::fs::read(store.epoch_chain_path()).unwrap(),
+            chain_before
+        );
+        assert_eq!(
+            std::fs::read(store.content_key_ring_path()).unwrap(),
+            ring_before
+        );
+        assert_eq!(
+            std::fs::read(store.device_list_path()).unwrap(),
+            devices_before
+        );
+    }
+
+    #[test]
+    fn tampered_offered_chain_is_rejected_before_key_use() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = DeviceIdentity::generate();
+        let peer = DeviceIdentity::generate();
+        seed_network(tmp.path(), &owner);
+        let state = authorize_member_join(
+            tmp.path(),
+            &owner,
+            PASSWORD,
+            &entry(&peer),
+            *peer.x25519_public_key().as_bytes(),
+        )
+        .unwrap();
+
+        let mut manifests = state.chain.manifests.clone();
+        manifests[0].kdf_salt_hex = hex::encode([9u8; 16]);
+        let error = accept_epoch_grant(&peer, manifests, None)
+            .expect_err("tampered chain must be rejected");
+        assert!(error.to_string().contains("offered epoch chain rejected"));
+    }
+
+    #[test]
+    fn two_different_existing_networks_require_a_direction() {
+        let a = DeviceIdentity::generate();
+        let b = DeviceIdentity::generate();
+        // Derive distinct namespace ids without binding a network.
+        let state_a = NetworkState {
+            has_network: true,
+            namespace_id: Some([1u8; 32]),
+            created_at_ms: None,
+        };
+        let state_b = NetworkState {
+            has_network: true,
+            namespace_id: Some([2u8; 32]),
+            created_at_ms: None,
+        };
+        assert_eq!(
+            determine_action(&state_a, &state_b, true),
+            PairingAction::NeedsDirection
+        );
+        assert_eq!(
+            determine_action(&state_a, &state_b, false),
+            PairingAction::NeedsDirection
+        );
+        assert_ne!(a.device_id_short(), b.device_id_short());
+    }
+
+    #[test]
+    fn joining_device_accepts_its_own_grant_and_rejects_another_devices() {
+        let tmp = tempfile::tempdir().unwrap();
+        let owner = DeviceIdentity::generate();
+        let peer = DeviceIdentity::generate();
+        let stranger = DeviceIdentity::generate();
+        seed_network(tmp.path(), &owner);
+        let state = authorize_member_join(
+            tmp.path(),
+            &owner,
+            PASSWORD,
+            &entry(&peer),
+            *peer.x25519_public_key().as_bytes(),
+        )
+        .unwrap();
+
+        accept_epoch_grant(&peer, state.chain.manifests.clone(), None)
+            .expect("member can open its grant");
+        let error = accept_epoch_grant(&stranger, state.chain.manifests.clone(), None)
+            .expect_err("non-member must be rejected");
+        assert!(error.to_string().contains("local Device is not a member"));
+    }
+}

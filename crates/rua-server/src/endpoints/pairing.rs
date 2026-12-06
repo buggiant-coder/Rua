@@ -104,6 +104,14 @@ struct JoinRequest {
     pin: String,
 }
 
+#[derive(Debug, Default, Deserialize)]
+struct InitiateRequest {
+    /// Required when the listener already belongs to a network: it authorizes
+    /// the new epoch that admits the joining Device.
+    #[serde(default)]
+    password: Option<String>,
+}
+
 #[derive(Serialize)]
 struct JoinResponse {
     device_public_key: String,
@@ -117,10 +125,14 @@ struct CancelResponse {
 async fn initiate_pairing(
     state: axum::extract::State<AppState>,
     Extension(_ctx): Extension<AgentExtractorContext>,
+    body: Option<Json<InitiateRequest>>,
 ) -> Response {
     if let Some(r) = require_sync_enabled(&state) {
         return r;
     }
+    let password = body
+        .and_then(|Json(body)| body.password)
+        .filter(|password| !password.is_empty());
     let pairing_state = state.pairing_state();
 
     let mut guard = pairing_state.lock().await;
@@ -162,8 +174,6 @@ async fn initiate_pairing(
             .unwrap_or_default()
     };
 
-    let created_at_ms = pairing_orchestrator::load_network_created_at(&sync_dir);
-
     let ps = Arc::clone(&pairing_state);
     let state_clone = state.0.clone();
     tokio::spawn(async move {
@@ -183,7 +193,8 @@ async fn initiate_pairing(
                 &device,
                 &device_list,
                 &sync_dir,
-                created_at_ms,
+                None,
+                password.as_deref(),
             ),
         )
         .await;
@@ -321,18 +332,23 @@ async fn join_pairing(
             .unwrap_or_default()
     };
 
-    let created_at_ms = pairing_orchestrator::load_network_created_at(&sync_dir);
-
     match pairing_orchestrator::run_pairing_connector(
         &body.pin,
         ns_opt.as_deref(),
         &device,
         &device_list,
         &sync_dir,
-        created_at_ms,
+        None,
     )
     .await
     {
+        Ok(PairingOutcome::NeedsDirection { .. }) => {
+            let body = serde_json::json!({
+                "detail": "both devices already belong to different networks; choose which network to keep",
+                "reason": "needs-direction",
+            });
+            (StatusCode::CONFLICT, Json(body)).into_response()
+        }
         Ok(outcome) => {
             let pubkey_hex = hex::encode(device.public_key().as_bytes());
 
@@ -340,7 +356,16 @@ async fn join_pairing(
                 .commit(outcome)
                 .await
             {
-                return ApiError::Internal(error).into_response();
+                let reason = if error.contains("choose which network") {
+                    "needs-direction"
+                } else {
+                    "network"
+                };
+                let body = serde_json::json!({
+                    "detail": error,
+                    "reason": reason,
+                });
+                return (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response();
             }
 
             (
@@ -356,6 +381,10 @@ async fn join_pairing(
             tracing::warn!("[pairing] connector failed: {msg}");
             let reason = if msg.contains("authentication failed") || msg.contains("SPAKE2") {
                 "wrong-pin"
+            } else if msg.contains("device group password is incorrect") {
+                "wrong-password"
+            } else if msg.contains("choose which network") || msg.contains("different networks") {
+                "needs-direction"
             } else if msg.contains("expired") {
                 "expired"
             } else {
@@ -375,6 +404,12 @@ async fn handle_pairing_outcome(
     mut outcome: PairingOutcome,
     sync_dir: &std::path::Path,
 ) -> Result<(), String> {
+    if matches!(outcome, PairingOutcome::NeedsDirection { .. }) {
+        return Err(
+            "both devices already belong to different networks; choose which network to keep"
+                .to_string(),
+        );
+    }
     {
         let _apply_guard = state.inbound_apply_lock.lock().await;
         let store = rua_sync::control_store::SyncControlStore::from_sync_dir(sync_dir);
@@ -384,9 +419,11 @@ async fn handle_pairing_outcome(
         })?;
         let device_list = match &mut outcome {
             PairingOutcome::Joined { device_list, .. }
-            | PairingOutcome::Shared { device_list }
-            | PairingOutcome::PeerAdded { device_list }
-            | PairingOutcome::MergeNeeded { device_list, .. } => device_list,
+            | PairingOutcome::Shared { device_list, .. }
+            | PairingOutcome::PeerAdded { device_list } => device_list,
+            PairingOutcome::NeedsDirection { .. } => {
+                return Err("pairing direction was not chosen".to_string());
+            }
         };
 
         // The handshake used a captured list; names may have changed while it ran.
@@ -403,17 +440,16 @@ async fn handle_pairing_outcome(
     state.device_presence.on_device_list_changed().await;
 
     match outcome {
-        PairingOutcome::Joined { .. } => {
+        PairingOutcome::Joined { .. }
+        | PairingOutcome::Shared { .. }
+        | PairingOutcome::PeerAdded { .. } => {
             reinit_sync_after_pairing(state, None, "reinit_after_pairing").await?;
         }
-        PairingOutcome::MergeNeeded {
-            peer_namespace_secret,
-            ..
-        } => {
-            run_network_merge(state, sync_dir, *peer_namespace_secret).await?;
-        }
-        PairingOutcome::Shared { .. } | PairingOutcome::PeerAdded { .. } => {
-            reinit_sync_after_pairing(state, None, "reinit_after_pairing").await?;
+        PairingOutcome::NeedsDirection { .. } => {
+            return Err(
+                "both devices already belong to different networks; choose which network to keep"
+                    .to_string(),
+            );
         }
     }
     Ok(())
@@ -425,6 +461,8 @@ async fn reinit_sync_after_pairing(
     reason: &'static str,
 ) -> Result<(), String> {
     let sync_dir = state.rua_root.join("sync");
+    let epoch_chain = state.read_verified_epoch_chain()?;
+    state.ensure_epoch_ring_matches_chain(&epoch_chain)?;
 
     let new_ns = match rua_sync::identity::NetworkSecret::load(&sync_dir) {
         Ok(Some(ns)) => Arc::new(ns),
@@ -511,6 +549,10 @@ async fn reinit_sync_after_pairing(
     *state.sync_network_secret.write().unwrap() = Some(new_ns);
     *state.sync_device.write().unwrap() = Some(new_device);
 
+    // Epoch manifests live at a namespace-derived plaintext key so Devices
+    // still on an older epoch can enumerate and verify the chain.
+    state.publish_epoch_manifests(&epoch_chain).await;
+
     let frozen_export = match frozen_export {
         Some(snapshot) => snapshot,
         None => crate::services::sync_ops::capture_full_export_v4_bootstrap(state)
@@ -537,157 +579,6 @@ async fn reinit_sync_after_pairing(
     schedule_post_pairing_full_export(state, reason, frozen_export);
 
     Ok(())
-}
-
-async fn run_network_merge(
-    state: &AppState,
-    sync_dir: &std::path::Path,
-    peer_ns: rua_sync::identity::NetworkSecret,
-) -> Result<(), String> {
-    let my_ns = match state.sync_network_secret.read().unwrap().clone() {
-        Some(ns) => ns,
-        None => {
-            tracing::error!("[merge] own network_secret unavailable");
-            return Err("own network_secret unavailable".to_string());
-        }
-    };
-
-    let my_created = pairing_orchestrator::load_network_created_at(sync_dir);
-
-    let my_ns_id = my_ns.namespace_id();
-    let peer_ns_id = peer_ns.namespace_id();
-
-    let i_am_winner = match (my_created, None::<u64>) {
-        (Some(my_ts), Some(peer_ts)) => {
-            if my_ts != peer_ts {
-                my_ts < peer_ts
-            } else {
-                my_ns_id.as_bytes() < peer_ns_id.as_bytes()
-            }
-        }
-        _ => my_ns_id.as_bytes() < peer_ns_id.as_bytes(),
-    };
-
-    let device = match state.sync_device.read().unwrap().clone() {
-        Some(d) => d,
-        None => {
-            tracing::error!("[merge] sync_device not available");
-            return Err("sync_device not available".to_string());
-        }
-    };
-
-    let (winner_ns, loser_ns) = if i_am_winner {
-        let w = rua_sync::identity::NetworkSecret::from_bytes(&my_ns.to_bytes());
-        (w, peer_ns)
-    } else {
-        let l = rua_sync::identity::NetworkSecret::from_bytes(&my_ns.to_bytes());
-        (peer_ns, l)
-    };
-
-    tracing::info!(
-        i_am_winner,
-        winner_ns_id = %hex::encode(winner_ns.namespace_id().as_bytes()),
-        loser_ns_id = %hex::encode(loser_ns.namespace_id().as_bytes()),
-        "[merge] arbitration decided"
-    );
-
-    state.sync_runtime.shutdown_unavailable().await;
-    let freeze_guard = state.inbound_apply_lock.lock().await;
-    let node = match state.sync_node.lock().await.as_ref().cloned() {
-        Some(node) => node,
-        None => {
-            tracing::error!("[merge] SyncNode not available");
-            return Err("SyncNode not available".to_string());
-        }
-    };
-    let frozen_export = crate::services::sync_ops::capture_full_export_v4_bootstrap_for_network(
-        state,
-        node.blobs_store().clone(),
-        &winner_ns,
-    )
-    .await
-    .ok_or_else(|| "capture pre-merge Full Export state".to_string())?;
-    drop(freeze_guard);
-
-    {
-        if i_am_winner {
-            let loser_log = match node.open_opaque_log_for_namespace(&loser_ns, &device).await {
-                Ok(log) => log,
-                Err(e) => {
-                    tracing::error!(error = %e, "[merge] failed to open loser v4 log");
-                    return Err(format!("open loser namespace for migration marker: {e}"));
-                }
-            };
-            write_migration_marker(&loser_log, &winner_ns, &device).await;
-            state
-                .ensure_sync_runtime_active()
-                .await
-                .map_err(|error| format!("restart winner sync runtime: {}", error.detail()))?;
-            schedule_post_pairing_full_export(state, "network_merge_winner", frozen_export);
-            return Ok(());
-        }
-
-        let winner_log = match node
-            .open_opaque_log_for_namespace(&winner_ns, &device)
-            .await
-        {
-            Ok(log) => log,
-            Err(e) => {
-                tracing::error!(error = %e, "[merge] failed to open winner v4 log");
-                return Err(format!("open winner namespace before migration: {e}"));
-            }
-        };
-        drop(winner_log);
-
-        {
-            let loser_log = match node.open_opaque_log_for_namespace(&loser_ns, &device).await {
-                Ok(log) => log,
-                Err(e) => {
-                    tracing::error!(error = %e, "[merge] failed to open loser v4 log for marker");
-                    return Err(format!("open loser namespace for migration marker: {e}"));
-                }
-            };
-            write_migration_marker(&loser_log, &winner_ns, &device).await;
-        }
-    }
-
-    if let Err(e) = winner_ns.save(sync_dir) {
-        tracing::error!(error = %e, "[merge] failed to save winner network secret");
-        return Err(format!("save winner network secret: {e}"));
-    }
-
-    tracing::info!("[merge] switching to winner namespace, reinitializing sync");
-    reinit_sync_after_pairing(state, Some(frozen_export), "network_merge_loser").await
-}
-
-async fn write_migration_marker(
-    log: &rua_sync::opaque_replica_log::OpaqueReplicaLog,
-    winner_ns: &rua_sync::identity::NetworkSecret,
-    device: &rua_sync::identity::DeviceIdentity,
-) {
-    let device_id_bytes = device.device_id_short();
-    let mut clock = rua_sync::hlc::HlcClock::new(device_id_bytes);
-    let now_ms = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis() as u64;
-    let payload = rua_sync::network_migration_adapter::NetworkMigrationPayload {
-        target_namespace_id: hex::encode(winner_ns.namespace_id().as_bytes()),
-        target_namespace_secret_bytes: winner_ns.to_bytes().to_vec(),
-        migrated_at_ms: now_ms,
-    };
-    let change = rua_sync::network_migration_adapter::NetworkMigrationSyncAdapter::marker_change(
-        rua_sync::network_migration_adapter::NetworkMigrationSyncAdapter::new_op_id(),
-        hex::encode(device_id_bytes),
-        clock.now(),
-        payload,
-    );
-
-    if let Err(e) = log.append_change(&change).await {
-        tracing::error!(error = %e, "[merge] failed to write v4 migration marker");
-    } else {
-        tracing::info!("[merge] v4 migration marker written to loser namespace");
-    }
 }
 
 async fn run_bootstrap_export(

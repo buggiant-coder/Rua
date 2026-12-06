@@ -8,29 +8,67 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use chacha20poly1305::aead::{Aead, KeyInit, Payload};
+use chacha20poly1305::{AeadCore, ChaCha20Poly1305, Nonce};
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey};
+use hmac::{Hmac, Mac};
 use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+use x25519_dalek::{PublicKey as X25519PublicKey, StaticSecret};
 
 use crate::crypto::{ContentKey, SyncKey};
 use crate::device_group_credential::Argon2KdfParams;
+use crate::opaque_replica_log::OpaqueReplicaLog;
+use crate::SyncError;
 
 pub const ROOT_EPOCH: u64 = 1;
 
-/// One member recorded in an epoch manifest.
+/// Namespace-derived, versioned location for epoch manifests.
 ///
-/// X25519 keys and sealed grants arrive in a later feat; this foundation only
-/// carries the Ed25519 identity used for signing and membership.
+/// The actual location is `HMAC-SHA256(namespace_id, "epoch-manifest" || epoch)`
+/// (big-endian epoch). The prefix exists only so the sync pipeline can tell
+/// manifest entries apart from encrypted replica changes without decrypting
+/// them; it is never derived from a Content Key.
+pub const EPOCH_MANIFEST_KEY_PREFIX: &[u8] = b"rua-epoch-manifest:v1:";
+
+/// Derive the namespace entry key for one epoch manifest.
+pub fn epoch_manifest_key(namespace_id: &[u8; 32], epoch: u64) -> Vec<u8> {
+    let mut mac =
+        <Hmac<Sha256> as Mac>::new_from_slice(namespace_id).expect("HMAC accepts any key length");
+    mac.update(b"epoch-manifest");
+    mac.update(&epoch.to_be_bytes());
+    let digest = mac.finalize().into_bytes();
+    let mut key = Vec::with_capacity(EPOCH_MANIFEST_KEY_PREFIX.len() + digest.len() * 2);
+    key.extend_from_slice(EPOCH_MANIFEST_KEY_PREFIX);
+    key.extend_from_slice(hex::encode(digest).as_bytes());
+    key
+}
+
+/// True when a replica-log entry key belongs to the epoch-manifest namespace.
+pub fn is_epoch_manifest_entry_key(key: &[u8]) -> bool {
+    key.starts_with(EPOCH_MANIFEST_KEY_PREFIX)
+}
+
+/// One member recorded in an epoch manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EpochMember {
     pub device_id: [u8; 8],
     pub ed25519_public_key: [u8; 32],
+    /// Keys sealed to this member are encrypted to this X25519 public key.
+    #[serde(default)]
+    pub x25519_public_key: [u8; 32],
 }
 
 impl EpochMember {
-    pub fn new(device_id: [u8; 8], ed25519_public_key: [u8; 32]) -> Self {
+    pub fn new(
+        device_id: [u8; 8],
+        ed25519_public_key: [u8; 32],
+        x25519_public_key: [u8; 32],
+    ) -> Self {
         Self {
             device_id,
             ed25519_public_key,
+            x25519_public_key,
         }
     }
 
@@ -38,8 +76,121 @@ impl EpochMember {
         Self {
             device_id: identity.device_id_short(),
             ed25519_public_key: *identity.public_key().as_bytes(),
+            x25519_public_key: *identity.x25519_public_key().as_bytes(),
         }
     }
+
+    pub fn x25519_public_key(&self) -> Result<X25519PublicKey, EpochError> {
+        if self.x25519_public_key == [0u8; 32] {
+            return Err(EpochError::EmptyMemberKey(self.device_id));
+        }
+        Ok(X25519PublicKey::from(self.x25519_public_key))
+    }
+}
+
+/// One member's new-epoch Content Key, encrypted to that member's X25519 key.
+///
+/// The grant carries the sender's ephemeral-static X25519 public key for DH;
+/// the recipient opens it with its own static secret. A grant for a different
+/// Device never decrypts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SealedContentKeyGrant {
+    pub epoch: u64,
+    pub device_id: [u8; 8],
+    pub sender_x25519_public_key: [u8; 32],
+    pub nonce: [u8; 12],
+    pub ciphertext: Vec<u8>,
+}
+
+impl SealedContentKeyGrant {
+    /// Open this grant with the local Device's X25519 secret.
+    ///
+    /// Grant context (epoch and recipient Device id) is authenticated as AAD,
+    /// so a grant cannot be replayed for another epoch or Device.
+    pub fn open(
+        &self,
+        device_id: [u8; 8],
+        recipient_secret: &StaticSecret,
+    ) -> Result<ContentKey, EpochError> {
+        if self.device_id != device_id {
+            return Err(EpochError::GrantRecipientMismatch {
+                expected: self.device_id,
+                actual: device_id,
+            });
+        }
+        let sender = X25519PublicKey::from(self.sender_x25519_public_key);
+        let shared = recipient_secret.diffie_hellman(&sender);
+        let key = derive_grant_key(shared.as_bytes(), self.epoch, &self.device_id);
+        let cipher = ChaCha20Poly1305::new((&key).into());
+        let aad = grant_aad(self.epoch, &self.device_id);
+        let plaintext = cipher
+            .decrypt(
+                Nonce::from_slice(&self.nonce),
+                Payload {
+                    msg: &self.ciphertext,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| EpochError::GrantOpenFailed)?;
+        let bytes: [u8; 32] = plaintext
+            .as_slice()
+            .try_into()
+            .map_err(|_| EpochError::GrantOpenFailed)?;
+        Ok(ContentKey::from_bytes(bytes))
+    }
+}
+
+/// Seal `content_key` for one epoch member.
+pub fn seal_content_key_for_member(
+    content_key: &ContentKey,
+    epoch: u64,
+    member: &EpochMember,
+    sender_secret: &StaticSecret,
+) -> Result<SealedContentKeyGrant, EpochError> {
+    let recipient = member.x25519_public_key()?;
+    let shared = sender_secret.diffie_hellman(&recipient);
+    let key = derive_grant_key(shared.as_bytes(), epoch, &member.device_id);
+    let cipher = ChaCha20Poly1305::new((&key).into());
+    let nonce = ChaCha20Poly1305::generate_nonce(&mut rand::rngs::OsRng);
+    let aad = grant_aad(epoch, &member.device_id);
+    let ciphertext = cipher
+        .encrypt(
+            &nonce,
+            Payload {
+                msg: content_key.as_bytes(),
+                aad: &aad,
+            },
+        )
+        .map_err(|_| EpochError::GrantSealFailed)?;
+    let mut nonce_bytes = [0u8; 12];
+    nonce_bytes.copy_from_slice(nonce.as_slice());
+    Ok(SealedContentKeyGrant {
+        epoch,
+        device_id: member.device_id,
+        sender_x25519_public_key: *X25519PublicKey::from(sender_secret).as_bytes(),
+        nonce: nonce_bytes,
+        ciphertext,
+    })
+}
+
+fn derive_grant_key(shared_secret: &[u8; 32], epoch: u64, device_id: &[u8; 8]) -> [u8; 32] {
+    use hkdf::Hkdf;
+
+    let hk = Hkdf::<Sha256>::new(Some(b"rua-epoch-grant-v1"), shared_secret);
+    let mut info = Vec::with_capacity(8 + 8);
+    info.extend_from_slice(&epoch.to_be_bytes());
+    info.extend_from_slice(device_id);
+    let mut okm = [0u8; 32];
+    hk.expand(&info, &mut okm)
+        .expect("32-byte output is always valid for HKDF-SHA256");
+    okm
+}
+
+fn grant_aad(epoch: u64, device_id: &[u8; 8]) -> Vec<u8> {
+    let mut aad = Vec::with_capacity(16);
+    aad.extend_from_slice(&epoch.to_be_bytes());
+    aad.extend_from_slice(device_id);
+    aad
 }
 
 /// Who produced a manifest signature.
@@ -89,6 +240,9 @@ pub struct NetworkEpochManifest {
     /// Empty for epoch 1.
     pub parent_hash: Option<[u8; 32]>,
     pub members: Vec<EpochMember>,
+    /// One sealed new-epoch Content Key grant per member.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grants: Vec<SealedContentKeyGrant>,
     pub recovery_public_key: [u8; 32],
     pub kdf_salt_hex: String,
     pub kdf: Argon2KdfParams,
@@ -100,6 +254,7 @@ struct ManifestSigningPayload<'a> {
     epoch: u64,
     parent_hash: &'a Option<[u8; 32]>,
     members: &'a [EpochMember],
+    grants: &'a [SealedContentKeyGrant],
     recovery_public_key: &'a [u8; 32],
     kdf_salt_hex: &'a str,
     kdf: &'a Argon2KdfParams,
@@ -117,6 +272,7 @@ impl NetworkEpochManifest {
             epoch: ROOT_EPOCH,
             parent_hash: None,
             members: vec![creator],
+            grants: Vec::new(),
             recovery_public_key,
             kdf_salt_hex,
             kdf,
@@ -132,6 +288,7 @@ impl NetworkEpochManifest {
             epoch: self.epoch.checked_add(1).ok_or(EpochError::EpochOverflow)?,
             parent_hash: Some(self.hash()?),
             members,
+            grants: Vec::new(),
             recovery_public_key: self.recovery_public_key,
             kdf_salt_hex: self.kdf_salt_hex.clone(),
             kdf: self.kdf,
@@ -145,11 +302,24 @@ impl NetworkEpochManifest {
             epoch: self.epoch,
             parent_hash: &self.parent_hash,
             members: &self.members,
+            grants: &self.grants,
             recovery_public_key: &self.recovery_public_key,
             kdf_salt_hex: &self.kdf_salt_hex,
             kdf: &self.kdf,
         };
         serde_json::to_vec(&payload).map_err(EpochError::Serialization)
+    }
+
+    /// Attach the sealed grants covered by this manifest's signature.
+    pub fn with_grants(mut self, grants: Vec<SealedContentKeyGrant>) -> Self {
+        self.grants = grants;
+        self
+    }
+
+    pub fn grant_for(&self, device_id: &[u8; 8]) -> Option<&SealedContentKeyGrant> {
+        self.grants
+            .iter()
+            .find(|grant| &grant.device_id == device_id && grant.epoch == self.epoch)
     }
 
     pub fn hash(&self) -> Result<[u8; 32], EpochError> {
@@ -238,7 +408,7 @@ impl NetworkEpochManifest {
             if !seen.insert(member.device_id) {
                 return Err(EpochError::DuplicateMember(member.device_id));
             }
-            if member.ed25519_public_key == [0u8; 32] {
+            if member.ed25519_public_key == [0u8; 32] || member.x25519_public_key == [0u8; 32] {
                 return Err(EpochError::EmptyMemberKey(member.device_id));
             }
         }
@@ -387,6 +557,12 @@ impl EpochChain {
         verify_chain(&self.manifests)
     }
 
+    /// Adopt a received chain only after verifying it from epoch 1.
+    pub fn adopt_verified(manifests: Vec<NetworkEpochManifest>) -> Result<Self, EpochError> {
+        verify_chain(&manifests)?;
+        Ok(Self { manifests })
+    }
+
     /// Append the next manifest after validating the chain prefix.
     pub fn push(&mut self, manifest: NetworkEpochManifest) -> Result<(), EpochError> {
         let mut next = self.manifests.clone();
@@ -501,4 +677,62 @@ pub enum EpochError {
     KdfChanged { epoch: u64 },
     #[error("manifest serialization: {0}")]
     Serialization(#[from] serde_json::Error),
+    #[error("sealed grant encryption failed")]
+    GrantSealFailed,
+    #[error("sealed grant could not be opened by this Device")]
+    GrantOpenFailed,
+    #[error("sealed grant is for Device {expected:?}, not {actual:?}")]
+    GrantRecipientMismatch { expected: [u8; 8], actual: [u8; 8] },
+}
+
+/// Publish one manifest to the namespace under its namespace-derived key.
+///
+/// Manifest bodies are plaintext and signature-protected; only the replica-log
+/// entry wrapper is shared with other domains. No Content Key is involved in
+/// either the location or the encoding.
+pub async fn publish_epoch_manifest(
+    log: &OpaqueReplicaLog,
+    namespace_id: &[u8; 32],
+    manifest: &NetworkEpochManifest,
+) -> Result<(), SyncError> {
+    let body = serde_json::to_vec(manifest)?;
+    log.append_plaintext_entry(epoch_manifest_key(namespace_id, manifest.epoch), &body)
+        .await
+}
+
+pub async fn read_epoch_manifest(
+    log: &OpaqueReplicaLog,
+    namespace_id: &[u8; 32],
+    epoch: u64,
+) -> Result<Option<NetworkEpochManifest>, SyncError> {
+    let Some(body) = log
+        .read_plaintext_entry(&epoch_manifest_key(namespace_id, epoch))
+        .await?
+    else {
+        return Ok(None);
+    };
+    serde_json::from_slice(&body)
+        .map(Some)
+        .map_err(SyncError::from)
+}
+
+/// Enumerate manifests 1..=active_epoch and verify the whole chain from root.
+pub async fn read_epoch_chain_from_namespace(
+    log: &OpaqueReplicaLog,
+    namespace_id: &[u8; 32],
+    active_epoch: u64,
+) -> Result<EpochChain, SyncError> {
+    let mut manifests = Vec::with_capacity(active_epoch as usize);
+    for epoch in ROOT_EPOCH..=active_epoch {
+        let manifest = read_epoch_manifest(log, namespace_id, epoch)
+            .await?
+            .ok_or_else(|| {
+                SyncError::Pairing(format!(
+                    "epoch manifest {epoch} is missing from the namespace"
+                ))
+            })?;
+        manifests.push(manifest);
+    }
+    EpochChain::adopt_verified(manifests)
+        .map_err(|error| SyncError::Pairing(format!("epoch chain rejected: {error}")))
 }

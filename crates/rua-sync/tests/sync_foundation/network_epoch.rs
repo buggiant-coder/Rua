@@ -5,8 +5,8 @@ use rua_sync::crypto::{ContentKey, SyncKey};
 use rua_sync::device_group_credential::Argon2KdfParams;
 use rua_sync::identity::DeviceIdentity;
 use rua_sync::network_epoch::{
-    verify_chain, ContentKeyRing, EpochChain, EpochError, EpochMember, EpochSigner,
-    NetworkEpochManifest,
+    epoch_manifest_key, is_epoch_manifest_entry_key, seal_content_key_for_member, verify_chain,
+    ContentKeyRing, EpochChain, EpochError, EpochMember, EpochSigner, NetworkEpochManifest,
 };
 
 fn kdf() -> Argon2KdfParams {
@@ -232,4 +232,118 @@ fn content_key_ring_round_trips_through_json() {
     let json = serde_json::to_string(&ring).unwrap();
     let decoded: ContentKeyRing = serde_json::from_str(&json).unwrap();
     assert_eq!(decoded, ring);
+}
+
+#[test]
+fn sealed_content_key_grant_opens_only_for_the_target_device() {
+    let sender = DeviceIdentity::generate();
+    let recipient = DeviceIdentity::generate();
+    let other = DeviceIdentity::generate();
+    let recipient_member = member(&recipient);
+    let key = ContentKey::from_bytes([11u8; 32]);
+
+    let grant = seal_content_key_for_member(&key, 2, &recipient_member, &sender.x25519_secret())
+        .expect("seal grant");
+
+    assert_eq!(
+        grant
+            .open(recipient.device_id_short(), &recipient.x25519_secret())
+            .expect("recipient opens grant"),
+        key
+    );
+
+    // A different X25519 secret cannot derive the same shared secret.
+    assert!(grant
+        .open(recipient.device_id_short(), &other.x25519_secret())
+        .is_err());
+
+    // A grant addressed to another Device id is rejected before decryption.
+    assert!(grant
+        .open(other.device_id_short(), &recipient.x25519_secret())
+        .is_err());
+
+    let mut tampered = grant.clone();
+    tampered.ciphertext[0] ^= 0xff;
+    assert!(tampered
+        .open(recipient.device_id_short(), &recipient.x25519_secret())
+        .is_err());
+}
+
+#[test]
+fn epoch_manifest_location_is_namespace_derived_and_epoch_scoped() {
+    let namespace = [7u8; 32];
+    let epoch_one = epoch_manifest_key(&namespace, 1);
+    let epoch_two = epoch_manifest_key(&namespace, 2);
+
+    assert_eq!(epoch_one, epoch_manifest_key(&namespace, 1));
+    assert_ne!(epoch_one, epoch_two);
+    assert_ne!(
+        epoch_two,
+        epoch_manifest_key(&[8u8; 32], 2),
+        "locations must differ by namespace"
+    );
+    assert!(is_epoch_manifest_entry_key(&epoch_one));
+    assert!(!is_epoch_manifest_entry_key(b"ordinary-replica-key"));
+}
+
+#[test]
+fn adopted_chain_must_start_at_root_and_be_contiguous() {
+    let device = DeviceIdentity::generate();
+    let recovery = recovery_key();
+    let root = signed_root(&device, &recovery);
+    let second = signed_next(&root, vec![member(&device)], &device, &recovery);
+    let third = signed_next(&second, vec![member(&device)], &device, &recovery);
+
+    assert!(EpochChain::adopt_verified(vec![root.clone(), second.clone()]).is_ok());
+    assert!(
+        EpochChain::adopt_verified(vec![second.clone()]).is_err(),
+        "a chain that does not include epoch 1 must be rejected"
+    );
+    assert!(
+        EpochChain::adopt_verified(vec![root, third]).is_err(),
+        "a skipped epoch must be rejected"
+    );
+}
+
+#[test]
+fn sealed_grants_are_covered_by_the_manifest_signature() {
+    let device = DeviceIdentity::generate();
+    let recipient = DeviceIdentity::generate();
+    let recovery = recovery_key();
+    let mut root = signed_root(&device, &recovery);
+    let grant = seal_content_key_for_member(
+        &ContentKey::from_bytes([3u8; 32]),
+        1,
+        &member(&recipient),
+        &device.x25519_secret(),
+    )
+    .unwrap();
+    root.grants.push(grant);
+
+    let err = root.verify_signatures().unwrap_err();
+    assert!(matches!(
+        err,
+        EpochError::MissingRecoverySignature | EpochError::MissingDeviceSignature
+    ));
+}
+
+#[test]
+fn manifest_with_sealed_grants_round_trips_through_json() {
+    let device = DeviceIdentity::generate();
+    let recipient = DeviceIdentity::generate();
+    let recovery = recovery_key();
+    let mut manifest = signed_root(&device, &recovery);
+    let grant = seal_content_key_for_member(
+        &ContentKey::from_bytes([4u8; 32]),
+        1,
+        &member(&recipient),
+        &device.x25519_secret(),
+    )
+    .unwrap();
+    manifest.grants.push(grant.clone());
+
+    let json = serde_json::to_string(&manifest).unwrap();
+    let decoded: NetworkEpochManifest = serde_json::from_str(&json).unwrap();
+    assert_eq!(decoded, manifest);
+    assert_eq!(decoded.grants, vec![grant]);
 }

@@ -84,7 +84,7 @@ vi.mock("../../../api/modules/sync", () => ({
     set: (p: string) => mockSetConflictPolicy(p),
   },
   pairingApi: {
-    initiate: () => mockPairingInitiate(),
+    initiate: (password?: string) => mockPairingInitiate(password),
     cancel: () => mockPairingCancel(),
     status: () => mockPairingStatus(),
   },
@@ -936,12 +936,39 @@ describe("DeviceSyncPage", () => {
     });
   });
 
+  it("requires the device group password before authorizing a new device", async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Add Device" }));
+
+    const password = await screen.findByLabelText("Password");
+    expect(mockPairingInitiate).not.toHaveBeenCalled();
+    expect(
+      screen.getByRole("button", { name: "Start pairing" }),
+    ).toBeDisabled();
+
+    fireEvent.change(password, {
+      target: { value: "correct horse battery staple" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start pairing" }));
+
+    expect(await screen.findByText("12345678")).toBeInTheDocument();
+    expect(mockPairingInitiate).toHaveBeenCalledWith(
+      "correct horse battery staple",
+    );
+  });
+
   it("shows finalizing state when pairing PIN is consumed before final commit", async () => {
     mockPairingStatus.mockResolvedValue({ status: "consumed" });
 
     renderPage();
 
     fireEvent.click(await screen.findByRole("button", { name: "Add Device" }));
+
+    fireEvent.change(await screen.findByLabelText("Password"), {
+      target: { value: "correct horse battery staple" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Start pairing" }));
 
     expect(await screen.findByText("12345678")).toBeInTheDocument();
 

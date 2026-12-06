@@ -2226,6 +2226,68 @@ impl AppState {
             .flatten()
     }
 
+    /// Read and verify this Device's epoch chain from the sync control store.
+    pub fn read_verified_epoch_chain(&self) -> Result<rua_sync::network_epoch::EpochChain, String> {
+        let chain =
+            rua_sync::control_store::SyncControlStore::from_sync_dir(self.rua_root.join("sync"))
+                .read_epoch_chain()
+                .map_err(|error| format!("read epoch chain: {error}"))?
+                .ok_or_else(|| "epoch chain is missing".to_string())?;
+        chain
+            .verify()
+            .map_err(|error| format!("epoch chain is invalid: {error}"))?;
+        Ok(chain)
+    }
+
+    /// Ensure the active Content Key ring agrees with the verified chain.
+    pub fn ensure_epoch_ring_matches_chain(
+        &self,
+        chain: &rua_sync::network_epoch::EpochChain,
+    ) -> Result<rua_sync::network_epoch::ContentKeyRing, String> {
+        let store =
+            rua_sync::control_store::SyncControlStore::from_sync_dir(self.rua_root.join("sync"));
+        let ring = store
+            .read_content_key_ring()
+            .map_err(|error| format!("read Content Key ring: {error}"))?
+            .ok_or_else(|| "Content Key ring is missing".to_string())?;
+        let active_epoch = chain
+            .active_epoch()
+            .map_err(|error| format!("read active epoch: {error}"))?;
+        if ring.active_epoch() != active_epoch {
+            return Err(format!(
+                "Content Key ring is at epoch {}, manifest chain is at epoch {active_epoch}",
+                ring.active_epoch()
+            ));
+        }
+        if ring.active_content_key().is_none() {
+            return Err(format!(
+                "Content Key ring has no key for active epoch {active_epoch}"
+            ));
+        }
+        Ok(ring)
+    }
+
+    /// Publish every verified manifest at its namespace-derived location.
+    pub async fn publish_epoch_manifests(&self, chain: &rua_sync::network_epoch::EpochChain) {
+        let Ok(bound) = self.bound_sync_network().await else {
+            tracing::warn!("[pairing] cannot publish epoch manifests without a bound network");
+            return;
+        };
+        let namespace_id = *bound.namespace_id().as_bytes();
+        let log = bound.opaque_replica_log();
+        for manifest in &chain.manifests {
+            if let Err(error) =
+                rua_sync::network_epoch::publish_epoch_manifest(&log, &namespace_id, manifest).await
+            {
+                tracing::warn!(
+                    epoch = manifest.epoch,
+                    %error,
+                    "[pairing] publish epoch manifest failed"
+                );
+            }
+        }
+    }
+
     /// Active epoch Content Key projected to the envelope SyncKey.
     pub fn active_sync_key(&self) -> Option<rua_sync::crypto::SyncKey> {
         rua_sync::control_store::SyncControlStore::from_sync_dir(self.rua_root.join("sync"))
@@ -2654,9 +2716,6 @@ impl AppState {
         crate::sync_inbound_apply::InboundApplyRuntime::from_state(self)
             .drain_once()
             .await?;
-        if let Err(e) = crate::sync_migration::apply_pending_network_migration(self).await {
-            tracing::warn!(error = %e, "[sync-migration] apply pending migration");
-        }
         Ok(())
     }
 }

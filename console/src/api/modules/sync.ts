@@ -11,6 +11,12 @@ export interface PairingStatusResponse {
   status: "active" | "expired" | "consumed" | "paired" | "failed" | "none";
   pin?: string;
   remaining_secs?: number;
+  error?: string;
+}
+
+export interface InitiateRequest {
+  /** Device group password. Required when this Device already has a network. */
+  password?: string;
 }
 
 export interface CancelResponse {
@@ -23,7 +29,12 @@ export interface JoinResponse {
 
 export interface JoinError {
   detail: string;
-  reason: "wrong-pin" | "expired" | "network";
+  reason:
+    | "wrong-pin"
+    | "expired"
+    | "wrong-password"
+    | "needs-direction"
+    | "network";
 }
 
 function authHeaders(): Record<string, string> {
@@ -793,10 +804,13 @@ export const conflictsApi = {
 };
 
 export const pairingApi = {
-  initiate: async (): Promise<InitiateResponse> => {
+  initiate: async (password?: string): Promise<InitiateResponse> => {
+    const body: InitiateRequest = {};
+    if (password) body.password = password;
     const res = await fetch(getApiUrl("/sync/pairing/initiate"), {
       method: "POST",
       headers: authHeaders(),
+      body: JSON.stringify(body),
     });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
