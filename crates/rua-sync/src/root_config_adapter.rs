@@ -298,7 +298,17 @@ fn write_record_value(record_id: &str, path: &Path, value: &serde_json::Value) -
         let timezone = serde_json::from_value::<Option<String>>(value.clone())
             .map_err(|error| SyncError::Store(format!("invalid user timezone: {error}")))?;
         rua_config::update_config_at_path(path, |root| {
-            root.user_timezone = timezone;
+            match timezone {
+                Some(timezone) => {
+                    root.insert(
+                        "user_timezone".to_string(),
+                        serde_json::Value::String(timezone),
+                    );
+                }
+                None => {
+                    root.remove("user_timezone");
+                }
+            }
             Ok(())
         })?;
         return Ok(());
@@ -350,7 +360,7 @@ fn delete_record_value(record_id: &str, path: &Path) -> SyncResult<()> {
     }
     if record_id == ROOT_CONFIG_RECORD_USER_TIMEZONE {
         rua_config::update_config_at_path(path, |root| {
-            root.user_timezone = None;
+            root.remove("user_timezone");
             Ok(())
         })?;
         return Ok(());

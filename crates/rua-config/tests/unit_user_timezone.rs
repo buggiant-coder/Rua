@@ -157,7 +157,10 @@ fn atomic_read_modify_write_preserves_timezone_when_agents_change() {
     let path = config_path(dir.path());
 
     rua_config::update_config_at_path(&path, |root| {
-        root.agents.active_agent = "research".to_string();
+        root.insert(
+            "agents".to_string(),
+            serde_json::json!({"active_agent": "research"}),
+        );
         Ok(())
     })
     .expect("update agents");
@@ -192,7 +195,10 @@ fn concurrent_timezone_and_agent_updates_keep_both_fields() {
         scope.spawn(move || {
             start.wait();
             rua_config::update_config_at_path(&path, |root| {
-                root.agents.active_agent = "research".to_string();
+                root.insert(
+                    "agents".to_string(),
+                    serde_json::json!({"active_agent": "research"}),
+                );
                 Ok(())
             })
             .expect("update agents");
@@ -205,4 +211,92 @@ fn concurrent_timezone_and_agent_updates_keep_both_fields() {
         disk["agents"]["active_agent"],
         serde_json::json!("research")
     );
+}
+
+const LEGACY_ROOT_KEYS: [&str; 7] = [
+    "channels",
+    "mcp",
+    "tools",
+    "acp",
+    "last_dispatch",
+    "show_tool_details",
+    "claude_code",
+];
+
+fn legacy_root_config() -> serde_json::Value {
+    serde_json::json!({
+        "channels": {"console": {"enabled": true}},
+        "mcp": {"clients": {"desktop": {"command": "rua-mcp"}}},
+        "tools": {"builtin_tools": {"bash": {"enabled": false}}},
+        "acp": {"agents": {"codex": {"enabled": true}}},
+        "last_dispatch": {"user_id": "old-user"},
+        "show_tool_details": true,
+        "claude_code": {"enabled": true},
+        "future_global": {"enabled": true},
+    })
+}
+
+fn assert_legacy_root_preserved(disk: &serde_json::Value, original: &serde_json::Value) {
+    for key in LEGACY_ROOT_KEYS {
+        assert_eq!(
+            disk.get(key),
+            original.get(key),
+            "root section '{key}' must be preserved"
+        );
+    }
+    assert_eq!(
+        disk.get("future_global"),
+        original.get("future_global"),
+        "unknown root section must be preserved"
+    );
+}
+
+#[test]
+#[serial]
+fn effective_first_initialization_preserves_legacy_root_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = legacy_root_config();
+    rua_config::atomic_write_json(&config_path(dir.path()), &original).unwrap();
+    let _tz = TzGuard::set("Asia/Shanghai");
+
+    assert_eq!(
+        user_timezone::effective(dir.path()).expect("effective timezone"),
+        "Asia/Shanghai"
+    );
+
+    let disk = read_disk(dir.path());
+    assert_legacy_root_preserved(&disk, &original);
+    assert_eq!(disk["user_timezone"], serde_json::json!("Asia/Shanghai"));
+}
+
+#[test]
+fn set_preserves_legacy_root_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let original = legacy_root_config();
+    rua_config::atomic_write_json(&config_path(dir.path()), &original).unwrap();
+
+    user_timezone::set(dir.path(), "Asia/Shanghai").expect("set timezone");
+
+    let disk = read_disk(dir.path());
+    assert_legacy_root_preserved(&disk, &original);
+    assert_eq!(disk["user_timezone"], serde_json::json!("Asia/Shanghai"));
+}
+
+#[test]
+fn deleting_user_timezone_removes_key_and_preserves_legacy_root_sections() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut original = legacy_root_config();
+    original["user_timezone"] = serde_json::json!("Asia/Shanghai");
+    let path = config_path(dir.path());
+    rua_config::atomic_write_json(&path, &original).unwrap();
+
+    rua_config::update_config_at_path(&path, |root| {
+        root.remove("user_timezone");
+        Ok(())
+    })
+    .expect("delete user timezone");
+
+    let disk = read_disk(dir.path());
+    assert!(disk.get("user_timezone").is_none());
+    assert_legacy_root_preserved(&disk, &original);
 }

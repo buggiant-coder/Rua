@@ -50,33 +50,41 @@ pub fn validate(value: &str) -> Result<String, UserTimezoneError> {
     Ok(timezone.name().to_string())
 }
 
+fn stored_timezone(
+    root: &serde_json::Map<String, serde_json::Value>,
+) -> Result<Option<String>, UserTimezoneError> {
+    match root.get("user_timezone") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(value)) => {
+            let value = value.trim();
+            Ok((!value.is_empty()).then(|| value.to_string()))
+        }
+        Some(value) => Err(UserTimezoneError::Invalid {
+            timezone: value.to_string(),
+        }),
+    }
+}
+
 /// Returns the effective user timezone, initializing `config.json` when it is
 /// missing or blank. An existing non-empty invalid value is reported and left
 /// untouched until the user saves a valid replacement.
 pub fn effective(rua_root: &Path) -> Result<String, UserTimezoneError> {
     let config_path = crate::utils::get_config_path(rua_root);
-    let config = crate::loader::load_config_or_default(&config_path)?;
-    if let Some(value) = config
-        .user_timezone
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-    {
-        return validate(value);
+    let root = crate::loader::load_config_object(&config_path)?;
+    if let Some(value) = stored_timezone(&root)? {
+        return validate(&value);
     }
 
     let detected = detected_user_timezone();
     let selected = crate::loader::update_config_at_path(&config_path, |root| {
-        if let Some(current) = root
-            .user_timezone
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-        {
+        if let Some(current) = stored_timezone(root).map_err(std::io::Error::other)? {
             // Another writer initialized the value while we were detecting.
-            return Ok(current.to_string());
+            return Ok(current);
         }
-        root.user_timezone = Some(detected.clone());
+        root.insert(
+            "user_timezone".to_string(),
+            serde_json::Value::String(detected.clone()),
+        );
         Ok(detected.clone())
     })?;
     validate(&selected)
@@ -89,7 +97,10 @@ pub fn set(rua_root: &Path, value: &str) -> Result<String, UserTimezoneError> {
     let config_path = crate::utils::get_config_path(rua_root);
     let persisted = timezone.clone();
     crate::loader::update_config_at_path(&config_path, move |root| {
-        root.user_timezone = Some(persisted.clone());
+        root.insert(
+            "user_timezone".to_string(),
+            serde_json::Value::String(persisted.clone()),
+        );
         Ok(())
     })?;
     Ok(timezone)
