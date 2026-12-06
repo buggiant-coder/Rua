@@ -1303,3 +1303,231 @@ fn read_device_list(root: &std::path::Path) -> DeviceList {
     )
     .unwrap()
 }
+
+fn devices_router_for(state: AppState) -> Router {
+    Router::new()
+        .nest("/api", sync_router())
+        .nest("/api", devices_router())
+        .with_state(state)
+}
+
+async fn rename_request(
+    app: &Router,
+    device_id: &str,
+    friendly_name: &str,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/api/sync/devices/rename")
+                .header("content-type", "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "device_id": device_id,
+                        "friendly_name": friendly_name,
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_rename_persists_before_pairing_and_survives_appstate_rebuild() {
+    let (app, tmp, state) = build_app();
+    state
+        .sync_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        !tmp.path().join("sync").join("device_list.json").exists(),
+        "precondition: sync enabled but never paired"
+    );
+
+    let resp = request_empty(&app, "GET", "/api/sync/devices").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let local_id = body["devices"][0]["device_id"]
+        .as_str()
+        .expect("local device id")
+        .to_string();
+    let local_public_key = body["devices"][0]["public_key"]
+        .as_str()
+        .expect("local public key")
+        .to_string();
+
+    let resp = rename_request(&app, &local_id, "  我的 Mac  ").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    assert_eq!(body["renamed"], true);
+    assert_eq!(body["friendly_name"], "我的 Mac");
+
+    let resp = request_empty(&app, "GET", "/api/sync/devices").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let local = body["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["device_id"] == local_id.as_str())
+        .expect("local device still listed");
+    assert_eq!(local["friendly_name"], "我的 Mac");
+
+    let stored = read_device_list(tmp.path());
+    let entry = stored
+        .devices
+        .iter()
+        .find(|device| hex::encode(device.device_id) == local_id)
+        .expect("local row persisted");
+    assert_eq!(entry.friendly_name, "我的 Mac");
+    assert_eq!(hex::encode(entry.public_key), local_public_key);
+    assert_eq!(
+        stored.name_records[&local_id].friendly_name, "我的 Mac",
+        "name fact persisted with the row"
+    );
+
+    drop(app);
+    drop(state);
+    let rebuilt = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
+    rebuilt
+        .sync_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let rebuilt_app = devices_router_for(rebuilt.clone());
+
+    let resp = request_empty(&rebuilt_app, "GET", "/api/sync/devices").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let local = body["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["device_id"] == local_id.as_str())
+        .expect("local device after rebuild");
+    assert_eq!(
+        local["friendly_name"], "我的 Mac",
+        "saved name must survive AppState rebuild"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_rename_survives_disable_then_enable() {
+    let (app, tmp, state) = build_sync_enabled_app();
+
+    let resp = request_empty(&app, "GET", "/api/sync/devices").await;
+    let body = json_body(resp).await;
+    let local_id = body["devices"][0]["device_id"]
+        .as_str()
+        .expect("local device id")
+        .to_string();
+
+    let resp = rename_request(&app, &local_id, "Renamed Before Disable").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = request_empty(&app, "POST", "/api/sync/disable").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(
+        tmp.path().join("sync").join("device_list.json").exists(),
+        "disable must keep the device list projection instead of deleting it"
+    );
+    let stored = read_device_list(tmp.path());
+    assert!(
+        stored
+            .devices
+            .iter()
+            .any(|device| hex::encode(device.device_id) == local_id),
+        "disable keeps the local row"
+    );
+    assert!(
+        stored.name_records.contains_key(&local_id),
+        "disable keeps the local name fact"
+    );
+
+    let resp = request_empty(&app, "POST", "/api/sync/enable").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let resp = request_empty(&app, "GET", "/api/sync/devices").await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let body = json_body(resp).await;
+    let local = body["devices"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|device| device["device_id"] == local_id.as_str())
+        .expect("local device after re-enable");
+    assert_eq!(local["friendly_name"], "Renamed Before Disable");
+
+    state.clear_sync_node().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_unknown_remote_device_returns_404_and_creates_no_member() {
+    let (app, tmp, state) = build_app();
+    state
+        .sync_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let resp = rename_request(&app, "9999999999999999", "ghost").await;
+    assert_eq!(resp.status(), StatusCode::NOT_FOUND);
+    let body = json_body(resp).await;
+    assert!(
+        body["detail"]
+            .as_str()
+            .is_some_and(|detail| !detail.is_empty()),
+        "404 uses the server-standard detail shape; got {body}"
+    );
+    assert_ne!(body["renamed"], true);
+
+    let path = tmp.path().join("sync").join("device_list.json");
+    if path.exists() {
+        assert!(
+            !read_device_list(tmp.path()).contains_device(&[0x99; 8]),
+            "unknown remote rename must not create a member row"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_blank_friendly_name_returns_400() {
+    let (app, _tmp, state) = build_app();
+    state
+        .sync_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let resp = request_empty(&app, "GET", "/api/sync/devices").await;
+    let body = json_body(resp).await;
+    let local_id = body["devices"][0]["device_id"]
+        .as_str()
+        .expect("local device id")
+        .to_string();
+
+    let resp = rename_request(&app, &local_id, "   ").await;
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    let body = json_body(resp).await;
+    assert!(body["detail"].as_str().is_some(), "got {body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rename_persistence_failure_returns_500_without_renamed_true() {
+    let (app, tmp, state) = build_app();
+    state
+        .sync_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let resp = request_empty(&app, "GET", "/api/sync/devices").await;
+    let body = json_body(resp).await;
+    let local_id = body["devices"][0]["device_id"]
+        .as_str()
+        .expect("local device id")
+        .to_string();
+
+    std::fs::create_dir_all(tmp.path().join("sync").join("device_list.json"))
+        .expect("block device_list.json with a directory");
+
+    let resp = rename_request(&app, &local_id, "cannot persist").await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+    let body = json_body(resp).await;
+    assert_ne!(body["renamed"], true, "got {body}");
+    assert!(body["detail"].as_str().is_some(), "got {body}");
+}

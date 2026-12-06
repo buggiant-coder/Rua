@@ -15,6 +15,15 @@ vi.mock("../../../hooks/useAppMessage", () => ({
   useAppMessage: () => ({ message: mockMessage }),
 }));
 
+const mockToast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn() }));
+vi.mock("@/ui", async (importOriginal) => {
+  const actual = await importOriginal<typeof import("@/ui")>();
+  return {
+    ...actual,
+    toast: mockToast,
+  };
+});
+
 vi.mock("react-i18next", () => ({
   useTranslation: () => ({
     t: (key: string, fallback?: string | Record<string, unknown>) => {
@@ -234,6 +243,8 @@ describe("DeviceSyncPage", () => {
     mockPairingStatus.mockReset();
     mockGetConflictPolicy.mockReset();
     mockSetConflictPolicy.mockReset();
+    mockToast.success.mockReset();
+    mockToast.error.mockReset();
     window.localStorage.clear();
     vi.useFakeTimers({ shouldAdvanceTime: true });
     mockGetConfig.mockResolvedValue({ enabled: true });
@@ -808,5 +819,66 @@ describe("DeviceSyncPage", () => {
         screen.getByText("Showing conflicts from the last 24 hours."),
       ).toBeInTheDocument();
     });
+  });
+
+  it("keeps editing and shows an error when renaming fails", async () => {
+    mockListDevices.mockResolvedValue([
+      {
+        device_id: "self",
+        public_key: "peer-1",
+        friendly_name: "This Mac",
+        label: "desktop",
+        added_at_ms: Date.now(),
+        last_seen_ms: Date.now(),
+        is_self: true,
+        connectivity_state: "connected",
+      },
+    ]);
+    mockRenameDevice.mockRejectedValue(new Error("unknown device"));
+
+    renderPage();
+
+    fireEvent.click(await screen.findByTestId("edit-device-self"));
+    fireEvent.change(screen.getByDisplayValue("This Mac"), {
+      target: { value: "New Name" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    await waitFor(() => {
+      expect(mockRenameDevice).toHaveBeenCalledWith("self", "New Name");
+      expect(mockToast.error).toHaveBeenCalledWith("unknown device");
+    });
+    expect(mockToast.success).not.toHaveBeenCalled();
+    expect(screen.getByDisplayValue("New Name")).toBeInTheDocument();
+  });
+
+  it("reloads the device list after a successful rename", async () => {
+    const selfDevice = (friendlyName: string) => ({
+      device_id: "self",
+      public_key: "peer-1",
+      friendly_name: friendlyName,
+      label: "desktop",
+      added_at_ms: Date.now(),
+      last_seen_ms: Date.now(),
+      is_self: true,
+      connectivity_state: "connected",
+    });
+    mockListDevices
+      .mockResolvedValueOnce([selfDevice("This Mac")])
+      .mockResolvedValueOnce([selfDevice("Renamed Mac")]);
+    mockRenameDevice.mockResolvedValue({ renamed: true });
+
+    renderPage();
+
+    fireEvent.click(await screen.findByTestId("edit-device-self"));
+    fireEvent.change(screen.getByDisplayValue("This Mac"), {
+      target: { value: "Renamed Mac" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+
+    expect(await screen.findByText("Renamed Mac")).toBeInTheDocument();
+    expect(mockRenameDevice).toHaveBeenCalledWith("self", "Renamed Mac");
+    expect(mockToast.success).toHaveBeenCalledWith("Device renamed");
+    expect(mockListDevices).toHaveBeenCalledTimes(2);
   });
 });

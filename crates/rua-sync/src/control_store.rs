@@ -4,7 +4,7 @@ use std::sync::Mutex;
 
 use serde::Serialize;
 
-use crate::device_list::{DeviceList, DeviceNameRecord};
+use crate::device_list::{default_friendly_name, DeviceEntry, DeviceList, DeviceNameRecord};
 use crate::hlc::HlcTimestamp;
 use crate::network_migration_adapter::NetworkMigrationPayload;
 use crate::{SyncError, SyncResult};
@@ -60,6 +60,9 @@ impl SyncControlStore {
     }
 
     /// Commit the projection and its revision together, even without a bound network.
+    ///
+    /// Returns `Ok(None)` when the target is not a known member: renaming an
+    /// unknown remote Device must never create a member row.
     pub fn commit_device_name(
         &self,
         device_id: &[u8; 8],
@@ -70,36 +73,39 @@ impl SyncControlStore {
             if !list.contains_device(device_id) {
                 return Ok((None, false));
             }
-            let id = hex::encode(device_id);
-            let mut record = list.name_records.get(&id).cloned().unwrap_or_default();
-            let previous = HlcTimestamp::from_sortable_bytes(&record.revision);
-            let wall_ms = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_millis() as u64;
-            let (wall_ms, counter) = if wall_ms > previous.wall_ms {
-                (wall_ms, 0)
-            } else if let Some(counter) = previous.counter.checked_add(1) {
-                (previous.wall_ms, counter)
-            } else {
-                (
-                    previous
-                        .wall_ms
-                        .checked_add(1)
-                        .ok_or_else(|| SyncError::Store("device name revision exhausted".into()))?,
-                    0,
-                )
-            };
-            record.friendly_name = friendly_name.to_owned();
-            record.revision = HlcTimestamp {
-                wall_ms,
-                counter,
-                device_id: author,
-            }
-            .to_sortable_bytes();
-            list.rename_device(device_id, friendly_name);
-            list.name_records.insert(id, record.clone());
+            let record = commit_name_fact(list, device_id, friendly_name, author)?;
             Ok((Some(record), true))
+        })
+    }
+
+    /// Commit the local Device's own name, materializing its projection row
+    /// when sync is enabled but the Device has not been paired yet.
+    ///
+    /// Only call this for the real local Device identity; the caller decides
+    /// that, and unknown remote identities keep using `commit_device_name`,
+    /// which never creates membership.
+    pub fn commit_local_device_name(
+        &self,
+        device_id: &[u8; 8],
+        public_key: &[u8; 32],
+        friendly_name: &str,
+    ) -> SyncResult<DeviceNameRecord> {
+        update_device_list_file(&self.device_list_path(), |list| {
+            if !list.contains_device(device_id) {
+                list.add_device(DeviceEntry {
+                    device_id: *device_id,
+                    public_key: *public_key,
+                    label: std::env::consts::OS.to_string(),
+                    friendly_name: default_friendly_name(std::env::consts::OS, public_key),
+                    added_at_ms: wall_now_ms(),
+                    last_seen_ms: 0,
+                    direct_addrs: Vec::new(),
+                });
+            }
+            Ok((
+                commit_name_fact(list, device_id, friendly_name, *device_id)?,
+                true,
+            ))
         })
     }
 
@@ -127,6 +133,48 @@ impl SyncControlStore {
     pub fn remove_pending_migration(&self) -> SyncResult<()> {
         remove_file_if_exists(&self.pending_migration_path())
     }
+}
+
+fn commit_name_fact(
+    list: &mut DeviceList,
+    device_id: &[u8; 8],
+    friendly_name: &str,
+    author: [u8; 8],
+) -> SyncResult<DeviceNameRecord> {
+    let id = hex::encode(device_id);
+    let mut record = list.name_records.get(&id).cloned().unwrap_or_default();
+    let previous = HlcTimestamp::from_sortable_bytes(&record.revision);
+    let wall_ms = wall_now_ms();
+    let (wall_ms, counter) = if wall_ms > previous.wall_ms {
+        (wall_ms, 0)
+    } else if let Some(counter) = previous.counter.checked_add(1) {
+        (previous.wall_ms, counter)
+    } else {
+        (
+            previous
+                .wall_ms
+                .checked_add(1)
+                .ok_or_else(|| SyncError::Store("device name revision exhausted".into()))?,
+            0,
+        )
+    };
+    record.friendly_name = friendly_name.to_owned();
+    record.revision = HlcTimestamp {
+        wall_ms,
+        counter,
+        device_id: author,
+    }
+    .to_sortable_bytes();
+    list.rename_device(device_id, friendly_name);
+    list.name_records.insert(id, record.clone());
+    Ok(record)
+}
+
+fn wall_now_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
 }
 
 pub fn read_device_list_file(path: &Path) -> SyncResult<DeviceList> {

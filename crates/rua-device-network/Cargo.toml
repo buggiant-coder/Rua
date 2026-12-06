@@ -41,6 +41,10 @@ tempfile = "3"
 tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
 
 [[test]]
+name = "unit_device_list"
+path = "tests/unit_device_list.rs"
+
+[[test]]
 name = "runtime"
 path = "tests/runtime.rs"
 

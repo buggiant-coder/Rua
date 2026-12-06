@@ -64,6 +64,23 @@ impl DeviceList {
         }
     }
 
+    /// Saved display name for a Device: the committed `name_records` fact wins
+    /// over the presence row's `friendly_name`, and both are trimmed.
+    /// Returns `None` when neither carries a non-empty name.
+    pub fn display_name(&self, device_id: &[u8; 8]) -> Option<&str> {
+        if let Some(record) = self.name_records.get(&hex::encode(device_id)) {
+            let name = record.friendly_name.trim();
+            if !name.is_empty() {
+                return Some(name);
+            }
+        }
+        self.devices
+            .iter()
+            .find(|device| &device.device_id == device_id)
+            .map(|device| device.friendly_name.trim())
+            .filter(|name| !name.is_empty())
+    }
+
     pub fn remove_device(&mut self, device_id: &[u8; 8]) {
         self.devices.retain(|device| &device.device_id != device_id);
         // Names describe a stable Device identity and survive re-pairing.
@@ -122,14 +139,77 @@ fn initial_name_revision(entry: &DeviceEntry) -> [u8; 20] {
     revision
 }
 
-pub fn default_friendly_name(platform: &str, public_key: &[u8; 32]) -> String {
-    if let Ok(hostname) = hostname::get() {
-        if let Some(name) = hostname.to_str() {
-            if !name.is_empty() && name != "localhost" {
-                return name.to_string();
-            }
-        }
+/// Automatic default name for a Device: platform friendly name, then a valid
+/// hostname, then a stable `{platform}-{public key prefix}` fallback.
+///
+/// IP literals, `localhost`, `unknown`, and blank candidates are never adopted
+/// automatically. Users may still explicitly rename a Device to any non-blank
+/// string, including an IP.
+pub fn default_friendly_name_from(
+    platform: &str,
+    public_key: &[u8; 32],
+    hostname: Option<&str>,
+    platform_name: Option<&str>,
+) -> String {
+    if let Some(name) = platform_name
+        .map(str::trim)
+        .filter(|name| is_usable_auto_name(name))
+    {
+        return name.to_string();
+    }
+    if let Some(name) = hostname
+        .map(str::trim)
+        .filter(|name| is_usable_auto_name(name))
+    {
+        return name.to_string();
     }
     let short_hex = hex::encode(&public_key[..4]);
     format!("{platform}-{short_hex}")
+}
+
+/// Probe the real platform for an automatic default name.
+///
+/// Any probe failure degrades to the public-key fallback; it never panics and
+/// never blocks startup.
+pub fn default_friendly_name(platform: &str, public_key: &[u8; 32]) -> String {
+    let hostname = hostname::get()
+        .ok()
+        .and_then(|name| name.into_string().ok());
+    let platform_name = platform_friendly_name();
+    default_friendly_name_from(
+        platform,
+        public_key,
+        hostname.as_deref(),
+        platform_name.as_deref(),
+    )
+}
+
+fn is_usable_auto_name(candidate: &str) -> bool {
+    if candidate.is_empty()
+        || candidate.eq_ignore_ascii_case("localhost")
+        || candidate.eq_ignore_ascii_case("localhost.localdomain")
+        || candidate.eq_ignore_ascii_case("unknown")
+    {
+        return false;
+    }
+    candidate.parse::<std::net::IpAddr>().is_err()
+}
+
+#[cfg(target_os = "macos")]
+fn platform_friendly_name() -> Option<String> {
+    let output = std::process::Command::new("scutil")
+        .args(["--get", "ComputerName"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let name = String::from_utf8(output.stdout).ok()?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+fn platform_friendly_name() -> Option<String> {
+    None
 }
