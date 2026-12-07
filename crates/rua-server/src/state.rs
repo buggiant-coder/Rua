@@ -2288,6 +2288,71 @@ impl AppState {
         }
     }
 
+    /// Rebuild the local `SyncNode` so it carries the active epoch's SyncKey.
+    ///
+    /// Rotating the Content Key rewrites the Content Key ring on disk, but a
+    /// running `SyncNode` keeps the envelope key it was bound with — and so
+    /// does the `OpaqueReplicaLog` registered for payload GC. Mutating that
+    /// key in place would bypass the rebuild path, so rotation callers must
+    /// rebind through here: `clear_sync_node` → fresh
+    /// `bind_with_command_handler` → `install_sync_node`, then restart the
+    /// Sync Runtime. Without the rebuild, every payload GC round aborts
+    /// because entries written under the new epoch cannot be decrypted.
+    ///
+    /// The caller is responsible for holding `sync_control_lock`.
+    pub async fn rebind_sync_node_after_key_rotation(
+        &self,
+        reason: &'static str,
+    ) -> Result<(), String> {
+        let sync_dir = self.rua_root.join("sync");
+        let epoch_chain = self.read_verified_epoch_chain()?;
+        self.ensure_epoch_ring_matches_chain(&epoch_chain)?;
+
+        let network_secret = match rua_sync::identity::NetworkSecret::load(&sync_dir) {
+            Ok(Some(secret)) => Arc::new(secret),
+            Ok(None) => return Err("network_secret.key is missing after rotation".to_string()),
+            Err(error) => return Err(format!("load network secret after rotation: {error}")),
+        };
+        let device = match rua_sync::identity::DeviceIdentity::generate_or_load(&self.rua_root) {
+            Ok(device) => Arc::new(device),
+            Err(error) => return Err(format!("load device identity after rotation: {error}")),
+        };
+
+        self.clear_sync_node().await;
+        let freeze_guard = self.inbound_apply_lock.lock().await;
+        *self.sync_device.write().unwrap() = Some(Arc::clone(&device));
+
+        let Some(command_handler) = self.device_command_handler() else {
+            return Err("local Device identity is unavailable".to_string());
+        };
+        let node = rua_sync::endpoint::SyncNode::bind_with_command_handler(
+            &sync_dir,
+            network_secret.namespace_secret(),
+            &device,
+            None,
+            command_handler,
+        )
+        .await
+        .map_err(|error| format!("sync node rebind after rotation: {error}"))?;
+
+        self.install_sync_node(node).await;
+        *self.sync_network_secret.write().unwrap() = Some(network_secret);
+        *self.sync_device.write().unwrap() = Some(device);
+        drop(freeze_guard);
+
+        self.sync_runtime.shutdown_unavailable().await;
+        self.ensure_sync_runtime_active()
+            .await
+            .map_err(|error| format!("sync runtime restart after rotation: {}", error.detail()))?;
+
+        tracing::info!(
+            reason,
+            epoch = epoch_chain.active_epoch().unwrap_or_default(),
+            "[sync] SyncNode rebound to the active Content Key epoch"
+        );
+        Ok(())
+    }
+
     /// Active epoch Content Key projected to the envelope SyncKey.
     pub fn active_sync_key(&self) -> Option<rua_sync::crypto::SyncKey> {
         rua_sync::control_store::SyncControlStore::from_sync_dir(self.rua_root.join("sync"))

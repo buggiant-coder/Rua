@@ -2105,6 +2105,59 @@ async fn remove_device_requires_the_password_and_rotates_the_content_key() {
     assert!(device_list.contains_device(&local_id));
 }
 
+/// Removing a Device rotates the Content Key. The running SyncNode keeps the
+/// envelope key it was bound with, so its OpaqueReplicaLog cannot decrypt
+/// entries written under the new epoch and every payload GC round aborts.
+/// The removal path must rebuild the node against the new epoch's key.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remove_device_rebinds_the_sync_node_to_the_rotated_epoch_key() {
+    let (app, _tmp, state) = build_sync_enabled_app();
+    let peer_a = DeviceIdentity::generate();
+    let peer_b = DeviceIdentity::generate();
+    let _recovery = seed_credentialed_group(&state, &[&peer_a, &peer_b], TEST_GROUP_PASSWORD);
+
+    let before_node_key = state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .expect("SyncNode bound before removal")
+        .sync_key()
+        .clone();
+
+    let resp = remove_device_request(
+        &app,
+        &hex::encode(peer_a.device_id_short()),
+        TEST_GROUP_PASSWORD,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+
+    let active_key = state
+        .active_sync_key()
+        .expect("rotated epoch exposes an active SyncKey");
+    let node_key = state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .expect("SyncNode rebound after removal")
+        .sync_key()
+        .clone();
+    assert_eq!(
+        node_key.as_bytes(),
+        active_key.as_bytes(),
+        "payload GC aborts unless the bound node holds the active epoch's SyncKey"
+    );
+    assert_ne!(
+        node_key.as_bytes(),
+        before_node_key.as_bytes(),
+        "removal must rebuild the node instead of reusing the pre-rotation key"
+    );
+
+    state.clear_sync_node().await;
+}
+
 async fn append_change_as_author(
     doc: &iroh_docs::api::Doc,
     blobs: &rua_sync::endpoint::BlobsApiStore,
@@ -2535,6 +2588,22 @@ async fn reset_network_rebuilds_the_group_root_and_keeps_domain_data() {
         tmp.path().join("sync/iroh-docs").exists(),
         "the new namespace replica is bound"
     );
+    let active_key = state
+        .active_sync_key()
+        .expect("reset exposes the new root epoch SyncKey");
+    let node_key = state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .expect("reset binds a fresh SyncNode")
+        .sync_key()
+        .clone();
+    assert_eq!(
+        node_key.as_bytes(),
+        active_key.as_bytes(),
+        "reset must bind the node to the new root epoch key"
+    );
 
     state.clear_sync_node().await;
 }
@@ -2614,6 +2683,15 @@ async fn leaving_device_publishes_an_epoch_without_itself_and_clears_local_sync(
             .expect("domain data must survive"),
         "domain data survives leaving"
     );
+    assert!(
+        state.sync_node.lock().await.is_none(),
+        "leaving drops the local SyncNode instead of leaving a stale one behind"
+    );
+    assert!(
+        state.active_sync_key().is_none(),
+        "leaving deletes the local Content Key ring"
+    );
+    state.clear_sync_node().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
