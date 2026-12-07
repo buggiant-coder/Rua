@@ -26,13 +26,14 @@ import {
   type NetworkDisplay,
 } from "../../../api/modules/sync";
 import { notifyMultiDeviceFeaturesChanged } from "../../../hooks/useMultiDeviceFeatureAvailability";
+import DeviceGroupWizard from "./DeviceGroupWizard";
 import { usePresenceLease } from "@/hooks/usePresenceLease";
 import { useRouteViewerVisible } from "@/routes/RouteActivity";
 import { PageHeader } from "@/components/PageHeader";
 import { Page, PageBody } from "@/components/Page";
 import { EmptyState } from "@/components/EmptyState";
 import { DeviceConnectivityTag } from "@/components/DeviceConnectivity";
-import { LogIn, Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { Pencil, Plus, RefreshCw, Trash2 } from "lucide-react";
 import {
   Btn,
   Loading,
@@ -801,230 +802,107 @@ const DEFAULT_CUSTOM_POLICY: PowerPolicyForm = {
   allow_background_scheduled_sync: false,
 };
 
-function estimatePasswordBits(password: string): number {
-  if (!password) return 0;
-  const chars = Array.from(password);
-  const unique = new Set(chars).size;
-  let charset = 0;
-  if (/[a-z]/.test(password)) charset += 26;
-  if (/[A-Z]/.test(password)) charset += 26;
-  if (/[0-9]/.test(password)) charset += 10;
-  if (/[^A-Za-z0-9]/.test(password)) charset += 33;
-  const base = chars.length * Math.log2(Math.max(charset, 2));
-  let bits = base * (0.5 + (0.5 * unique) / chars.length);
-  if (/password|123456|qwerty|letmein|admin|welcome|abc123/i.test(password)) {
-    bits -= 20;
-  }
-  return Math.max(0, bits);
-}
-
-function DeviceGroupSection({
+function DeviceGroupCard({
   group,
-  onCreated,
+  deviceCount,
   onGroupReset,
   onLeft,
 }: {
-  group: DeviceGroupInfo | null;
-  onCreated: (group: DeviceGroupInfo) => void;
+  group: DeviceGroupInfo;
+  deviceCount: number;
   onGroupReset: (group: DeviceGroupInfo | null) => void;
   onLeft: () => void;
 }) {
   const { t } = useTranslation();
-  const [name, setName] = useState("");
-  const [password, setPassword] = useState("");
-  const [passwordConfirm, setPasswordConfirm] = useState("");
-  const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const [leaveOpen, setLeaveOpen] = useState(false);
 
-  if (group) {
-    return (
-      <section aria-label={t("deviceSync.deviceGroup", "Device group")}>
-        <div
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "var(--space-2)",
-            flexWrap: "wrap",
-          }}
-        >
-          <span style={{ fontWeight: 600 }}>
-            {t("deviceSync.deviceGroup", "Device group")}
-          </span>
-          <Tag color="success">
-            {`${group.name} · ${group.short_network_id}`}
-          </Tag>
-          <Tag>
-            {tr(t, "deviceSync.epoch", "epoch {{epoch}}", {
-              epoch: group.active_epoch,
-            })}
-          </Tag>
-          <div
-            style={{
-              marginLeft: "auto",
-              display: "flex",
-              gap: "var(--space-2)",
-            }}
-          >
-            <Btn size="sm" variant="outline" onClick={() => setResetOpen(true)}>
-              {t("deviceSync.resetDeviceGroup", "Reset device group")}
-            </Btn>
-            <Btn size="sm" variant="danger" onClick={() => setLeaveOpen(true)}>
-              {t("deviceSync.leaveDeviceGroup", "Leave device group")}
-            </Btn>
-          </div>
-        </div>
-        <ResetGroupModal
-          open={resetOpen}
-          onClose={() => setResetOpen(false)}
-          onReset={onGroupReset}
-        />
-        <LeaveGroupModal
-          open={leaveOpen}
-          onClose={() => setLeaveOpen(false)}
-          onLeft={onLeft}
-        />
-      </section>
-    );
-  }
-
-  const estimatedBits = Math.round(estimatePasswordBits(password));
-  const passwordMismatch =
-    passwordConfirm.length > 0 && password !== passwordConfirm;
-  const passwordTooWeak = password.length > 0 && estimatedBits < 50;
-  const nameMissing = name.length > 0 && name.trim().length === 0;
-  const canSubmit =
-    name.trim().length > 0 &&
-    password.length > 0 &&
-    !passwordMismatch &&
-    !passwordTooWeak &&
-    !submitting;
-
-  const handleCreate = async () => {
-    if (!canSubmit) return;
-    setSubmitting(true);
-    setError(null);
-    try {
-      const response = await syncApi.createNetwork({
-        group_name: name.trim(),
-        password,
-        password_confirm: passwordConfirm,
-      });
-      if (response.device_group) {
-        onCreated(response.device_group);
-      }
-      setPassword("");
-      setPasswordConfirm("");
-      toast.success(t("deviceSync.deviceGroupCreated", "Device group created"));
-    } catch (err) {
-      setError(
-        err instanceof Error ? err.message : "Failed to create device group",
-      );
-    } finally {
-      setSubmitting(false);
-    }
-  };
-
   return (
-    <section aria-label={t("deviceSync.deviceGroup", "Device group")}>
-      <div style={{ fontWeight: 600, marginBottom: "var(--space-2)" }}>
-        {t("deviceSync.deviceGroup", "Device group")}
-      </div>
-      <p style={{ marginBottom: "var(--space-3)", color: "var(--text-muted)" }}>
-        {t(
-          "deviceSync.deviceGroupCreateHint",
-          "Set a device group name and password. The password protects membership changes and is never stored on any device.",
-        )}
-      </p>
+    <section
+      aria-label={t("deviceSync.deviceGroup", "Device group")}
+      style={{
+        border: "1px solid var(--border)",
+        borderRadius: "var(--radius-md)",
+        padding: "var(--space-4)",
+        background: "var(--surface)",
+      }}
+    >
       <div
         style={{
           display: "flex",
-          flexDirection: "column",
+          justifyContent: "space-between",
+          alignItems: "flex-start",
           gap: "var(--space-2)",
-          maxWidth: 420,
+          flexWrap: "wrap",
         }}
       >
-        <label>
-          {t("deviceSync.groupName", "Group name")}
-          <TextInput
-            aria-label={t("deviceSync.groupName", "Group name")}
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-            placeholder={t("deviceSync.groupNamePlaceholder", "Home devices")}
-          />
-        </label>
-        {nameMissing && (
-          <span role="alert" style={{ color: "var(--danger)" }}>
-            {t("deviceSync.groupNameRequired", "Group name is required")}
-          </span>
-        )}
-        <label>
-          {t("deviceSync.groupPassword", "Password")}
-          <TextInput
-            aria-label={t("deviceSync.groupPassword", "Password")}
-            type="password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-          />
-        </label>
-        {password.length > 0 && (
-          <span
-            style={{
-              color:
-                estimatedBits >= 50 ? "var(--text-muted)" : "var(--danger)",
-            }}
-          >
-            {t(
-              "deviceSync.passwordStrength",
-              "Estimated strength: {{bits}} bits",
-              {
-                bits: estimatedBits,
-              },
-            )}
-          </span>
-        )}
-        {passwordTooWeak && (
-          <span role="alert" style={{ color: "var(--danger)" }}>
-            {t(
-              "deviceSync.passwordTooWeak",
-              "Password is too weak ({{bits}} bits, need at least 50)",
-              { bits: estimatedBits },
-            )}
-          </span>
-        )}
-        <label>
-          {t("deviceSync.groupPasswordConfirm", "Confirm password")}
-          <TextInput
-            aria-label={t(
-              "deviceSync.groupPasswordConfirm",
-              "Confirm password",
-            )}
-            type="password"
-            value={passwordConfirm}
-            onChange={(e) => setPasswordConfirm(e.target.value)}
-          />
-        </label>
-        {passwordMismatch && (
-          <span role="alert" style={{ color: "var(--danger)" }}>
-            {t("deviceSync.passwordMismatch", "The two passwords do not match")}
-          </span>
-        )}
-        {error && (
-          <span role="alert" style={{ color: "var(--danger)" }}>
-            {error}
-          </span>
-        )}
         <div>
-          <Btn
-            loading={submitting}
-            disabled={!canSubmit}
-            onClick={handleCreate}
-          >
-            {t("deviceSync.createDeviceGroup", "Create device group")}
+          <div style={{ fontWeight: 600 }}>{group.name}</div>
+          <div style={{ color: "var(--text-2)", fontSize: 12, marginTop: 2 }}>
+            {`${group.short_network_id} · `}
+            {deviceCount === 1
+              ? tr(t, "deviceSync.deviceCountOne", "{{count}} device", {
+                  count: deviceCount,
+                })
+              : tr(t, "deviceSync.deviceCount", "{{count}} devices", {
+                  count: deviceCount,
+                })}
+          </div>
+        </div>
+        <div style={{ display: "flex", gap: 2 }}>
+          <Btn size="sm" variant="ghost" onClick={() => setResetOpen(true)}>
+            {t("deviceSync.resetDeviceGroup", "Reset device group")}
+          </Btn>
+          <Btn size="sm" variant="ghost" onClick={() => setLeaveOpen(true)}>
+            {t("deviceSync.leaveDeviceGroup", "Leave device group")}
           </Btn>
         </div>
       </div>
+      <ResetGroupModal
+        open={resetOpen}
+        onClose={() => setResetOpen(false)}
+        onReset={onGroupReset}
+      />
+      <LeaveGroupModal
+        open={leaveOpen}
+        onClose={() => setLeaveOpen(false)}
+        onLeft={onLeft}
+      />
+    </section>
+  );
+}
+
+function NoDeviceGroupCard({ onStart }: { onStart: () => void }) {
+  const { t } = useTranslation();
+  return (
+    <section
+      aria-label={t("deviceSync.deviceGroup", "Device group")}
+      style={{
+        border: "1px dashed var(--border)",
+        borderRadius: "var(--radius-md)",
+        padding: "var(--space-4)",
+        background: "var(--surface)",
+      }}
+    >
+      <div style={{ fontWeight: 600, marginBottom: 4 }}>
+        {tr(t, "deviceSync.noGroupTitle", "No device group yet")}
+      </div>
+      <div
+        style={{
+          color: "var(--text-2)",
+          fontSize: 12,
+          marginBottom: "var(--space-3)",
+        }}
+      >
+        {tr(
+          t,
+          "deviceSync.noGroupHint",
+          "Create a device group for this device, or join one from another device.",
+        )}
+      </div>
+      <Btn onClick={onStart}>
+        {tr(t, "deviceSync.startOnboarding", "Set up device sync")}
+      </Btn>
     </section>
   );
 }
@@ -1641,10 +1519,18 @@ function PowerPolicySection() {
 
 function DevicesSection({
   diagnostics,
+  deviceGroup,
+  joinOpen,
+  onJoinOpenChange,
   onDeviceChange,
+  onDeviceCountChange,
 }: {
   diagnostics?: SyncDiagnosticsResponse | null;
+  deviceGroup: DeviceGroupInfo | null;
+  joinOpen: boolean;
+  onJoinOpenChange: (open: boolean) => void;
   onDeviceChange?: () => void;
+  onDeviceCountChange?: (count: number) => void;
 }) {
   const { t } = useTranslation();
   const [devices, setDevices] = useState<DeviceDto[]>([]);
@@ -1652,7 +1538,6 @@ function DevicesSection({
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editName, setEditName] = useState("");
   const [addModalOpen, setAddModalOpen] = useState(false);
-  const [joinModalOpen, setJoinModalOpen] = useState(false);
 
   const routeVisible = useRouteViewerVisible();
   const presenceDeviceIds = useMemo(
@@ -1668,19 +1553,23 @@ function DevicesSection({
     reason: "sync_page",
   });
 
-  const fetchDevices = useCallback(async (showLoading = true) => {
-    if (showLoading) setLoading(true);
-    try {
-      const list = await devicesApi.listDevices();
-      setDevices(list);
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to load devices",
-      );
-    } finally {
-      if (showLoading) setLoading(false);
-    }
-  }, []);
+  const fetchDevices = useCallback(
+    async (showLoading = true) => {
+      if (showLoading) setLoading(true);
+      try {
+        const list = await devicesApi.listDevices();
+        setDevices(list);
+        onDeviceCountChange?.(list.length);
+      } catch (err) {
+        toast.error(
+          err instanceof Error ? err.message : "Failed to load devices",
+        );
+      } finally {
+        if (showLoading) setLoading(false);
+      }
+    },
+    [onDeviceCountChange],
+  );
 
   useEffect(() => {
     void fetchDevices();
@@ -1795,30 +1684,14 @@ function DevicesSection({
         }}
       >
         <h3 style={{ margin: 0 }}>{t("devices.title", "Devices")}</h3>
-        <div style={{ display: "flex", gap: "var(--space-2)" }}>
-          <Tooltip title={t("devices.add_device", "Add Device")}>
-            <Btn
-              icon={<Plus />}
-              aria-label={t("devices.add_device", "Add Device")}
-              onClick={() => setAddModalOpen(true)}
-            />
-          </Tooltip>
-          <Tooltip title={t("devices.join_device", "Join Device")}>
-            <Btn
-              icon={<LogIn />}
-              aria-label={t("devices.join_device", "Join Device")}
-              onClick={() => setJoinModalOpen(true)}
-            />
-          </Tooltip>
-          <Tooltip title={t("common.refresh", "Refresh")}>
-            <Btn
-              icon={<RefreshCw />}
-              aria-label={t("common.refresh", "Refresh")}
-              onClick={() => void fetchDevices()}
-              loading={loading}
-            />
-          </Tooltip>
-        </div>
+        <Tooltip title={t("common.refresh", "Refresh")}>
+          <Btn
+            icon={<RefreshCw />}
+            aria-label={t("common.refresh", "Refresh")}
+            onClick={() => void fetchDevices()}
+            loading={loading}
+          />
+        </Tooltip>
       </div>
 
       {devices.length === 0 ? (
@@ -1993,6 +1866,23 @@ function DevicesSection({
         </div>
       )}
 
+      <div
+        style={{
+          display: "flex",
+          justifyContent: "flex-end",
+          gap: "var(--space-2)",
+          marginTop: "var(--space-3)",
+          flexWrap: "wrap",
+        }}
+      >
+        <Btn variant="outline" onClick={() => onJoinOpenChange(true)}>
+          {t("deviceSync.joinGroup", "Join a device group")}
+        </Btn>
+        <Btn icon={<Plus />} onClick={() => setAddModalOpen(true)}>
+          {t("deviceSync.addDevice", "Add device")}
+        </Btn>
+      </div>
+
       <AddDeviceModal
         open={addModalOpen}
         onClose={() => {
@@ -2001,10 +1891,12 @@ function DevicesSection({
         }}
       />
       <JoinDeviceModal
-        open={joinModalOpen}
+        open={joinOpen}
+        localGroupName={deviceGroup?.name ?? null}
         onClose={() => {
-          setJoinModalOpen(false);
+          onJoinOpenChange(false);
           fetchDevices();
+          onDeviceChange?.();
         }}
       />
       <Modal
@@ -2228,7 +2120,22 @@ function AddDeviceModal({
     <Modal
       open={open}
       onClose={handleCancel}
-      footer={null}
+      footer={
+        <>
+          <Btn variant="outline" onClick={() => void handleCancel()}>
+            {t("common.cancel", "Cancel")}
+          </Btn>
+          <Btn
+            disabled={!paired}
+            onClick={() => {
+              cleanup();
+              onClose();
+            }}
+          >
+            {t("common.done", "Done")}
+          </Btn>
+        </>
+      }
       title={t("devices.add_device", "Add Device")}
       destroyOnClose
       width={420}
@@ -2386,9 +2293,11 @@ type JoinErrorReason =
 function JoinDeviceModal({
   open,
   onClose,
+  localGroupName,
 }: {
   open: boolean;
   onClose: () => void;
+  localGroupName?: string | null;
 }) {
   const { t } = useTranslation();
   const [pin, setPin] = useState("");
@@ -2608,6 +2517,53 @@ function JoinDeviceModal({
           </div>
         ) : (
           <>
+            {localGroupName && (
+              <div
+                role="note"
+                data-testid="merge-warning"
+                style={{
+                  display: "flex",
+                  gap: 10,
+                  textAlign: "left",
+                  border: "1px solid rgba(250, 176, 5, 0.45)",
+                  background: "var(--warning-bg)",
+                  borderRadius: 8,
+                  padding: 12,
+                  marginBottom: 20,
+                  fontSize: 12,
+                  lineHeight: 1.65,
+                  color: "var(--text-2)",
+                }}
+              >
+                <span
+                  aria-hidden
+                  style={{
+                    width: 16,
+                    height: 16,
+                    borderRadius: "50%",
+                    background: "var(--warning-fg)",
+                    color: "#3d2b00",
+                    fontSize: 11,
+                    fontWeight: 700,
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    flex: "none",
+                    marginTop: 1,
+                  }}
+                >
+                  !
+                </span>
+                <div>
+                  {tr(
+                    t,
+                    "deviceSync.mergeWarning",
+                    'This device is in "{{group}}". Joining merges the two device groups into one, and that group\'s password stops working.',
+                    { group: localGroupName },
+                  )}
+                </div>
+              </div>
+            )}
             <p
               style={{
                 marginBottom: 24,
@@ -2654,9 +2610,20 @@ function JoinDeviceModal({
                 loading={loading}
                 disabled={pin.length !== 8}
                 onClick={handleConnect}
-                style={{ width: "100%" }}
+                style={{
+                  width: "100%",
+                  ...(localGroupName
+                    ? {
+                        color: "#b07b00",
+                        borderColor: "rgba(250, 176, 5, 0.55)",
+                        background: "var(--warning-bg)",
+                      }
+                    : {}),
+                }}
               >
-                {t("join.connect", "Connect")}
+                {localGroupName
+                  ? tr(t, "deviceSync.continueMerge", "Continue merge")
+                  : t("join.connect", "Connect")}
               </Btn>
             </div>
           </>
@@ -2867,37 +2834,59 @@ export default function DeviceSyncPage() {
   const [diagnostics, setDiagnostics] =
     useState<SyncDiagnosticsResponse | null>(null);
   const [deviceGroup, setDeviceGroup] = useState<DeviceGroupInfo | null>(null);
-  const [deviceGroupLoaded, setDeviceGroupLoaded] = useState(false);
+  const [deviceGroupLoadedKey, setDeviceGroupLoadedKey] = useState<
+    string | null
+  >(null);
+  const [deviceCount, setDeviceCount] = useState(0);
+  const [wizardOpen, setWizardOpen] = useState(false);
+  const [wizardDismissed, setWizardDismissed] = useState(false);
+  const [joinOpen, setJoinOpen] = useState(false);
 
   const handleStatusChange = useCallback((enabled: boolean) => {
     setSyncEnabled(enabled);
   }, []);
 
+  const syncConfigKey = `${syncEnabled}:${statusRefreshKey}`;
+  const deviceGroupLoaded = deviceGroupLoadedKey === syncConfigKey;
+
   useEffect(() => {
     let cancelled = false;
     if (syncEnabled !== true) {
       setDeviceGroup(null);
-      setDeviceGroupLoaded(true);
+      setDeviceGroupLoadedKey(syncConfigKey);
       return () => {
         cancelled = true;
       };
     }
-    setDeviceGroupLoaded(false);
     syncApi
       .getConfig()
       .then((config) => {
-        if (!cancelled) setDeviceGroup(config.device_group ?? null);
+        if (cancelled) return;
+        // Set the group and the loaded marker together so the onboarding
+        // wizard never sees a transient "loaded but empty" state.
+        setDeviceGroup(config.device_group ?? null);
+        setDeviceGroupLoadedKey(syncConfigKey);
       })
       .catch(() => {
-        if (!cancelled) setDeviceGroup(null);
-      })
-      .finally(() => {
-        if (!cancelled) setDeviceGroupLoaded(true);
+        if (cancelled) return;
+        setDeviceGroup(null);
+        setDeviceGroupLoadedKey(syncConfigKey);
       });
     return () => {
       cancelled = true;
     };
-  }, [syncEnabled, statusRefreshKey]);
+  }, [syncEnabled, statusRefreshKey, syncConfigKey]);
+
+  useEffect(() => {
+    if (
+      syncEnabled === true &&
+      deviceGroupLoaded &&
+      deviceGroup === null &&
+      !wizardDismissed
+    ) {
+      setWizardOpen(true);
+    }
+  }, [syncEnabled, deviceGroupLoaded, deviceGroup, wizardDismissed]);
 
   return (
     <Page>
@@ -2924,25 +2913,39 @@ export default function DeviceSyncPage() {
           ) : syncEnabled === true ? (
             <>
               <hr className="rua-divider" />
-              {deviceGroupLoaded && (
-                <DeviceGroupSection
-                  group={deviceGroup}
-                  onCreated={setDeviceGroup}
-                  onGroupReset={setDeviceGroup}
-                  onLeft={() => {
-                    notifyMultiDeviceFeaturesChanged();
-                    writeCachedSyncEnabled(false);
-                    setDeviceGroup(null);
-                    setSyncEnabled(false);
-                    setStatusRefreshKey((k) => k + 1);
-                  }}
-                />
-              )}
+              {deviceGroupLoaded &&
+                (deviceGroup ? (
+                  <DeviceGroupCard
+                    group={deviceGroup}
+                    deviceCount={deviceCount}
+                    onGroupReset={setDeviceGroup}
+                    onLeft={() => {
+                      notifyMultiDeviceFeaturesChanged();
+                      writeCachedSyncEnabled(false);
+                      setDeviceGroup(null);
+                      setDeviceCount(0);
+                      setWizardDismissed(false);
+                      setSyncEnabled(false);
+                      setStatusRefreshKey((k) => k + 1);
+                    }}
+                  />
+                ) : (
+                  <NoDeviceGroupCard
+                    onStart={() => {
+                      setWizardDismissed(false);
+                      setWizardOpen(true);
+                    }}
+                  />
+                ))}
               <hr className="rua-divider" />
               <PowerPolicySection />
               <hr className="rua-divider" />
               <DevicesSection
                 diagnostics={diagnostics}
+                deviceGroup={deviceGroup}
+                joinOpen={joinOpen}
+                onJoinOpenChange={setJoinOpen}
+                onDeviceCountChange={setDeviceCount}
                 onDeviceChange={() => setStatusRefreshKey((k) => k + 1)}
               />
               <hr className="rua-divider" />
@@ -2953,6 +2956,23 @@ export default function DeviceSyncPage() {
           ) : null}
         </div>
       </PageBody>
+      <DeviceGroupWizard
+        open={wizardOpen}
+        onClose={() => {
+          setWizardOpen(false);
+          setWizardDismissed(true);
+        }}
+        onCreated={(group) => {
+          setDeviceGroup(group);
+          notifyMultiDeviceFeaturesChanged();
+          setStatusRefreshKey((k) => k + 1);
+        }}
+        onChooseJoin={() => {
+          setWizardOpen(false);
+          setWizardDismissed(true);
+          setJoinOpen(true);
+        }}
+      />
     </Page>
   );
 }
