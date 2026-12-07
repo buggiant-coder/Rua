@@ -942,13 +942,22 @@ impl WebUiSseAdapter {
                 self.usage_data = Some((input_tokens, output_tokens, total_tokens));
             }
 
-            RuntimeEvent::Error { error, .. } => {
+            RuntimeEvent::Error {
+                error,
+                code,
+                metadata,
+            } => {
                 self.ensure_response_started(&mut events);
                 let error_detail = error.to_string();
-                let error_code = serde_json::to_value(error)
-                    .ok()
-                    .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(String::from))
-                    .unwrap_or_else(|| "unknown".to_string());
+                // Prefer the stable code that travelled up from the agent
+                // event layer. Only errors that never carried a structured
+                // code fall back to the legacy RuaError `kind` label.
+                let error_code = code.unwrap_or_else(|| {
+                    serde_json::to_value(&error)
+                        .ok()
+                        .and_then(|v| v.get("kind").and_then(|k| k.as_str()).map(String::from))
+                        .unwrap_or_else(|| "unknown".to_string())
+                });
                 let msg_id = format!("msg-error-{}", uuid::Uuid::new_v4());
                 let seq = self.next_seq();
                 events.push(self.emit(serde_json::json!({
@@ -963,7 +972,7 @@ impl WebUiSseAdapter {
                     "message": &error_detail,
                     "error": null,
                     "usage": null,
-                    "metadata": null
+                    "metadata": metadata
                 })));
             }
 
