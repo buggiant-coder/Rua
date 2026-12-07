@@ -302,6 +302,45 @@ impl ChatModel for PendingModel {
     }
 }
 
+/// Model that waits `before_start` before emitting `ModelStarted`, then emits
+/// one delta and ends. The wait before model start must not be charged to the
+/// stream-idle deadline.
+struct DelayedModelStartModel {
+    info: ModelInfo,
+    before_start: Duration,
+    after_start: Duration,
+}
+
+#[async_trait]
+impl ChatModel for DelayedModelStartModel {
+    async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
+        unreachable!("stream-only test model")
+    }
+
+    fn chat_stream(&self, _request: ChatRequest) -> EventStream {
+        let before_start = self.before_start;
+        let after_start = self.after_start;
+        Box::pin(async_stream::stream! {
+            tokio::time::sleep(before_start).await;
+            yield Ok(AgentEvent::ModelStarted);
+            tokio::time::sleep(after_start).await;
+            yield Ok(AgentEvent::TextDelta {
+                delta: "late".into(),
+                metadata: serde_json::Value::Null,
+            });
+            yield Ok(AgentEvent::End {
+                finish_reason: FinishReason::Stop,
+                usage: None,
+                metadata: serde_json::Value::Null,
+            });
+        })
+    }
+
+    fn model_info(&self) -> &ModelInfo {
+        &self.info
+    }
+}
+
 #[async_trait]
 impl ChatModel for TimeoutThenSuccessModel {
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
@@ -313,6 +352,7 @@ impl ChatModel for TimeoutThenSuccessModel {
         if call < self.failures {
             let partial = self.partial_before_timeout;
             Box::pin(async_stream::stream! {
+                yield Ok(AgentEvent::ModelStarted);
                 if partial {
                     yield Ok(AgentEvent::TextDelta {
                         delta: "partial".into(),
@@ -323,6 +363,7 @@ impl ChatModel for TimeoutThenSuccessModel {
             })
         } else {
             Box::pin(futures::stream::iter(vec![
+                Ok(AgentEvent::ModelStarted),
                 Ok(AgentEvent::TextDelta {
                     delta: "recovered".into(),
                     metadata: serde_json::Value::Null,
@@ -362,6 +403,7 @@ impl ChatModel for DelayedServerErrorModel {
                 model: Some("delayed-server".into()),
                 metadata: serde_json::Value::Null,
             });
+            yield Ok(AgentEvent::ModelStarted);
             tokio::time::sleep(Duration::from_millis(700)).await;
             if fail {
                 yield Err(LlmError::Server {
@@ -414,12 +456,12 @@ fn delayed_retried_model(failures: u32, max_retries: u32) -> (Arc<dyn ChatModel>
 }
 
 #[tokio::test(start_paused = true)]
-async fn provider_retry_gets_full_model_timeout_after_backoff() {
+async fn provider_retry_gets_full_stream_idle_window_after_backoff() {
     let (model, calls) = delayed_retried_model(1, 1);
     let ctx = context(
         model,
         ReactConfig {
-            model_timeout_secs: 1,
+            stream_idle_timeout_secs: 1,
             ..Default::default()
         },
     );
@@ -455,7 +497,7 @@ async fn provider_retry_exhaustion_preserves_last_error_without_restarting_attem
     let ctx = context(
         model,
         ReactConfig {
-            model_timeout_secs: 1,
+            stream_idle_timeout_secs: 1,
             ..Default::default()
         },
     );
@@ -526,6 +568,7 @@ impl ChatModel for ProductiveSlowModel {
 
     fn chat_stream(&self, _request: ChatRequest) -> EventStream {
         Box::pin(async_stream::stream! {
+            yield Ok(AgentEvent::ModelStarted);
             tokio::time::sleep(Duration::from_millis(700)).await;
             yield Ok(AgentEvent::TextDelta {
                 delta: "still working".into(),
@@ -1165,44 +1208,117 @@ async fn provider_timeout_error_uses_the_provider_http_timeout_code() {
     assert!(metadata.get("limit").is_none());
 }
 
-#[tokio::test]
-async fn model_timeout_interrupts_a_pending_model_call() {
+#[tokio::test(start_paused = true)]
+async fn stream_idle_deadline_bounds_the_gap_after_model_started() {
     let config = ReactConfig {
-        model_timeout_secs: 1,
+        stream_idle_timeout_secs: 1,
         total_timeout_secs: 10,
         ..Default::default()
     };
     let ctx = context(
-        Arc::new(PendingModel {
-            info: model_info("model-timeout"),
+        Arc::new(DelayedModelStartModel {
+            info: model_info("model-started-then-quiet"),
+            before_start: Duration::ZERO,
+            after_start: Duration::from_secs(5),
         }),
         config,
     );
     let (tx, _rx) = tokio::sync::mpsc::channel(16);
     let counter = AtomicU32::new(0);
+    let started = tokio::time::Instant::now();
 
-    let result = tokio::time::timeout(
-        Duration::from_secs(3),
-        react_agent::react_loop::run_react_loop(
-            &ctx,
-            vec![ModelDialogueItem::text(Role::User, "hi")],
-            tx,
-            &counter,
-        ),
+    let result = react_agent::react_loop::run_react_loop(
+        &ctx,
+        vec![ModelDialogueItem::text(Role::User, "hi")],
+        tx,
+        &counter,
     )
-    .await
-    .expect("model timeout must bound the pending stream");
+    .await;
 
     assert!(matches!(
         result,
         Err(AgentError::Model(LlmError::Deadline(deadline)))
             if deadline.kind == DeadlineKind::StreamIdle
                 && deadline.limit == Duration::from_secs(1)
+                && deadline.model.model_id == "model-started-then-quiet"
     ));
+    assert_eq!(started.elapsed(), Duration::from_secs(1));
 }
 
 #[tokio::test(start_paused = true)]
-async fn model_timeout_retries_before_failing_the_agent_turn() {
+async fn stream_idle_deadline_does_not_arm_before_model_started() {
+    let config = ReactConfig {
+        stream_idle_timeout_secs: 1,
+        ..Default::default()
+    };
+    let ctx = context(
+        Arc::new(DelayedModelStartModel {
+            info: model_info("slow-first-response"),
+            before_start: Duration::from_secs(5),
+            after_start: Duration::from_millis(10),
+        }),
+        config,
+    );
+    let (tx, _rx) = tokio::sync::mpsc::channel(16);
+    let counter = AtomicU32::new(0);
+
+    let result = react_agent::react_loop::run_react_loop(
+        &ctx,
+        vec![ModelDialogueItem::text(Role::User, "hi")],
+        tx,
+        &counter,
+    )
+    .await;
+
+    assert!(
+        result.is_ok(),
+        "waiting before ModelStarted belongs to first-response, not stream idle: {result:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn zero_stream_idle_timeout_disables_only_the_idle_deadline() {
+    let agent = ReactAgent::builder(Arc::new(DelayedModelStartModel {
+        info: model_info("zero-stream-idle"),
+        before_start: Duration::ZERO,
+        after_start: Duration::from_secs(5),
+    }))
+    .config(ReactConfig {
+        stream_idle_timeout_secs: 0,
+        total_timeout_secs: 1,
+        ..Default::default()
+    })
+    .build();
+    let mut stream = agent.run_stream(vec![ModelDialogueItem::text(Role::User, "hi")]);
+
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        let terminal = event.is_terminal();
+        events.push(event);
+        if terminal {
+            break;
+        }
+    }
+
+    let codes: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            AgentEvent::Error { code, .. } => code.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        codes.contains(&"agent_run_timeout"),
+        "the independent run deadline must still fire: {codes:?}"
+    );
+    assert!(
+        !codes.contains(&"model_stream_idle"),
+        "zero must disable only the stream-idle deadline: {codes:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn stream_idle_timeout_retries_before_failing_the_agent_turn() {
     let calls = Arc::new(AtomicU32::new(0));
     let model = Arc::new(rua_provider::RetryChatModel::new(
         Box::new(TimeoutThenSuccessModel {
@@ -1214,7 +1330,7 @@ async fn model_timeout_retries_before_failing_the_agent_turn() {
         retry_policy(1),
     ));
     let config = ReactConfig {
-        model_timeout_secs: 1,
+        stream_idle_timeout_secs: 1,
         total_timeout_secs: 5,
         ..Default::default()
     };
@@ -1245,9 +1361,9 @@ async fn model_timeout_retries_before_failing_the_agent_turn() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn productive_stream_can_exceed_model_timeout() {
+async fn productive_stream_can_exceed_stream_idle_timeout() {
     let config = ReactConfig {
-        model_timeout_secs: 1,
+        stream_idle_timeout_secs: 1,
         total_timeout_secs: 5,
         ..Default::default()
     };
@@ -1311,7 +1427,7 @@ async fn assistant_mode_marker_text_cannot_change_runtime_control_state() {
 #[tokio::test]
 async fn total_timeout_terminates_the_agent_stream() {
     let config = ReactConfig {
-        model_timeout_secs: 60,
+        stream_idle_timeout_secs: 60,
         total_timeout_secs: 1,
         ..Default::default()
     };
@@ -1345,7 +1461,7 @@ async fn total_timeout_terminates_the_agent_stream() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn model_timeout_honors_provider_retry_count_including_disabled_retries() {
+async fn stream_idle_timeout_honors_provider_retry_count_including_disabled_retries() {
     for max_retries in [0, 2] {
         let calls = Arc::new(AtomicU32::new(0));
         let model = rua_provider::RetryChatModel::new(
@@ -1360,7 +1476,7 @@ async fn model_timeout_honors_provider_retry_count_including_disabled_retries() 
         let ctx = context(
             Arc::new(model),
             ReactConfig {
-                model_timeout_secs: 1,
+                stream_idle_timeout_secs: 1,
                 ..Default::default()
             },
         );
@@ -1399,7 +1515,7 @@ async fn midstream_timeout_resets_partial_output_before_retrying() {
     let ctx = context(
         Arc::new(model),
         ReactConfig {
-            model_timeout_secs: 1,
+            stream_idle_timeout_secs: 1,
             ..Default::default()
         },
     );
@@ -1433,7 +1549,7 @@ async fn provider_retry_backoff_stops_on_cancel_or_interjection() {
         let ctx = context(
             model,
             ReactConfig {
-                model_timeout_secs: 1,
+                stream_idle_timeout_secs: 1,
                 ..Default::default()
             },
         )
@@ -1485,7 +1601,7 @@ async fn total_timeout_stops_provider_retry_backoff() {
     let (model, calls) = delayed_retried_model(u32::MAX, 3);
     let agent = ReactAgent::builder(model)
         .config(ReactConfig {
-            model_timeout_secs: 1,
+            stream_idle_timeout_secs: 1,
             total_timeout_secs: 1,
             ..Default::default()
         })
@@ -1526,7 +1642,7 @@ async fn provider_retry_deadline_cannot_restart_a_partial_model_call() {
     let ctx = context(
         Arc::new(model),
         ReactConfig {
-            model_timeout_secs: 1,
+            stream_idle_timeout_secs: 1,
             ..Default::default()
         },
     );
@@ -1556,12 +1672,12 @@ async fn provider_retry_deadline_cannot_restart_a_partial_model_call() {
 }
 
 #[tokio::test(start_paused = true)]
-async fn zero_model_timeout_allows_a_delayed_provider_response() {
+async fn zero_stream_idle_timeout_allows_a_delayed_provider_response() {
     let (model, calls) = delayed_retried_model(0, 0);
     let ctx = context(
         model,
         ReactConfig {
-            model_timeout_secs: 0,
+            stream_idle_timeout_secs: 0,
             ..Default::default()
         },
     );
@@ -1619,7 +1735,7 @@ async fn timeout_preserves_partial_response_even_when_output_was_hidden() {
         Arc::new(model),
         Arc::new(AgentToolkit::new()),
         ReactConfig {
-            model_timeout_secs: 1,
+            stream_idle_timeout_secs: 1,
             ..Default::default()
         },
         hook.clone(),

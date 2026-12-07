@@ -2018,6 +2018,7 @@ impl ReactAgentRuntime {
         if let Some(running) = running_config {
             config.max_iterations = running.max_iters;
             config.auto_continue_on_text_only = running.auto_continue_on_text_only;
+            config.stream_idle_timeout_secs = running.llm_stream_idle_timeout_secs;
             config.tool_disclosure = crate::tool_disclosure::react_tool_disclosure_config(running);
         }
         apply_chat_model_reasoning_config(&mut config, metadata);

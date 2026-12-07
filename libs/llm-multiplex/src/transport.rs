@@ -212,7 +212,6 @@ fn shared_client(
 
     let connections = Arc::new(timing::ConnectionRegistry::default());
     let mut builder = reqwest::Client::builder()
-        .read_timeout(Duration::from_secs(600))
         .connector_layer(timing::ConnectionTimingLayer(Arc::clone(&connections)))
         .dns_resolver(Arc::new(timing::TimedResolver));
     if let Some(connect_timeout) = connect_timeout {

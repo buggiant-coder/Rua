@@ -510,6 +510,13 @@ pub struct AgentsRunningConfig {
         deserialize_with = "deserialize_null_acquire_timeout"
     )]
     pub llm_acquire_timeout: f64,
+    /// Maximum gap between model events after model start for one provider
+    /// attempt; zero disables this deadline only (ADR-0064).
+    #[serde(
+        default = "default_stream_idle_timeout_secs",
+        deserialize_with = "deserialize_null_stream_idle_timeout_secs"
+    )]
+    pub llm_stream_idle_timeout_secs: u64,
     #[serde(
         default = "default_max_input",
         deserialize_with = "deserialize_null_max_input"
@@ -557,6 +564,9 @@ fn default_rate_pause() -> f64 {
 fn default_acquire_timeout() -> f64 {
     120.0
 }
+fn default_stream_idle_timeout_secs() -> u64 {
+    120
+}
 fn default_max_input() -> u32 {
     131072
 }
@@ -572,6 +582,14 @@ where
     D: serde::Deserializer<'de>,
 {
     let opt = Option::<u32>::deserialize(deserializer)?;
+    Ok(opt.unwrap_or_else(default))
+}
+
+fn deserialize_null_u64_with<'de, D>(deserializer: D, default: fn() -> u64) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let opt = Option::<u64>::deserialize(deserializer)?;
     Ok(opt.unwrap_or_else(default))
 }
 
@@ -643,6 +661,13 @@ where
     deserialize_null_f64_with(deserializer, default_acquire_timeout)
 }
 
+fn deserialize_null_stream_idle_timeout_secs<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_null_u64_with(deserializer, default_stream_idle_timeout_secs)
+}
+
 fn deserialize_null_max_input<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -679,6 +704,7 @@ impl Default for AgentsRunningConfig {
             llm_rate_limit_pause: default_rate_pause(),
             llm_rate_limit_jitter: 0.0,
             llm_acquire_timeout: default_acquire_timeout(),
+            llm_stream_idle_timeout_secs: default_stream_idle_timeout_secs(),
             max_input_length: default_max_input(),
             history_max_length: default_history_max(),
             context_compact: ContextCompactConfig::default(),
@@ -746,6 +772,7 @@ pub struct ChatRunningConfig {
     pub llm_rate_limit_pause: f64,
     pub llm_rate_limit_jitter: f64,
     pub llm_acquire_timeout: f64,
+    pub llm_stream_idle_timeout_secs: u64,
     pub max_input_length: u32,
     pub history_max_length: u32,
     pub context_compact: ContextCompactConfig,
@@ -771,6 +798,7 @@ impl ChatRunningConfig {
             llm_rate_limit_pause: defaults.llm_rate_limit_pause,
             llm_rate_limit_jitter: defaults.llm_rate_limit_jitter,
             llm_acquire_timeout: defaults.llm_acquire_timeout,
+            llm_stream_idle_timeout_secs: defaults.llm_stream_idle_timeout_secs,
             max_input_length: defaults.max_input_length,
             history_max_length: defaults.history_max_length,
             context_compact: defaults.context_compact.clone(),
@@ -795,6 +823,7 @@ impl ChatRunningConfig {
             llm_rate_limit_pause: self.llm_rate_limit_pause,
             llm_rate_limit_jitter: self.llm_rate_limit_jitter,
             llm_acquire_timeout: self.llm_acquire_timeout,
+            llm_stream_idle_timeout_secs: self.llm_stream_idle_timeout_secs,
             max_input_length: self.max_input_length,
             history_max_length: self.history_max_length,
             context_compact: self.context_compact.clone(),
