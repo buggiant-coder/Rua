@@ -25,7 +25,6 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         api_keys: Vec::new(),
         headers: Default::default(),
         models: Vec::new(),
-        timeout_secs: 1,
         generate_kwargs: Default::default(),
         support_model_discovery: false,
         support_connection_check: false,

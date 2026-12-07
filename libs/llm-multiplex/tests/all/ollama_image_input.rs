@@ -7,7 +7,6 @@ fn make_provider() -> OllamaProvider {
         provider_name: "Test Ollama".into(),
         base_url: "http://localhost:11434".into(),
         models: vec![],
-        timeout_secs: 30,
         generate_kwargs: serde_json::Map::new(),
     })
     .unwrap()

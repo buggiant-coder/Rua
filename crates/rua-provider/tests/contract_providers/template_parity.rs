@@ -34,7 +34,6 @@ fn model(id: &str) -> ProviderModelEntry {
 fn config_from_template(template: &ProviderTemplate) -> ProviderConfig {
     let mut config = template.to_config();
     config.api_key = "test-key".to_string();
-    config.timeout = Some(1);
     config.support_model_discovery = false;
     config
 }
@@ -470,7 +469,6 @@ fn provider_config_model_projection_preserves_models_then_extra_models() {
         chat_model: Some("OpenAIChatModel".into()),
         models: vec![model("base-model")],
         extra_models: vec![extra],
-        timeout: None,
         generate_kwargs: serde_json::Map::new(),
         support_model_discovery: false,
         support_connection_check: true,

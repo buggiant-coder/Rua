@@ -34,8 +34,6 @@ pub struct OpenAiCompatibleConfig {
 
     pub models: Vec<ModelInfo>,
 
-    pub timeout_secs: u64,
-
     pub generate_kwargs: serde_json::Map<String, serde_json::Value>,
 
     pub support_model_discovery: bool,
@@ -65,7 +63,6 @@ impl OpenAiCompatibleProvider {
 
         let transports: Vec<Arc<HttpTransport>> = if effective_keys.is_empty() {
             let tc = TransportConfig::new(&config.base_url, &config.provider_id)
-                .with_timeout(std::time::Duration::from_secs(config.timeout_secs))
                 .with_headers_from_map(&config.headers);
             vec![Arc::new(HttpTransport::new(tc)?)]
         } else {
@@ -74,7 +71,6 @@ impl OpenAiCompatibleProvider {
                 .map(|key| {
                     let tc = TransportConfig::new(&config.base_url, &config.provider_id)
                         .with_api_key(key.clone())
-                        .with_timeout(std::time::Duration::from_secs(config.timeout_secs))
                         .with_headers_from_map(&config.headers);
                     HttpTransport::new(tc).map(Arc::new)
                 })

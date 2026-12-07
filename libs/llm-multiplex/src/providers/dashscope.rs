@@ -310,7 +310,6 @@ fn create_dashscope_provider_inner(
         api_keys: vec![api_key.to_string()],
         headers: serde_json::Map::new(),
         models,
-        timeout_secs: 60,
         generate_kwargs,
         support_model_discovery: true,
         support_connection_check: true,

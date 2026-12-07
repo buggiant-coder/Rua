@@ -13,7 +13,6 @@ fn provider_with_kwargs(
         provider_name: "Ollama".into(),
         base_url: "http://localhost:11434".into(),
         models: vec![],
-        timeout_secs: 30,
         generate_kwargs,
     })
     .expect("ollama provider")

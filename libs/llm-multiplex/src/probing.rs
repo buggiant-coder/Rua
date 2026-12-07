@@ -7,6 +7,11 @@ use agent_types::{ChatRequest, ContentPart, ModelDialogueItem, Role};
 use crate::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
 use crate::traits::{ChatModel, ModelInfo};
 
+/// Stable wire error code reported when a multimodal probe exhausts its own
+/// deadline. The probe path is terminal: `model_probe_timeout` never enters
+/// chat retry or UI-recovery logic (ADR-0064).
+pub const PROBE_TIMEOUT_ERROR_CODE: &str = "model_probe_timeout";
+
 const RED_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJ0lEQVR42u3NsQkAAAjAsP7/tF7hIASyp6lTCQQCgUAgEAgEgi/BAjLD/C5w/SM9AAAAAElFTkSuQmCC";
 
 const BLUE_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJklEQVR4nO3NsQkAAAjAsP7/tF7hIASyp5pjAoFAIBAIBAKB4EmwOkv8Lm7+zY4AAAAASUVORK5CYII=";
@@ -44,6 +49,10 @@ pub struct ProbeResult {
     pub stage2_passed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    /// Stable wire error code when the probe hit a typed deadline
+    /// (`model_probe_timeout`, ADR-0064). `None` for non-deadline failures.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
 }
 
 pub struct MultimodalProber {
@@ -61,11 +70,12 @@ impl MultimodalProber {
 
     pub async fn probe(&self, model: &dyn ChatModel) -> ProbeResult {
         let stage1 = self.probe_single_image(model, RED_PNG_BASE64, "red").await;
-        let (stage1_passed, stage1_err) = match stage1 {
-            Ok(passed) => (passed, None),
+        let (stage1_passed, stage1_err, stage1_code) = match stage1 {
+            Ok(passed) => (passed, None, None),
             Err(e) => {
                 debug!(error = %e, "probe stage 1 failed");
-                (false, Some(e.to_string()))
+                let code = probe_deadline_error_code(&e);
+                (false, Some(e.to_string()), code)
             }
         };
 
@@ -83,17 +93,19 @@ impl MultimodalProber {
                 stage1_passed: false,
                 stage2_passed: false,
                 error: stage1_err,
+                error_code: stage1_code,
             };
         }
 
         let stage2 = self
             .probe_single_image(model, BLUE_PNG_BASE64, "blue")
             .await;
-        let (stage2_passed, stage2_err) = match stage2 {
-            Ok(passed) => (passed, None),
+        let (stage2_passed, stage2_err, stage2_code) = match stage2 {
+            Ok(passed) => (passed, None, None),
             Err(e) => {
                 debug!(error = %e, "probe stage 2 failed");
-                (false, Some(e.to_string()))
+                let code = probe_deadline_error_code(&e);
+                (false, Some(e.to_string()), code)
             }
         };
 
@@ -114,6 +126,7 @@ impl MultimodalProber {
             stage1_passed,
             stage2_passed,
             error: stage2_err,
+            error_code: stage2_code,
         }
     }
 
@@ -216,6 +229,18 @@ impl MultimodalProber {
                 }))
             }
         }
+    }
+}
+
+/// Map a probe failure to the stable wire error code when it is a typed
+/// `Probe` deadline. Non-deadline failures (invalid response, provider errors)
+/// deliberately carry no probe timeout code.
+fn probe_deadline_error_code(error: &LlmError) -> Option<String> {
+    match error {
+        LlmError::Deadline(deadline) if deadline.kind == DeadlineKind::Probe => {
+            Some(PROBE_TIMEOUT_ERROR_CODE.to_string())
+        }
+        _ => None,
     }
 }
 

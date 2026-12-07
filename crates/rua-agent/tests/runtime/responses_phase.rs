@@ -223,7 +223,6 @@ async fn assert_phase_persistence(complete: bool) {
         api_keys: vec![],
         headers: Default::default(),
         models: vec![],
-        timeout_secs: 1,
         generate_kwargs: Default::default(),
         support_model_discovery: false,
         support_connection_check: false,

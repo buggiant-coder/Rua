@@ -508,7 +508,6 @@ async fn responses_http_capture_links_provider_iteration_and_tool_timings() {
             probe_source: None,
             generate_kwargs: Default::default(),
         }],
-        timeout_secs: 5,
         generate_kwargs: Default::default(),
         support_model_discovery: false,
         support_connection_check: false,

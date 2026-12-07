@@ -1183,7 +1183,6 @@ async fn add_custom_provider(
         chat_model,
         models,
         extra_models: vec![],
-        timeout: None,
         generate_kwargs: template_config
             .as_ref()
             .map(|config| config.generate_kwargs.clone())

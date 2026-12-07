@@ -105,7 +105,6 @@ pub struct GeminiConfig {
     pub api_key: Option<String>,
     pub headers: serde_json::Map<String, serde_json::Value>,
     pub models: Vec<ModelInfo>,
-    pub timeout_secs: u64,
     pub generate_kwargs: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -130,9 +129,7 @@ impl GeminiProvider {
                 transport_config = transport_config.with_header("x-goog-api-key", key);
             }
         }
-        transport_config = transport_config
-            .with_timeout(std::time::Duration::from_secs(config.timeout_secs))
-            .with_headers_from_map(&config.headers);
+        transport_config = transport_config.with_headers_from_map(&config.headers);
 
         let transport = Arc::new(HttpTransport::new(transport_config)?);
 

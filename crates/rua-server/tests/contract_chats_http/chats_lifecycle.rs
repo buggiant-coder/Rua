@@ -463,7 +463,6 @@ async fn seed_reasoning_provider(app: &super::support::TestApp) {
             chat_model: Some("DashScopeChatModel".into()),
             models: vec![qwen, glm],
             extra_models: Vec::new(),
-            timeout: None,
             generate_kwargs: serde_json::Map::new(),
             support_model_discovery: false,
             support_connection_check: false,

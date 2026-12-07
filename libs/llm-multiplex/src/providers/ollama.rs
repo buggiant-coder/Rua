@@ -24,7 +24,6 @@ pub struct OllamaConfig {
     pub provider_name: String,
     pub base_url: String,
     pub models: Vec<ModelInfo>,
-    pub timeout_secs: u64,
     pub generate_kwargs: serde_json::Map<String, serde_json::Value>,
 }
 
@@ -35,7 +34,6 @@ impl Default for OllamaConfig {
             provider_name: "Ollama".into(),
             base_url: OLLAMA_DEFAULT_URL.into(),
             models: vec![],
-            timeout_secs: 120,
             generate_kwargs: serde_json::Map::new(),
         }
     }
@@ -50,8 +48,7 @@ pub struct OllamaProvider {
 impl OllamaProvider {
     pub fn new(mut config: OllamaConfig) -> Result<Self, LlmError> {
         config.base_url = normalize_ollama_base_url(&config.base_url);
-        let transport_config = TransportConfig::new(&config.base_url, &config.provider_id)
-            .with_timeout(std::time::Duration::from_secs(config.timeout_secs));
+        let transport_config = TransportConfig::new(&config.base_url, &config.provider_id);
 
         let transport = Arc::new(HttpTransport::new(transport_config)?);
 

@@ -307,7 +307,6 @@ impl ProviderTemplate {
             chat_model: Some(self.chat_model.into()),
             models: self.preset_model_entries(),
             extra_models: Vec::new(),
-            timeout: None,
             generate_kwargs: upstream
                 .map(|provider| provider.generate_kwargs.clone())
                 .unwrap_or_default(),
@@ -649,7 +648,6 @@ impl ProviderManager {
             chat_model: spec.chat_model.clone(),
             models,
             extra_models: Vec::new(),
-            timeout: None,
             generate_kwargs: Default::default(),
             support_model_discovery: false,
             support_connection_check: true,
@@ -1209,7 +1207,6 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                 api_keys,
                 headers,
                 models: config.to_model_infos(),
-                timeout_secs: config.timeout.unwrap_or(60),
                 generate_kwargs: config.generate_kwargs.clone(),
                 support_model_discovery: config.support_model_discovery,
                 support_connection_check: config.support_connection_check,
@@ -1261,7 +1258,6 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                 api_keys,
                 headers,
                 models: config.to_model_infos(),
-                timeout_secs: config.timeout.unwrap_or(60),
                 generate_kwargs: config.generate_kwargs.clone(),
                 support_model_discovery: config.support_model_discovery,
                 support_connection_check: config.support_connection_check,
@@ -1283,7 +1279,6 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                 },
                 headers: config.effective_headers(),
                 models: config.to_model_infos(),
-                timeout_secs: config.timeout.unwrap_or(120),
                 generate_kwargs: config.generate_kwargs.clone(),
                 support_connection_check: config.support_connection_check,
                 api_version: "2023-06-01".into(),
@@ -1326,7 +1321,6 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                 },
                 headers: config.effective_headers(),
                 models: config.to_model_infos(),
-                timeout_secs: config.timeout.unwrap_or(60),
                 generate_kwargs: config.generate_kwargs.clone(),
             };
             match provider_adapter {
@@ -1364,7 +1358,6 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                     api_keys,
                     headers: config.effective_headers(),
                     models: config.to_model_infos(),
-                    timeout_secs: config.timeout.unwrap_or(60),
                     generate_kwargs: config.generate_kwargs.clone(),
                     support_model_discovery: config.support_model_discovery,
                     support_connection_check: config.support_connection_check,
@@ -1384,7 +1377,6 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                     config.base_url.clone()
                 },
                 models: config.to_model_infos(),
-                timeout_secs: config.timeout.unwrap_or(120),
                 generate_kwargs: config.generate_kwargs.clone(),
             };
             let provider = llm_multiplex::OllamaProvider::new(ollama_config)?;

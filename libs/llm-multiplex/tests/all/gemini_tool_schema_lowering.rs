@@ -12,7 +12,6 @@ fn gemini_provider() -> GeminiProvider {
         api_key: None,
         headers: serde_json::Map::new(),
         models: Vec::new(),
-        timeout_secs: 30,
         generate_kwargs: serde_json::Map::new(),
     })
     .expect("gemini provider")

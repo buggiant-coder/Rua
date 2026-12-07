@@ -66,11 +66,6 @@ pub struct TransportConfig {
 
     pub headers: HeaderMap,
 
-    /// Legacy provider-level timeout label retained until provider timeout
-    /// plumbing is removed. It is no longer read by the transport and never
-    /// contributes to an error's elapsed or limit.
-    pub timeout: Duration,
-
     /// DNS + TCP + TLS establishment budget for one attempt. `None` disables
     /// the connect deadline explicitly.
     pub connect_timeout: Option<Duration>,
@@ -95,7 +90,6 @@ impl TransportConfig {
             base_url: base_url.into(),
             api_key: None,
             headers: HeaderMap::new(),
-            timeout: Duration::from_secs(60),
             connect_timeout: Some(Duration::from_secs(10)),
             non_stream_timeout: Some(Duration::from_secs(DEFAULT_NON_STREAM_TIMEOUT_SECS)),
             model: ModelIdentity {
@@ -149,11 +143,6 @@ impl TransportConfig {
 
     pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
         self.api_key = Some(key.into());
-        self
-    }
-
-    pub fn with_timeout(mut self, timeout: Duration) -> Self {
-        self.timeout = timeout;
         self
     }
 
