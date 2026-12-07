@@ -557,8 +557,9 @@ fn credentialed_chain(
 ) {
     use rua_sync::device_group_credential::validate_new_credential_with_salt;
 
-    let validated = validate_new_credential_with_salt("Test Group", password, password, kdf(), [7u8; 16])
-        .expect("valid credential");
+    let validated =
+        validate_new_credential_with_salt("Test Group", password, password, kdf(), [7u8; 16])
+            .expect("valid credential");
     let mut root = NetworkEpochManifest::root(
         member(local),
         validated.recovery_public_key(),
@@ -626,8 +627,13 @@ fn leaving_device_appends_an_epoch_it_is_not_a_member_of() {
     );
 
     // Remaining members adopt the new epoch and receive the key.
-    let adoption = adopt_epoch_state(&peer, leaving.chain.manifests.clone(), Some(&chain), Some(&ring))
-        .expect("remaining member adopts");
+    let adoption = adopt_epoch_state(
+        &peer,
+        leaving.chain.manifests.clone(),
+        Some(&chain),
+        Some(&ring),
+    )
+    .expect("remaining member adopts");
     match adoption {
         EpochAdoption::Adopted { ring, .. } => {
             assert_eq!(ring.active_content_key(), Some(&remaining_key));
@@ -659,8 +665,9 @@ fn leaving_a_single_member_group_is_refused() {
     let password = "correct horse battery staple";
     use rua_sync::device_group_credential::validate_new_credential_with_salt;
 
-    let validated = validate_new_credential_with_salt("Test Group", password, password, kdf(), [7u8; 16])
-        .expect("valid credential");
+    let validated =
+        validate_new_credential_with_salt("Test Group", password, password, kdf(), [7u8; 16])
+            .expect("valid credential");
     let group = validated.metadata(1);
     let mut root = NetworkEpochManifest::root(
         member(&local),
@@ -703,30 +710,29 @@ fn reset_builds_a_new_root_the_old_password_cannot_sign() {
     .unwrap();
 
     let new_password = "a brand new group passphrase with several words";
-    let reset = prepare_device_group_reset(
-        &local,
-        "New Group",
-        new_password,
-        new_password,
-        kdf(),
-        42,
-    )
-    .expect("prepare reset");
+    let reset =
+        prepare_device_group_reset(&local, "New Group", new_password, new_password, kdf(), 42)
+            .expect("prepare reset");
 
     assert_eq!(reset.active_epoch(), ROOT_EPOCH);
     assert_eq!(reset.chain.active_epoch().unwrap(), ROOT_EPOCH);
-    reset.chain.verify().expect("reset chain verifies from root");
+    reset
+        .chain
+        .verify()
+        .expect("reset chain verifies from root");
     assert!(reset.ring.key_for_epoch(ROOT_EPOCH).is_some());
     assert_eq!(reset.ring.active_epoch(), ROOT_EPOCH);
     assert_eq!(reset.device_group.group_name, "New Group");
     assert_eq!(reset.device_group.created_at_ms, 42);
-    assert_ne!(reset.device_group.recovery_public_key, old.recovery_public_key());
+    assert_ne!(
+        reset.device_group.recovery_public_key,
+        old.recovery_public_key()
+    );
     assert_ne!(reset.short_network_id(), old.short_network_id());
 
     // The old password derives the old Recovery key, which cannot sign the new
     // root: verification rejects any signature made with it.
-    let old_recovery =
-        derive_recovery_signing_key(old_password, &old.salt, &old.kdf).unwrap();
+    let old_recovery = derive_recovery_signing_key(old_password, &old.salt, &old.kdf).unwrap();
     let mut forged_root = reset.chain.active().unwrap().clone();
     assert!(forged_root
         .sign(EpochSigner::Recovery, &old_recovery)

@@ -434,7 +434,9 @@ async fn leave_device(
             )
             .into_response()
         }
-        Err(error) => return ApiError::Internal(format!("read epoch chain: {error}")).into_response(),
+        Err(error) => {
+            return ApiError::Internal(format!("read epoch chain: {error}")).into_response()
+        }
     };
     if let Err(error) = chain.verify() {
         return ApiError::Internal(format!("epoch chain is invalid: {error}")).into_response();

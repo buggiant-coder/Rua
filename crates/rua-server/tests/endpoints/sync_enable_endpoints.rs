@@ -164,11 +164,10 @@ async fn attach_remote_prompt_peer(
     // so the fixture shares the host's paired trust state explicitly: the
     // epoch chain, Device Group, Content Key ring, and the full Device List
     // that admits both Devices.
-    let paired_device_list = rua_sync::control_store::SyncControlStore::from_data_dir(
-        &state.rua_root,
-    )
-    .read_device_list()
-    .expect("read paired Device List");
+    let paired_device_list =
+        rua_sync::control_store::SyncControlStore::from_data_dir(&state.rua_root)
+            .read_device_list()
+            .expect("read paired Device List");
     sync_network::share_network_state_with_peer(
         &state.rua_root,
         remote_dir.path(),
@@ -2780,9 +2779,7 @@ async fn reset_network_rebuilds_the_group_root_and_keeps_domain_data() {
     );
 
     assert!(
-        state
-            .sync_enabled
-            .load(std::sync::atomic::Ordering::SeqCst),
+        state.sync_enabled.load(std::sync::atomic::Ordering::SeqCst),
         "reset leaves sync enabled for the new group"
     );
     assert_eq!(
@@ -2860,9 +2857,7 @@ async fn leaving_device_publishes_an_epoch_without_itself_and_clears_local_sync(
     assert_eq!(body["epoch_publication_status"], "Published");
 
     assert!(
-        !state
-            .sync_enabled
-            .load(std::sync::atomic::Ordering::SeqCst),
+        !state.sync_enabled.load(std::sync::atomic::Ordering::SeqCst),
         "the leaving Device stops syncing"
     );
     assert!(
@@ -2925,9 +2920,7 @@ async fn leaving_requires_the_device_group_password() {
         "a wrong password must not rotate the epoch"
     );
     assert!(
-        state
-            .sync_enabled
-            .load(std::sync::atomic::Ordering::SeqCst),
+        state.sync_enabled.load(std::sync::atomic::Ordering::SeqCst),
         "a wrong password must not disable sync"
     );
 }

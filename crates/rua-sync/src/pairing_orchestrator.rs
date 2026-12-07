@@ -443,10 +443,7 @@ async fn symmetric_exchange(
         PairingAction::NeedsDirection => Ok(PairingOutcome::NeedsDirection {
             device_list,
             local_display: my_device_group.as_ref().map(network_display),
-            peer_display: peer_payload
-                .device_group
-                .as_ref()
-                .map(network_display),
+            peer_display: peer_payload.device_group.as_ref().map(network_display),
             peer_device_entry: Box::new(peer_payload.device_entry.clone()),
             peer_x25519_public_key: peer_payload.x25519_public_key,
         }),
@@ -937,10 +934,7 @@ async fn exchange_pairing_payloads(
         .map_err(|error| SyncError::Pairing(format!("deserialize peer payload: {error}")))
 }
 
-fn ensure_mergeable(
-    my_state: &NetworkState,
-    peer: &PairingPayload,
-) -> Result<(), SyncError> {
+fn ensure_mergeable(my_state: &NetworkState, peer: &PairingPayload) -> Result<(), SyncError> {
     if !my_state.has_network || !peer.network_state.has_network {
         return Err(SyncError::Pairing(
             "both Devices must already belong to a network to merge".into(),
@@ -1105,10 +1099,7 @@ async fn merge_connector_exchange(
     let peer = exchange_pairing_payloads(channel, false, &my_payload).await?;
     ensure_mergeable(my_state, &peer)?;
 
-    let retired_namespace_id = *local
-        .network_secret
-        .namespace_id()
-        .as_bytes();
+    let retired_namespace_id = *local.network_secret.namespace_id().as_bytes();
     match direction {
         MergeDirection::JoinPeer => {
             let old_members = members_excluding(&local.chain, current_device.device_id_short());

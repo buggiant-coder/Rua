@@ -14,8 +14,7 @@ fn build_app() -> (Router, TempDir) {
     std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed workspace");
 
     let secret = tmp.path().to_path_buf().join("secret");
-    std::fs::create_dir_all(secret.join("providers"))
-        .expect("seed providers dir");
+    std::fs::create_dir_all(secret.join("providers")).expect("seed providers dir");
 
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     assert!(
@@ -38,8 +37,7 @@ fn build_app() -> (Router, TempDir) {
 fn build_sync_enabled_app() -> (Router, AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
     std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed workspace");
-    std::fs::create_dir_all(tmp.path().join("secret/providers"))
-        .expect("seed providers dir");
+    std::fs::create_dir_all(tmp.path().join("secret/providers")).expect("seed providers dir");
     let sync_dir = tmp.path().join("sync");
     std::fs::create_dir_all(&sync_dir).expect("sync dir");
     std::fs::write(sync_dir.join("enabled"), "true").expect("sync enabled flag");

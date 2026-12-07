@@ -52,8 +52,7 @@ use rua_server::services::conversation_manifest::{
 };
 use rua_server::services::device_command_bus::{
     deliver_acp_chat_command_via_session, deliver_collaboration_device_command_via_session,
-    deliver_conversation_authority_adopt_via_session,
-    deliver_conversation_control_via_session,
+    deliver_conversation_authority_adopt_via_session, deliver_conversation_control_via_session,
     deliver_conversation_manifest_command_via_session, deliver_project_device_command_via_session,
     deliver_remote_chat_control_via_session, deliver_remote_conversation_input_via_session,
     deliver_terminal_device_command_via_session, AcpChatDeviceAction, AcpChatDeviceCommand,
@@ -7670,10 +7669,13 @@ async fn target_device_commits_authority_adoption_and_supersedes_the_old_authori
         .unwrap()
         .clone()
         .expect("source Device Session manager");
-    let response =
-        deliver_conversation_authority_adopt_via_session(&manager, &command, Duration::from_secs(30))
-            .await
-            .expect("the selected target commits the adoption");
+    let response = deliver_conversation_authority_adopt_via_session(
+        &manager,
+        &command,
+        Duration::from_secs(30),
+    )
+    .await
+    .expect("the selected target commits the adoption");
 
     assert_eq!(response.placement.device_id, target.device_id);
     assert!(
@@ -7758,13 +7760,10 @@ async fn reachable_authority_with_an_active_turn_rejects_adoption_immediately() 
         })
         .await
         .unwrap();
-    let before = load_conversation_manifest(
-        source.state.chat_workspace().as_path(),
-        &address,
-    )
-    .await
-    .unwrap()
-    .unwrap();
+    let before = load_conversation_manifest(source.state.chat_workspace().as_path(), &address)
+        .await
+        .unwrap()
+        .unwrap();
 
     let mut command = authority_adopt_command(
         &format!("busy-adopt-{chat}"),
@@ -7781,10 +7780,13 @@ async fn reachable_authority_with_an_active_turn_rejects_adoption_immediately() 
         .unwrap()
         .clone()
         .expect("source Device Session manager");
-    let error =
-        deliver_conversation_authority_adopt_via_session(&manager, &command, Duration::from_secs(30))
-            .await
-            .unwrap_err();
+    let error = deliver_conversation_authority_adopt_via_session(
+        &manager,
+        &command,
+        Duration::from_secs(30),
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(
             error,
@@ -7822,7 +7824,6 @@ async fn reachable_authority_with_an_active_turn_rejects_adoption_immediately() 
     source.close().await;
     target.close().await;
 }
-
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn confirmed_placement_projection_clears_stale_queue_and_redirects_attached_and_late_clients()
@@ -10456,10 +10457,9 @@ async fn chat_live_wake_gossip_bridge_does_not_open_device_sessions() {
             ),
         ),
     );
-    let secret_cell: rua_server::services::chat_activity_wake::SyncKeyCell =
-        Arc::new(std::sync::RwLock::new(Some(
-            rua_sync::crypto::SyncKey::from_bytes(network_secret),
-        )));
+    let secret_cell: rua_server::services::chat_activity_wake::SyncKeyCell = Arc::new(
+        std::sync::RwLock::new(Some(rua_sync::crypto::SyncKey::from_bytes(network_secret))),
+    );
     let (publisher_shutdown, publisher_shutdown_rx) = tokio::sync::watch::channel(false);
     spawn_chat_activity_gossip_publisher(
         Arc::clone(&activity_hub),
@@ -10547,10 +10547,9 @@ async fn authority_takeover_broadcasts_placement_changed_over_gossip() {
     )
     .await;
     let wake_hub = ChatActivityWakeHub::new();
-    let secret_cell: rua_server::services::chat_activity_wake::SyncKeyCell =
-        Arc::new(std::sync::RwLock::new(Some(
-            rua_sync::crypto::SyncKey::from_bytes(network_secret),
-        )));
+    let secret_cell: rua_server::services::chat_activity_wake::SyncKeyCell = Arc::new(
+        std::sync::RwLock::new(Some(rua_sync::crypto::SyncKey::from_bytes(network_secret))),
+    );
     spawn_chat_activity_gossip_listener(
         target.runtime.clone(),
         Arc::clone(&wake_hub),
@@ -12349,7 +12348,11 @@ async fn remote_stop_routes_through_intake_instead_of_bus_local_execution() {
     assert_eq!(response["status"], "remote_chat_control");
     assert_eq!(response["response"]["applied"], true);
     finish.await.expect("handoff task");
-    assert!(state.conversation_authority.active_turn(&address).await.is_none());
+    assert!(state
+        .conversation_authority
+        .active_turn(&address)
+        .await
+        .is_none());
 
     // Without the intake the bus reports a clear unavailable dependency.
     let bare = DeviceCommandHandler::new(

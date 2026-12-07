@@ -437,7 +437,14 @@ async fn root_acp_aliases_are_retired() {
 async fn agent_scoped_acp_list_backfills_builtin_runner_contract() {
     let app = build_app();
 
-    let resp = request(&app.app, Method::GET, "/api/agents/default/acp", None, Some("default")).await;
+    let resp = request(
+        &app.app,
+        Method::GET,
+        "/api/agents/default/acp",
+        None,
+        Some("default"),
+    )
+    .await;
     assert_eq!(resp.status(), StatusCode::OK);
     let body = read_json(resp).await;
     let keys = runner_keys(&body);

@@ -32,10 +32,7 @@ fn seed_default_agent(tmp: &TempDir) {
 }
 
 fn seed_openrouter_provider(tmp: &TempDir, base_url: &str) {
-    let dir = tmp
-        .path()
-        .join("secret")
-        .join("providers");
+    let dir = tmp.path().join("secret").join("providers");
     std::fs::create_dir_all(&dir).expect("create providers dir");
     std::fs::write(
         dir.join("openrouter.json"),

@@ -58,10 +58,7 @@ fn seed_default_agent(tmp: &TempDir) {
 }
 
 pub fn seed_provider(tmp: &TempDir, body: Value) {
-    let dir = tmp
-        .path()
-        .join("secret")
-        .join("providers");
+    let dir = tmp.path().join("secret").join("providers");
     std::fs::create_dir_all(&dir).expect("providers dir");
     let id = body["id"].as_str().expect("provider id");
     std::fs::write(

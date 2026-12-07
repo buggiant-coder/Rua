@@ -226,8 +226,8 @@ mod network_merge_contract {
         ContentKeyRing, EpochChain, EpochMember, EpochSigner, NetworkEpochManifest,
     };
     use rua_sync::network_merge::{
-        adopt_target_network, merge_notice_key, network_display,
-        rotate_target_epoch_with_members, MergeDirection, NetworkDisplay,
+        adopt_target_network, merge_notice_key, network_display, rotate_target_epoch_with_members,
+        MergeDirection, NetworkDisplay,
     };
 
     const TARGET_PASSWORD: &str = "target network password with enough entropy";
@@ -388,8 +388,7 @@ mod network_merge_contract {
         let a = [1u8; 32];
         let b = [2u8; 32];
         assert_ne!(merge_notice_key(&a), merge_notice_key(&b));
-        assert!(merge_notice_key(&a)
-            .starts_with(rua_sync::network_merge::MERGE_NOTICE_KEY_PREFIX));
+        assert!(merge_notice_key(&a).starts_with(rua_sync::network_merge::MERGE_NOTICE_KEY_PREFIX));
         assert!(rua_sync::network_merge::is_merge_notice_entry_key(
             &merge_notice_key(&a)
         ));
@@ -398,12 +397,8 @@ mod network_merge_contract {
     #[test]
     fn network_display_is_the_target_group_projection() {
         let target = DeviceIdentity::generate();
-        let (_chain, _ring, group, _list) = seed_group(
-            &[&target],
-            "home",
-            TARGET_PASSWORD,
-            [23u8; 16],
-        );
+        let (_chain, _ring, group, _list) =
+            seed_group(&[&target], "home", TARGET_PASSWORD, [23u8; 16]);
         let display: NetworkDisplay = network_display(&group);
         assert_eq!(display.group_name, "home");
         assert!(!display.short_network_id.is_empty());

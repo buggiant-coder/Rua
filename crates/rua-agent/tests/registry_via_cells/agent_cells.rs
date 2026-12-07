@@ -53,11 +53,7 @@ async fn delete_removes_agent_from_list_and_reads() {
     let cells = make_cells(tmp.path());
 
     for (id, name) in [("kept", "Kept"), ("vanishing", "Vanishing")] {
-        cells
-            .full(id)
-            .write(config(id, name))
-            .await
-            .expect("write");
+        cells.full(id).write(config(id, name)).await.expect("write");
     }
     assert_eq!(
         cells.list().await.expect("list"),

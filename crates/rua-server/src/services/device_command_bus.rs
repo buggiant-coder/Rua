@@ -6,9 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use rua_acp::permissions::{
-    AcpPermissionRelay, AcpPermissionRequest, AcpPermissionSnapshot,
-};
+use rua_acp::permissions::{AcpPermissionRelay, AcpPermissionRequest, AcpPermissionSnapshot};
 use rua_config::types::acp::{default_builtin_runners, AcpAgentConfig, ToolParseMode};
 use rua_core::{ChatAddress, ChatStore};
 use rua_security::approval_authority::ApprovalReuseMatcher;

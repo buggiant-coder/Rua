@@ -156,9 +156,10 @@ pub fn rotate_target_epoch_with_members(
     let mut members = active.members.clone();
     for member in extra_members {
         validate_extra_member(member)?;
-        match members.iter().find(|existing| {
-            existing.device_id == member.device_id
-        }) {
+        match members
+            .iter()
+            .find(|existing| existing.device_id == member.device_id)
+        {
             Some(existing)
                 if existing.ed25519_public_key == member.ed25519_public_key
                     && existing.x25519_public_key == member.x25519_public_key => {}
@@ -224,9 +225,9 @@ pub fn adopt_target_network(
         .ok_or_else(|| {
             SyncError::Pairing("local Device is not a member of the merged epoch".into())
         })?;
-    let grant = active
-        .grant_for(&member.device_id)
-        .ok_or_else(|| SyncError::Pairing("merged epoch has no sealed grant for this Device".into()))?;
+    let grant = active.grant_for(&member.device_id).ok_or_else(|| {
+        SyncError::Pairing("merged epoch has no sealed grant for this Device".into())
+    })?;
     let key = grant
         .open(member.device_id, &local_device.x25519_secret())
         .map_err(|error| SyncError::Pairing(format!("open Content Key grant: {error}")))?;

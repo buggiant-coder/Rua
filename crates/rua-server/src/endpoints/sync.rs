@@ -1654,7 +1654,10 @@ async fn reset_sync_network(state: axum::extract::State<AppState>, body: Bytes) 
             store.write_device_group(&prepared.device_group),
         ),
         ("epoch chain", store.write_epoch_chain(&prepared.chain)),
-        ("content key ring", store.write_content_key_ring(&prepared.ring)),
+        (
+            "content key ring",
+            store.write_content_key_ring(&prepared.ring),
+        ),
     ] {
         if let Err(error) = result {
             return error_response(
@@ -1780,7 +1783,8 @@ async fn reset_sync_network(state: axum::extract::State<AppState>, body: Bytes) 
     // already verify the chain and open the export's Content Key.
     let epoch_publication_status = match prepared.chain.active() {
         Ok(manifest) => {
-            let publication = crate::sync_publication::publish_epoch_manifest(&state, manifest).await;
+            let publication =
+                crate::sync_publication::publish_epoch_manifest(&state, manifest).await;
             format!("{:?}", publication.status)
         }
         Err(error) => {

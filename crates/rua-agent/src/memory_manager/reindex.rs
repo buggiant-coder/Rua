@@ -2,9 +2,7 @@ use std::collections::HashSet;
 
 use crate::error::AgentError;
 
-use super::{
-    IssueSeverity, LlmMemoryManager, MemoryRecord, MemoryStatus, RepairIssue, RepairPlan,
-};
+use super::{IssueSeverity, LlmMemoryManager, MemoryRecord, MemoryStatus, RepairIssue, RepairPlan};
 
 pub(super) fn structured_record_to_document(
     record: &MemoryRecord,
@@ -334,8 +332,7 @@ impl LlmMemoryManager {
             .map(|(record, embedding)| {
                 let mut document = structured_record_to_document(record, embedding);
                 if let Some(embedder) = embedder.as_ref() {
-                    document.metadata["embedding_model"] =
-                        serde_json::json!(embedder.model_id());
+                    document.metadata["embedding_model"] = serde_json::json!(embedder.model_id());
                 }
                 document
             })

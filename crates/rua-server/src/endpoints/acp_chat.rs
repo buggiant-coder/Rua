@@ -207,10 +207,8 @@ async fn dispatch_acp(
                 } => (target_device_id, authority_epoch),
                 RemotePlacementRoute::MissingSourceDevice { .. } => {
                     return Err(Box::new(
-                        ApiError::Unavailable(
-                            "source sync device identity is unavailable".into(),
-                        )
-                        .into_response(),
+                        ApiError::Unavailable("source sync device identity is unavailable".into())
+                            .into_response(),
                     ))
                 }
             }

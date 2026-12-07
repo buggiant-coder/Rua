@@ -685,10 +685,8 @@ async fn publish_confirmed_model_switch_checkpoint(
             .into_response(),
         )),
         Err(error) => Err(Box::new(
-            ApiError::Conflict(format!(
-                "context checkpoint confirmation failed: {error}"
-            ))
-            .into_response(),
+            ApiError::Conflict(format!("context checkpoint confirmation failed: {error}"))
+                .into_response(),
         )),
     }
 }

@@ -477,8 +477,7 @@ async fn remote_conversation_history_sync_from_context(
             let epoch_rebind_tx = epoch_rebind_tx.clone();
             Box::pin(async move {
                 let Some(tx) = epoch_rebind_tx.upgrade() else {
-                    let error =
-                        "epoch rebind executor is gone (server shutting down?)".to_string();
+                    let error = "epoch rebind executor is gone (server shutting down?)".to_string();
                     tracing::error!(
                         %error,
                         "[sync] detached history sync cannot rebuild the adopted epoch's SyncNode"
@@ -2493,8 +2492,7 @@ impl AppState {
         match handshake.role {
             MergeRole::Target => {
                 let sync_dir = self.rua_root.join("sync");
-                let store =
-                    rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+                let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
                 store
                     .write_epoch_chain(&handshake.chain)
                     .map_err(|error| format!("write merged epoch chain: {error}"))?;
@@ -2545,10 +2543,9 @@ impl AppState {
         };
         let log = bound.opaque_replica_log();
         let namespace_id = *bound.namespace_id().as_bytes();
-        let Some(notice) =
-            rua_sync::network_merge::read_merge_notice(&log, &namespace_id)
-                .await
-                .map_err(|error| format!("read merge notice: {error}"))?
+        let Some(notice) = rua_sync::network_merge::read_merge_notice(&log, &namespace_id)
+            .await
+            .map_err(|error| format!("read merge notice: {error}"))?
         else {
             return Ok(false);
         };
@@ -2560,9 +2557,8 @@ impl AppState {
             .ok_or_else(|| "local Device identity is unavailable".to_string())?;
         // The notice must be authored by a Device that is a member of this
         // Device's current epoch, or it is not a merge notice we follow.
-        let store = rua_sync::control_store::SyncControlStore::from_sync_dir(
-            self.rua_root.join("sync"),
-        );
+        let store =
+            rua_sync::control_store::SyncControlStore::from_sync_dir(self.rua_root.join("sync"));
         let local_chain = store
             .read_epoch_chain()
             .map_err(|error| format!("read local epoch chain: {error}"))?
@@ -2639,10 +2635,8 @@ impl AppState {
                     merged_by: device.device_id_short(),
                     signature: None,
                 };
-                match rua_sync::network_merge::sign_merge_notice(
-                    &mut notice,
-                    &device.signing_key(),
-                ) {
+                match rua_sync::network_merge::sign_merge_notice(&mut notice, &device.signing_key())
+                {
                     Ok(()) => {
                         if let Err(error) = rua_sync::network_merge::publish_merge_notice(
                             &bound.opaque_replica_log(),
@@ -2738,12 +2732,8 @@ impl AppState {
             epoch = chain.active_epoch().unwrap_or_default(),
             "[network-merge] adopting target namespace"
         );
-        crate::endpoints::pairing::reinit_sync_after_pairing(
-            self,
-            frozen,
-            "network_merge_adopt",
-        )
-        .await
+        crate::endpoints::pairing::reinit_sync_after_pairing(self, frozen, "network_merge_adopt")
+            .await
     }
 
     pub async fn install_sync_node(&self, node: rua_sync::endpoint::SyncNode) {
