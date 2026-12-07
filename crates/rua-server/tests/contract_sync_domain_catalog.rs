@@ -3,6 +3,7 @@ use std::collections::BTreeSet;
 use rua_server::sync_domain_catalog::{
     build_apply_registry, build_export_registry, APPLY_DOMAIN_IDS, EXPORT_DOMAIN_IDS,
 };
+use rua_sync::usage_adapter::USAGE_DOMAIN;
 
 #[test]
 fn task_runtime_is_not_a_sync_domain() {
@@ -13,9 +14,11 @@ fn task_runtime_is_not_a_sync_domain() {
 }
 
 #[test]
-fn token_usage_is_device_local_and_not_a_sync_domain() {
-    assert!(!EXPORT_DOMAIN_IDS.contains(&"usage"));
-    assert!(!APPLY_DOMAIN_IDS.contains(&"usage"));
+fn token_usage_is_a_sync_domain() {
+    // Usage facts travel so one Device can report the whole network total; each
+    // record stays attributed to the Device that produced it.
+    assert!(EXPORT_DOMAIN_IDS.contains(&USAGE_DOMAIN));
+    assert!(APPLY_DOMAIN_IDS.contains(&USAGE_DOMAIN));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
