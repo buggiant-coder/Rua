@@ -940,6 +940,9 @@ async fn run_model_iteration_attempt(
             assign_model_output_identity(event, &model_call_id, &mut tool_call_ids_by_index);
         match &event {
             AgentEvent::Start { .. } => {}
+            // Internal model-phase boundary: consumed by the loop (Stream Idle
+            // in a later slice) and never forwarded to Console/channels.
+            AgentEvent::ModelStarted => {}
             AgentEvent::TextDelta { delta, metadata } => {
                 text.push_str(delta);
                 append_text_message(&mut text_messages, delta, metadata);

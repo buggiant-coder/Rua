@@ -1027,7 +1027,12 @@ impl ChatModel for OpenAiCompatibleChatModel {
             trace.add_duration("consumer_pause_ms", "max_consumer_pause_ms", yielded_at.elapsed());
 
             let byte_stream = match transport.post_stream_traced("/chat/completions", &body, &mut trace).await {
-                Ok(s) => s,
+                Ok(s) => {
+                    // Response headers are in: the model stream is established.
+                    // The next phase (Stream Idle) may only start timing here.
+                    yield Ok(AgentEvent::ModelStarted);
+                    s
+                }
                 Err(e) => {
                     key_selector.release(key_idx);
                     trace.error(&e, "http_request");

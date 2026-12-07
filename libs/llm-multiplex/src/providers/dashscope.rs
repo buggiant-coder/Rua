@@ -137,6 +137,9 @@ impl ChatModel for DashScopeChatModel {
 
     fn chat_stream(&self, mut request: ChatRequest) -> EventStream {
         self.apply_dashscope_adjustments(&mut request);
+        // DashScope streams through the OpenAI-compatible provider, which is
+        // where the internal `ModelStarted` boundary is emitted once response
+        // headers arrive. This wrapper adds no event of its own.
         self.inner.chat_stream(request)
     }
 
