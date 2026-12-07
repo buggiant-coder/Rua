@@ -188,6 +188,7 @@ async fn streaming_429_with_retry_after_pauses_limiter() {
                 identity: test_identity(),
                 retry_after: Some(Duration::from_secs(3)),
                 message: "rate limited".into(),
+                status: None,
             }),
         ])),
         limiter.clone(),
@@ -219,6 +220,7 @@ async fn first_chunk_429_with_retry_after_releases_and_pauses_limiter() {
             identity: test_identity(),
             retry_after: Some(Duration::from_secs(3)),
             message: "rate limited".into(),
+            status: None,
         })])),
         limiter.clone(),
     );
@@ -255,6 +257,7 @@ async fn streaming_429_without_retry_after_uses_default_pause() {
                 identity: test_identity(),
                 retry_after: None,
                 message: "rate limited".into(),
+                status: None,
             }),
         ])),
         limiter.clone(),

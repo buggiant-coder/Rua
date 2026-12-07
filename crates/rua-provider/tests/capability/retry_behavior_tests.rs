@@ -68,10 +68,12 @@ fn clone_error(error: &LlmError) -> LlmError {
             identity,
             retry_after,
             message,
+            status,
         } => LlmError::RateLimit {
             identity: identity.clone(),
             retry_after: *retry_after,
             message: message.clone(),
+            status: *status,
         },
         LlmError::Server {
             identity,
@@ -321,6 +323,7 @@ impl ChatModel for AlwaysRateLimitedModel {
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
         self.call_count.fetch_add(1, Ordering::SeqCst);
         Err(LlmError::RateLimit {
+            status: None,
             identity: test_identity("anthropic"),
             retry_after: Some(self.retry_after),
             message: "rate limited".into(),
@@ -332,6 +335,7 @@ impl ChatModel for AlwaysRateLimitedModel {
         let retry_after = self.retry_after;
         Box::pin(futures::stream::once(async move {
             Err(LlmError::RateLimit {
+                status: None,
                 identity: test_identity("anthropic"),
                 retry_after: Some(retry_after),
                 message: "rate limited".into(),

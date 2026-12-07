@@ -168,3 +168,44 @@ fn agent_event_code_and_metadata_survive_runner_and_chat_mapping() {
     assert_eq!(code.as_deref(), Some("model_connect_timeout"));
     assert_eq!(chat_metadata, metadata);
 }
+
+#[test]
+fn provider_rate_limit_code_and_flat_metadata_survive_chat_mapping() {
+    let metadata = json!({
+        "provider_id": "dashscope",
+        "model_id": "qwen-max",
+        "display_name": "DashScope",
+        "retry_after_ms": 5_000,
+    });
+    let session_id = rua_core::id::SessionId::new("session-1".to_string());
+    let runtime_events = react_agent::agent_event_to_runtime_events(
+        agent_types::AgentEvent::Error {
+            code: Some("provider_rate_limit".into()),
+            message: "model error: rate limited by provider DashScope/qwen-max".into(),
+            retryable: true,
+            metadata: metadata.clone(),
+        },
+        &session_id,
+    );
+
+    let chat_events = runtime_events
+        .into_iter()
+        .flat_map(|event| {
+            rua_server::services::console_chat::map_runtime_event_to_chat_events(
+                event, "chat-1", "agent-1",
+            )
+        })
+        .collect::<Vec<_>>();
+
+    let (code, chat_metadata) = chat_events
+        .into_iter()
+        .find_map(|event| match event {
+            ChatEvent::Error { code, metadata, .. } => Some((code, metadata)),
+            _ => None,
+        })
+        .expect("rate limit error must reach the chat event stream");
+
+    assert_eq!(code.as_deref(), Some("provider_rate_limit"));
+    assert_eq!(chat_metadata, metadata);
+    assert_eq!(chat_metadata["display_name"], "DashScope");
+}

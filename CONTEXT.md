@@ -122,7 +122,7 @@ Avoid calling all of these "request timeout" or "model timeout"; name the specif
 
 ## Model call error identity
 
-Details: a unified error-identity ADR is pending.
+Details: [ADR 0065](docs/adr/0065-call-identity.md) records the single call identity, family-based error codes, and flat metadata.
 
 | Term | Meaning and boundary |
 |---|---|

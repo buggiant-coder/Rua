@@ -65,6 +65,7 @@ fn make_request() -> ChatRequest {
 fn classifies_transient_provider_phases_as_retryable_without_output() {
     let retryable = [
         LlmError::RateLimit {
+            status: None,
             identity: identity(),
             retry_after: None,
             message: "slow down".into(),
@@ -135,6 +136,7 @@ fn classifies_owned_limits_and_permanent_failures_as_surface() {
 #[test]
 fn partial_output_always_surfaces_even_for_transient_errors() {
     let error = LlmError::RateLimit {
+        status: None,
         identity: identity(),
         retry_after: None,
         message: "slow down".into(),

@@ -1223,6 +1223,96 @@ async fn provider_timeout_error_uses_the_provider_http_timeout_code() {
     assert!(metadata.get("limit").is_none());
 }
 
+struct RateLimitErrorModel {
+    info: ModelInfo,
+    identity: CallIdentity,
+}
+
+#[async_trait]
+impl ChatModel for RateLimitErrorModel {
+    async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
+        unreachable!("stream-only test model")
+    }
+
+    fn chat_stream(&self, _request: ChatRequest) -> EventStream {
+        Box::pin(futures::stream::iter(vec![Err(LlmError::RateLimit {
+            identity: self.identity.clone(),
+            retry_after: Some(Duration::from_secs(5)),
+            message: "too many requests".into(),
+            status: Some(429),
+        })]))
+    }
+
+    fn model_info(&self) -> &ModelInfo {
+        &self.info
+    }
+}
+
+async fn rate_limit_error_event(identity: CallIdentity) -> (Option<String>, serde_json::Value) {
+    let agent = ReactAgent::builder(Arc::new(RateLimitErrorModel {
+        info: model_info("rate-limit-model"),
+        identity,
+    }))
+    .build();
+    let mut stream = agent.run_stream(vec![ModelDialogueItem::text(Role::User, "hi")]);
+
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        let terminal = event.is_terminal();
+        events.push(event);
+        if terminal {
+            break;
+        }
+    }
+
+    events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Error { code, metadata, .. } => Some((code.clone(), metadata.clone())),
+            _ => None,
+        })
+        .expect("rate limit must surface as a terminal AgentEvent::Error")
+}
+
+#[tokio::test]
+async fn rate_limit_for_a_model_call_carries_flat_identity_metadata() {
+    let (code, metadata) = rate_limit_error_event(CallIdentity::new(
+        "dashscope",
+        Some("qwen-max".into()),
+        Some("DashScope".into()),
+    ))
+    .await;
+
+    assert_eq!(code.as_deref(), Some("provider_rate_limit"));
+    assert_eq!(metadata["provider_id"], "dashscope");
+    assert_eq!(metadata["model_id"], "qwen-max");
+    assert_eq!(metadata["display_name"], "DashScope");
+    assert_eq!(metadata["status"], 429);
+    assert_eq!(metadata["retry_after_ms"], 5_000);
+    assert!(
+        metadata.get("identity").is_none(),
+        "identity must stay flat on the event metadata: {metadata:?}"
+    );
+}
+
+#[tokio::test]
+async fn provider_level_rate_limit_has_no_model_id() {
+    let (code, metadata) = rate_limit_error_event(CallIdentity::new(
+        "dashscope",
+        None,
+        Some("DashScope".into()),
+    ))
+    .await;
+
+    assert_eq!(code.as_deref(), Some("provider_rate_limit"));
+    assert_eq!(metadata["provider_id"], "dashscope");
+    assert_eq!(metadata["display_name"], "DashScope");
+    assert!(
+        metadata.get("model_id").is_none(),
+        "provider-level rate limits must not fabricate a model id: {metadata:?}"
+    );
+}
+
 #[tokio::test(start_paused = true)]
 async fn stream_idle_deadline_bounds_the_gap_after_model_started() {
     let config = ReactConfig {

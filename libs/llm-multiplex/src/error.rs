@@ -1,6 +1,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use agent_types::event::{error_code, ModelCallErrorMetadata};
+
 /// Which phase of a model call exhausted its deadline.
 ///
 /// The phase names the limit that actually fired; it must never be inferred
@@ -127,6 +129,9 @@ pub enum LlmError {
         identity: CallIdentity,
         retry_after: Option<Duration>,
         message: String,
+        /// HTTP status the provider actually returned, when one was observed
+        /// (429 or 529). Locally synthesized rate limits have no status.
+        status: Option<u16>,
     },
 
     #[error("provider server error for {identity}{status_suffix}: {message}", status_suffix = status.map(|value| format!(" (HTTP {value})")).unwrap_or_default())]
@@ -228,10 +233,91 @@ impl LlmError {
             .and_then(|identity| identity.display_name.as_deref())
     }
 
-    /// Retained during the identity unification; identical to
-    /// [`LlmError::provider_id`] and removed in the follow-up slice.
-    pub fn provider(&self) -> Option<&str> {
-        self.provider_id()
+    /// Stable, wire-facing error code for this failure family.
+    ///
+    /// This is the single source of truth for model-call error codes; callers
+    /// (including `react-agent`) must not re-derive them from the variant or
+    /// from the human-readable message.
+    pub fn code(&self) -> &'static str {
+        match self {
+            LlmError::Deadline(deadline) => deadline_code(deadline.kind),
+            LlmError::ProviderTimeout { .. } => error_code::PROVIDER_HTTP_TIMEOUT,
+            LlmError::Auth { .. } => error_code::PROVIDER_AUTH,
+            LlmError::RateLimit { .. } => error_code::PROVIDER_RATE_LIMIT,
+            LlmError::Server { .. } => error_code::PROVIDER_SERVER_ERROR,
+            LlmError::Connection { .. } => error_code::PROVIDER_CONNECTION,
+            LlmError::InvalidResponse { .. } => error_code::PROVIDER_INVALID_RESPONSE,
+            LlmError::ModelNotFound { .. } => error_code::MODEL_NOT_FOUND,
+            LlmError::Unknown { .. } => error_code::PROVIDER_UNKNOWN,
+            LlmError::Config { .. } => error_code::CONFIG_ERROR,
+            LlmError::Cancelled => error_code::CANCELLED,
+        }
+    }
+
+    /// Structured metadata for [`LlmError::code`].
+    ///
+    /// Identity fields are flat (`provider_id` / `model_id` / `display_name`);
+    /// variant-specific values live in `extra` (`status` for auth/server,
+    /// `retry_after_ms` for rate limits). Deadline metadata keeps the ADR-0064
+    /// keys and units unchanged.
+    pub fn metadata(&self) -> ModelCallErrorMetadata {
+        let mut metadata = ModelCallErrorMetadata::default();
+        if let Some(identity) = self.identity() {
+            metadata.provider_id = non_empty(&identity.provider_id);
+            metadata.model_id = identity.model_id.as_deref().and_then(non_empty);
+            metadata.display_name = identity.display_name.as_deref().and_then(non_empty);
+        }
+
+        match self {
+            LlmError::Deadline(deadline) => {
+                metadata.deadline_kind = Some(deadline.kind.as_str().to_string());
+                metadata.limit = Some(duration_millis(deadline.limit));
+                metadata.elapsed = Some(duration_millis(deadline.elapsed));
+                metadata.attempt = deadline.attempt;
+            }
+            LlmError::Auth { status, .. } | LlmError::Server { status, .. } => {
+                if let Some(status) = status {
+                    metadata
+                        .extra
+                        .insert("status".into(), serde_json::Value::from(*status));
+                }
+            }
+            LlmError::RateLimit {
+                retry_after,
+                status,
+                ..
+            } => {
+                if let Some(status) = status {
+                    metadata
+                        .extra
+                        .insert("status".into(), serde_json::Value::from(*status));
+                }
+                if let Some(retry_after) = retry_after {
+                    metadata.extra.insert(
+                        "retry_after_ms".into(),
+                        serde_json::Value::from(duration_millis(*retry_after)),
+                    );
+                }
+            }
+            // Identity-only variants keep typed identity fields and nothing else.
+            LlmError::ProviderTimeout { .. }
+            | LlmError::Connection { .. }
+            | LlmError::InvalidResponse { .. }
+            | LlmError::ModelNotFound { .. }
+            | LlmError::Unknown { .. } => {}
+            // Identity-less variants have no metadata; the event serialises `Null`.
+            LlmError::Config { .. } | LlmError::Cancelled => {}
+        }
+
+        metadata
+    }
+
+    /// Convenience wrapper: `self.metadata().into_value()`.
+    ///
+    /// Never assemble metadata keys by hand at the call site; this keeps the
+    /// event contract single-sourced on [`LlmError::metadata`].
+    pub fn details_json(&self) -> serde_json::Value {
+        self.metadata().into_value()
     }
 
     /// The only public constructor for [`LlmError::ModelNotFound`]. A
@@ -296,6 +382,7 @@ impl LlmError {
                     identity: identity.clone(),
                     retry_after,
                     message: Self::safe_error_message(body),
+                    status: Some(429),
                 }
             }
             408 => LlmError::ProviderTimeout {
@@ -310,6 +397,7 @@ impl LlmError {
                     identity: identity.clone(),
                     retry_after,
                     message: Self::safe_error_message(body),
+                    status: Some(529),
                 }
             }
             s if (500..600).contains(&s) => LlmError::Server {
@@ -397,6 +485,31 @@ impl LlmError {
         });
         token.replace(trimmed, replacement)
     }
+}
+
+/// Single mapping from a fired deadline phase to its stable error code.
+fn deadline_code(kind: DeadlineKind) -> &'static str {
+    match kind {
+        DeadlineKind::Connect => error_code::MODEL_CONNECT_TIMEOUT,
+        DeadlineKind::FirstResponse => error_code::MODEL_FIRST_RESPONSE_TIMEOUT,
+        DeadlineKind::StreamIdle => error_code::MODEL_STREAM_IDLE,
+        DeadlineKind::Request => error_code::MODEL_REQUEST_TIMEOUT,
+        DeadlineKind::RetryBudget => error_code::MODEL_RETRY_BUDGET_EXCEEDED,
+        DeadlineKind::Acquire => error_code::MODEL_ACQUIRE_TIMEOUT,
+        DeadlineKind::Probe => error_code::MODEL_PROBE_TIMEOUT,
+    }
+}
+
+fn non_empty(value: &str) -> Option<String> {
+    if value.is_empty() {
+        None
+    } else {
+        Some(value.to_string())
+    }
+}
+
+fn duration_millis(duration: Duration) -> u64 {
+    duration.as_millis().min(u128::from(u64::MAX)) as u64
 }
 
 pub(crate) fn is_retryable_provider_error(code: Option<&str>, message: &str) -> bool {
