@@ -625,7 +625,6 @@ fn load_provider_creds(secret_dir: &Path, provider_id: &str) -> Result<ProviderC
     }
     let path = secret_dir
         .join("providers")
-        .join("providers")
         .join(format!("{provider_id}.json"));
     let content = std::fs::read_to_string(&path).map_err(|e| RuaError::Config {
         message: format!("failed to read provider config {}: {e}", path.display()),

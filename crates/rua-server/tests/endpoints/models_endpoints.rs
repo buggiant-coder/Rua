@@ -33,7 +33,6 @@ fn seed_provider(tmp: &TempDir, body: Value) {
     let dir = tmp
         .path()
         .join("secret")
-        .join("providers")
         .join("providers");
     std::fs::create_dir_all(&dir).expect("create providers dir");
     let id = body["id"].as_str().expect("provider id");
@@ -320,7 +319,7 @@ async fn delete_model_removes_model_from_provider() {
     );
     assert!(model_ids.contains(&"gpt-4o"), "other model should remain");
 
-    let config_path = tmp.path().join("secret/providers/providers/openai.json");
+    let config_path = tmp.path().join("secret/providers/openai.json");
     let on_disk: Value =
         serde_json::from_str(&std::fs::read_to_string(&config_path).unwrap()).unwrap();
     let disk_ids: Vec<&str> = on_disk["models"]

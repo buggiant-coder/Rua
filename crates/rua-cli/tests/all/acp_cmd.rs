@@ -56,7 +56,7 @@ fn write_agent_with_model(workspace: &std::path::Path, agent_id: &str) {
 }
 
 fn write_provider_config(secret_dir: &std::path::Path, base_url: &str) {
-    let providers_dir = secret_dir.join("providers").join("providers");
+    let providers_dir = secret_dir.join("providers");
     std::fs::create_dir_all(&providers_dir).expect("provider dir");
     std::fs::write(
         providers_dir.join("acp-test-provider.json"),

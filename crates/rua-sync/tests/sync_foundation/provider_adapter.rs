@@ -20,7 +20,6 @@ fn hlc(wall_ms: u64) -> HlcTimestamp {
 fn provider_path(secret_dir: &std::path::Path, provider_id: &str) -> std::path::PathBuf {
     secret_dir
         .join("providers")
-        .join("providers")
         .join(format!("{provider_id}.json"))
 }
 

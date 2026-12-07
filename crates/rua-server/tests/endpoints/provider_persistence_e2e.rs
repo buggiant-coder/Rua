@@ -34,7 +34,6 @@ fn seed_provider(tmp: &TempDir, body: Value) {
     let dir = tmp
         .path()
         .join("secret")
-        .join("providers")
         .join("providers");
     std::fs::create_dir_all(&dir).expect("create providers dir");
     let id = body["id"].as_str().expect("provider id");
@@ -122,7 +121,7 @@ fn list_model_ids_for_provider(list_body: &Value, provider_id: &str) -> Vec<Stri
 fn assert_provider_tombstone_on_disk(tmp: &TempDir, provider_id: &str, canary_key: &str) {
     let path = tmp
         .path()
-        .join("secret/providers/providers")
+        .join("secret/providers")
         .join(format!("{provider_id}.json"));
     let text = std::fs::read_to_string(&path)
         .unwrap_or_else(|err| panic!("expected delete tombstone at {}: {err}", path.display()));
@@ -353,7 +352,7 @@ async fn update_provider_config_persists_to_disk() {
         .expect("send PUT");
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let path = tmp.path().join("secret/providers/providers/openai.json");
+    let path = tmp.path().join("secret/providers/openai.json");
     let on_disk: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("parse");
     assert_eq!(on_disk["name"], "OpenAI (renamed)");
@@ -384,7 +383,7 @@ async fn dashscope_update_persists_responses_protocol_and_dedicated_base_url() {
         .expect("send PUT");
     assert_eq!(resp.status(), StatusCode::OK);
 
-    let path = tmp.path().join("secret/providers/providers/dashscope.json");
+    let path = tmp.path().join("secret/providers/dashscope.json");
     let on_disk: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("parse");
     assert_eq!(on_disk["base_url"], dedicated_base_url);
@@ -452,7 +451,7 @@ async fn multimodal_probe_result_persists_to_disk() {
         .await
         .expect("update provider config");
 
-    let path = tmp.path().join("secret/providers/providers/openai.json");
+    let path = tmp.path().join("secret/providers/openai.json");
     let on_disk: Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read")).expect("parse");
     let model = on_disk["models"]
@@ -497,7 +496,7 @@ async fn failed_multimodal_probe_preserves_capabilities_and_returns_detail() {
     config["models"][0]["supports_multimodal"] = json!(true);
     config["models"][0]["probe_source"] = json!("configured");
     seed_provider(&tmp, config);
-    let path = tmp.path().join("secret/providers/providers/openai.json");
+    let path = tmp.path().join("secret/providers/openai.json");
     let app = build_app(&tmp);
     let before = std::fs::read(&path).unwrap();
     let response = app

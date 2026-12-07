@@ -73,7 +73,7 @@ async fn setup_manager(
     models: Vec<ProviderModelEntry>,
 ) -> ProviderManager {
     let secret_dir = tmp.path();
-    let providers_dir = secret_dir.join("providers").join("providers");
+    let providers_dir = secret_dir.join("providers");
     tokio::fs::create_dir_all(&providers_dir).await.unwrap();
 
     let config = make_provider_config(provider_id, models);
@@ -249,7 +249,7 @@ async fn setup_manager_with_mock_provider(
     model_id: &str,
 ) -> ProviderManager {
     let secret_dir = tmp.path();
-    let providers_dir = secret_dir.join("providers").join("providers");
+    let providers_dir = secret_dir.join("providers");
     tokio::fs::create_dir_all(&providers_dir).await.unwrap();
 
     let config = make_provider_config(provider_id, vec![make_model_entry(model_id, None)]);

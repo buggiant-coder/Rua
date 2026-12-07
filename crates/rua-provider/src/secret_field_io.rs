@@ -19,6 +19,10 @@ pub const PROVIDER_RECORD_FIELD: &str = "_rua_record";
 pub const PROVIDER_RECORD_KIND_UPSERT: &str = "upsert";
 pub const PROVIDER_RECORD_KIND_DELETE: &str = "delete";
 
+/// Reserved file in the providers directory; it is the active default model,
+/// not a provider record, so directory scans must skip it.
+const DEFAULT_MODEL_FILE_STEM: &str = "default_model";
+
 /// Version committed together with the stored value. `device_id` is `None` for
 /// a locally assigned version (the sync adapter stamps its device when it
 /// publishes); received versions keep their device id, so re-exporting them
@@ -103,7 +107,7 @@ impl ProviderStore {
     pub(crate) fn for_secret_dir(secret_dir: impl Into<PathBuf>, key: Option<[u8; 32]>) -> Self {
         let secret_dir = secret_dir.into();
         Self {
-            providers_dir: secret_dir.join("providers").join("providers"),
+            providers_dir: secret_dir.join("providers"),
             default_model_path: Some(secret_dir.join("providers").join("default_model.json")),
             key,
         }
@@ -149,6 +153,9 @@ impl ProviderStore {
             let Some(provider_id) = path.file_stem().and_then(|stem| stem.to_str()) else {
                 continue;
             };
+            if provider_id == DEFAULT_MODEL_FILE_STEM {
+                continue;
+            }
             match self.read_sync(provider_id) {
                 Ok(Some(config)) => configs.push(config),
                 Ok(None) => {}
@@ -290,8 +297,11 @@ impl ProviderStore {
             .flatten()
             .filter_map(|entry| {
                 let path = entry.path();
-                (path.extension()? == "json")
-                    .then(|| path.file_stem()?.to_str().map(str::to_string))?
+                if path.extension()? != "json" {
+                    return None;
+                }
+                let provider_id = path.file_stem()?.to_str()?;
+                (provider_id != DEFAULT_MODEL_FILE_STEM).then(|| provider_id.to_string())
             })
             .collect();
         provider_ids.sort();

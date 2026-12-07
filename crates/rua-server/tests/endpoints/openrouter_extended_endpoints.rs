@@ -35,7 +35,6 @@ fn seed_openrouter_provider(tmp: &TempDir, base_url: &str) {
     let dir = tmp
         .path()
         .join("secret")
-        .join("providers")
         .join("providers");
     std::fs::create_dir_all(&dir).expect("create providers dir");
     std::fs::write(

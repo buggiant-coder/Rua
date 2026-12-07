@@ -70,7 +70,7 @@ async fn seed_portable_state(tmp: &TempDir) {
     std::fs::create_dir_all(chats.join("prompt-state")).expect("seed prompt-state dir");
     std::fs::create_dir_all(root.join("prompt_library")).expect("seed prompt library");
     std::fs::create_dir_all(root.join("sync")).expect("seed sync dir");
-    std::fs::create_dir_all(root.join("secret/providers/providers")).expect("seed providers dir");
+    std::fs::create_dir_all(root.join("secret/providers")).expect("seed providers dir");
 
     std::fs::write(
         root.join("config.json"),
@@ -367,7 +367,7 @@ async fn seed_encrypted_secret_state(state: &AppState) {
     let provider_raw = std::fs::read_to_string(
         state
             .secret_dir
-            .join("providers/providers/full-export-provider.json"),
+            .join("providers/full-export-provider.json"),
     )
     .expect("read encrypted provider");
     assert!(

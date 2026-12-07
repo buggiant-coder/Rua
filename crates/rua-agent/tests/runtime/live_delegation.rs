@@ -129,7 +129,7 @@ fn provider_config() -> ProviderConfig {
         .collect();
     let key: [u8; 32] = key.try_into().expect("32-byte key");
     let mut value: Value = serde_json::from_slice(
-        &std::fs::read(root.join("providers/providers/dashscope.json"))
+        &std::fs::read(root.join("providers/dashscope.json"))
             .expect("read DashScope config"),
     )
     .expect("provider JSON");
