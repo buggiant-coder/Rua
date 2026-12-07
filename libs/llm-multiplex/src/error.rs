@@ -71,11 +71,23 @@ impl CallIdentity {
     }
 }
 
+impl CallIdentity {
+    /// Human-facing provider label. Falls back to the stable id when the
+    /// producer did not know a display name.
+    pub fn provider_label(&self) -> &str {
+        self.display_name
+            .as_deref()
+            .unwrap_or(self.provider_id.as_str())
+    }
+}
+
 impl fmt::Display for CallIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let label = self.provider_label();
         match &self.model_id {
-            Some(model_id) => write!(f, "{}/{}", self.provider_id, model_id),
-            None => f.write_str(&self.provider_id),
+            Some(model_id) if label.is_empty() => f.write_str(model_id),
+            Some(model_id) => write!(f, "{}/{}", label, model_id),
+            None => f.write_str(label),
         }
     }
 }
@@ -103,23 +115,23 @@ impl fmt::Display for DeadlineExceeded {
 
 #[derive(thiserror::Error, Debug)]
 pub enum LlmError {
-    #[error("auth failed for provider {provider}{status_suffix}: {message}", status_suffix = status.map(|value| format!(" (HTTP {value})")).unwrap_or_default())]
+    #[error("auth failed for provider {identity}{status_suffix}: {message}", status_suffix = status.map(|value| format!(" (HTTP {value})")).unwrap_or_default())]
     Auth {
-        provider: String,
+        identity: CallIdentity,
         status: Option<u16>,
         message: String,
     },
 
-    #[error("rate limited by provider {provider}")]
+    #[error("rate limited by provider {identity}")]
     RateLimit {
-        provider: String,
+        identity: CallIdentity,
         retry_after: Option<Duration>,
         message: String,
     },
 
-    #[error("provider server error {status:?}: {message}")]
+    #[error("provider server error for {identity}{status_suffix}: {message}", status_suffix = status.map(|value| format!(" (HTTP {value})")).unwrap_or_default())]
     Server {
-        provider: String,
+        identity: CallIdentity,
         status: Option<u16>,
         message: String,
     },
@@ -135,14 +147,20 @@ pub enum LlmError {
         message: String,
     },
 
-    #[error("connection error: {message}")]
-    Connection { provider: String, message: String },
+    #[error("connection error for {identity}: {message}")]
+    Connection {
+        identity: CallIdentity,
+        message: String,
+    },
 
-    #[error("invalid provider response: {message}")]
-    InvalidResponse { provider: String, message: String },
+    #[error("invalid provider response from {identity}: {message}")]
+    InvalidResponse {
+        identity: CallIdentity,
+        message: String,
+    },
 
-    #[error("model {model} not found in provider {provider}")]
-    ModelNotFound { provider: String, model: String },
+    #[error("model not found for provider {identity}")]
+    ModelNotFound { identity: CallIdentity },
 
     #[error("request cancelled")]
     Cancelled,
@@ -150,8 +168,11 @@ pub enum LlmError {
     #[error("configuration error: {message}")]
     Config { message: String },
 
-    #[error("unknown provider error: {message}")]
-    Unknown { provider: String, message: String },
+    #[error("unknown provider error from {identity}: {message}")]
+    Unknown {
+        identity: CallIdentity,
+        message: String,
+    },
 }
 
 impl LlmError {
@@ -177,25 +198,22 @@ impl LlmError {
     pub fn identity(&self) -> Option<&CallIdentity> {
         match self {
             LlmError::Deadline(deadline) => Some(&deadline.identity),
-            LlmError::ProviderTimeout { identity, .. } => Some(identity),
-            _ => None,
+            LlmError::Auth { identity, .. }
+            | LlmError::RateLimit { identity, .. }
+            | LlmError::Server { identity, .. }
+            | LlmError::ProviderTimeout { identity, .. }
+            | LlmError::Connection { identity, .. }
+            | LlmError::InvalidResponse { identity, .. }
+            | LlmError::ModelNotFound { identity }
+            | LlmError::Unknown { identity, .. } => Some(identity),
+            LlmError::Cancelled | LlmError::Config { .. } => None,
         }
     }
 
     /// Stable provider id, when the error is attributed to one.
     pub fn provider_id(&self) -> Option<&str> {
-        match self {
-            LlmError::Deadline(deadline) => Some(deadline.identity.provider_id.as_str()),
-            LlmError::ProviderTimeout { identity, .. } => Some(identity.provider_id.as_str()),
-            LlmError::Auth { provider, .. }
-            | LlmError::RateLimit { provider, .. }
-            | LlmError::Server { provider, .. }
-            | LlmError::Connection { provider, .. }
-            | LlmError::InvalidResponse { provider, .. }
-            | LlmError::ModelNotFound { provider, .. }
-            | LlmError::Unknown { provider, .. } => Some(provider),
-            LlmError::Cancelled | LlmError::Config { .. } => None,
-        }
+        self.identity()
+            .map(|identity| identity.provider_id.as_str())
     }
 
     /// Concrete model id, or `None` for provider-level operations.
@@ -210,10 +228,27 @@ impl LlmError {
             .and_then(|identity| identity.display_name.as_deref())
     }
 
-    /// Retained for the variants that still carry a bare `provider` string;
-    /// identical to [`LlmError::provider_id`] and removed once they migrate.
+    /// Retained during the identity unification; identical to
+    /// [`LlmError::provider_id`] and removed in the follow-up slice.
     pub fn provider(&self) -> Option<&str> {
         self.provider_id()
+    }
+
+    /// The only public constructor for [`LlmError::ModelNotFound`]. A
+    /// model-not-found error always carries a concrete model id; provider-level
+    /// 404s must use [`LlmError::Unknown`] instead.
+    pub fn model_not_found(
+        provider_id: impl Into<String>,
+        model_id: impl Into<String>,
+        display_name: Option<String>,
+    ) -> Self {
+        LlmError::ModelNotFound {
+            identity: CallIdentity {
+                provider_id: provider_id.into(),
+                model_id: Some(model_id.into()),
+                display_name,
+            },
+        }
     }
 
     pub fn parse_retry_after_header(value: &str) -> Option<Duration> {
@@ -225,20 +260,27 @@ impl LlmError {
     }
 
     pub fn from_http_status(
-        provider: &str,
+        identity: &CallIdentity,
         status: u16,
         body: &str,
         retry_after_header: Option<&str>,
     ) -> Self {
         match status {
             401 | 403 => LlmError::Auth {
-                provider: provider.to_string(),
+                identity: identity.clone(),
                 status: Some(status),
                 message: Self::safe_error_message(body),
             },
-            404 => LlmError::ModelNotFound {
-                provider: provider.to_string(),
-                model: String::new(),
+            // A model-bound call reports a missing model; a provider-level
+            // 404 has no model to name and must not fabricate one.
+            404 => match identity.model_id {
+                Some(_) => LlmError::ModelNotFound {
+                    identity: identity.clone(),
+                },
+                None => LlmError::Unknown {
+                    identity: identity.clone(),
+                    message: format!("HTTP 404: {}", Self::safe_error_message(body)),
+                },
             },
             429 => {
                 let retry_after = retry_after_header
@@ -251,35 +293,32 @@ impl LlmError {
                             .map(Duration::from_secs_f64)
                     });
                 LlmError::RateLimit {
-                    provider: provider.to_string(),
+                    identity: identity.clone(),
                     retry_after,
                     message: Self::safe_error_message(body),
                 }
             }
             408 => LlmError::ProviderTimeout {
-                // The model id is attached by the request-scoped caller once the
-                // HTTP status is observed (feat-9); at classification time this
-                // is a provider-level observation, so `model_id` stays `None`.
-                // Status classification must not fabricate a local deadline or
-                // elapsed time.
-                identity: CallIdentity::new(provider, None, None),
+                // Status classification is a remote observation; the caller
+                // decides whether a concrete model belongs to this identity.
+                identity: identity.clone(),
                 message: Self::safe_error_message(body),
             },
             529 => {
                 let retry_after = retry_after_header.and_then(Self::parse_retry_after_header);
                 LlmError::RateLimit {
-                    provider: provider.to_string(),
+                    identity: identity.clone(),
                     retry_after,
                     message: Self::safe_error_message(body),
                 }
             }
             s if (500..600).contains(&s) => LlmError::Server {
-                provider: provider.to_string(),
+                identity: identity.clone(),
                 status: Some(status),
                 message: Self::safe_error_message(body),
             },
             _ => LlmError::Unknown {
-                provider: provider.to_string(),
+                identity: identity.clone(),
                 message: format!("HTTP {status}: {}", Self::safe_error_message(body)),
             },
         }

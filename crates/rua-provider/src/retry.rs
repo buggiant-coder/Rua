@@ -377,7 +377,14 @@ impl Stream for RetryStream {
                         } = old
                         {
                             let error = LlmError::Connection {
-                                provider: inner.model_info().id.clone(),
+                                // This wrapper only knows the model; the
+                                // provider id is filled by the adapter that
+                                // produced the call.
+                                identity: CallIdentity {
+                                    provider_id: String::new(),
+                                    model_id: Some(inner.model_info().id.clone()),
+                                    display_name: None,
+                                },
                                 message: "stream closed before terminal End/Error event"
                                     .to_string(),
                             };
@@ -531,7 +538,11 @@ impl ChatModel for RetryChatModel {
         }
 
         Err(last_error.unwrap_or_else(|| LlmError::Unknown {
-            provider: "retry".into(),
+            identity: CallIdentity {
+                provider_id: "retry".into(),
+                model_id: None,
+                display_name: None,
+            },
             message: "retry exhausted without error".into(),
         }))
     }

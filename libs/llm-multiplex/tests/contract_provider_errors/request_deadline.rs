@@ -121,7 +121,7 @@ async fn provider_http_408_is_provider_timeout_with_model_identity() {
                 CallIdentity {
                     provider_id: "fake-openai".into(),
                     model_id: Some("gpt-test".into()),
-                    display_name: None,
+                    display_name: Some("Fake OpenAI".into()),
                 }
             );
             assert_eq!(message, "upstream timed out");

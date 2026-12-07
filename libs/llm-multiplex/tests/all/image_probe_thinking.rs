@@ -4,7 +4,7 @@ use agent_types::{
     ChatRequest, ChatResponse, ContentPart, FinishReason, ModelDialogueItem, Role, TokenUsage,
 };
 use async_trait::async_trait;
-use llm_multiplex::error::LlmError;
+use llm_multiplex::error::{CallIdentity, LlmError};
 use llm_multiplex::probing::{MultimodalProber, ProbeConfig};
 use llm_multiplex::traits::{ChatModel, EventStream, ModelInfo};
 
@@ -29,7 +29,11 @@ impl ChatModel for ThinkingStubModel {
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
         if self.fail_request {
             return Err(LlmError::Unknown {
-                provider: "stub".into(),
+                identity: CallIdentity {
+                    provider_id: "stub".into(),
+                    model_id: Some("stub-model".into()),
+                    display_name: None,
+                },
                 message: "upstream rejected image request".into(),
             });
         }
@@ -61,7 +65,18 @@ impl ChatModel for ThinkingStubModel {
     }
 
     fn model_info(&self) -> &ModelInfo {
-        unimplemented!()
+        static INFO: std::sync::OnceLock<ModelInfo> = std::sync::OnceLock::new();
+        INFO.get_or_init(|| ModelInfo {
+            id: "stub-model".into(),
+            name: "Stub model".into(),
+            context_window: None,
+            max_output_tokens: None,
+            supports_multimodal: None,
+            supports_image: None,
+            supports_video: None,
+            probe_source: None,
+            generate_kwargs: serde_json::Map::new(),
+        })
     }
 }
 

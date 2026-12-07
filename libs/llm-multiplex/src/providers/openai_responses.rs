@@ -15,7 +15,7 @@ use agent_types::{
     TokenUsage, ToolCall,
 };
 
-use crate::error::{is_retryable_provider_error, LlmError};
+use crate::error::{is_retryable_provider_error, CallIdentity, LlmError};
 use crate::key_selector::KeySelector;
 use crate::providers::openai_compatible::{OpenAiCompatibleConfig, OpenAiCompatibleProvider};
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
@@ -55,6 +55,7 @@ impl OpenAiResponsesProvider {
 
         let transports: Vec<Arc<HttpTransport>> = if effective_keys.is_empty() {
             let tc = TransportConfig::new(&config.base_url, &config.provider_id)
+                .with_display_name(config.provider_name.clone())
                 .with_headers_from_map(&config.headers);
             vec![Arc::new(HttpTransport::new(tc)?)]
         } else {
@@ -62,6 +63,7 @@ impl OpenAiResponsesProvider {
                 .iter()
                 .map(|key| {
                     let tc = TransportConfig::new(&config.base_url, &config.provider_id)
+                        .with_display_name(config.provider_name.clone())
                         .with_api_key(key.clone())
                         .with_headers_from_map(&config.headers);
                     HttpTransport::new(tc).map(Arc::new)
@@ -857,7 +859,11 @@ impl ChatModel for OpenAiResponsesChatModel {
         };
         let value: serde_json::Value =
             serde_json::from_str(&response_body).map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: CallIdentity::new(
+                    self.config.provider_id.clone(),
+                    Some(model_id.clone()),
+                    Some(self.config.provider_name.clone()),
+                ),
                 message: format!("failed to parse Responses API response: {e}"),
             })?;
         crate::debug_capture::record_provider_response(
@@ -911,6 +917,11 @@ impl ChatModel for OpenAiResponsesChatModel {
         let key_selector = self.key_selector.clone();
         let provider_id = self.config.provider_id.clone();
         let model = request.model.clone();
+        let identity = CallIdentity {
+            provider_id: provider_id.clone(),
+            model_id: model.clone(),
+            display_name: Some(self.config.provider_name.clone()),
+        };
         let run_id = uuid::Uuid::new_v4().to_string();
         let capture_metadata =
             crate::debug_capture::CaptureTarget::from_metadata(&request.metadata)
@@ -928,7 +939,12 @@ impl ChatModel for OpenAiResponsesChatModel {
             let mut full_input_sha256 = String::new();
             let byte_stream = loop {
                 match transport
-                    .post_stream_traced("/responses", &body, &mut trace)
+                    .post_stream_traced_with_model(
+                        "/responses",
+                        &body,
+                        identity.model_id.as_deref(),
+                        &mut trace,
+                    )
                     .await
                 {
                     Ok(stream) => break stream,
@@ -963,7 +979,12 @@ impl ChatModel for OpenAiResponsesChatModel {
                         trace.set("responses_full_fallback_built", true);
                         trace.record_request(&provider_id, "/responses", &fallback_body);
                         match transport
-                            .post_stream_traced("/responses", &fallback_body, &mut trace)
+                            .post_stream_traced_with_model(
+                                "/responses",
+                                &fallback_body,
+                                identity.model_id.as_deref(),
+                                &mut trace,
+                            )
                             .await
                         {
                             Ok(stream) => {
@@ -1100,9 +1121,10 @@ impl ChatModel for OpenAiResponsesChatModel {
                                             &fallback_body,
                                         );
                                         match transport
-                                            .post_stream_traced(
+                                            .post_stream_traced_with_model(
                                                 "/responses",
                                                 &fallback_body,
+                                                identity.model_id.as_deref(),
                                                 &mut trace,
                                             )
                                             .await
@@ -1208,7 +1230,7 @@ impl ChatModel for OpenAiResponsesChatModel {
             }
             if !completed {
                 let error = LlmError::Connection {
-                    provider: provider_id,
+                    identity: identity.clone(),
                     message: "Responses stream closed before response.completed/[DONE]".into(),
                 };
                 trace.error(&error, "stream_incomplete");

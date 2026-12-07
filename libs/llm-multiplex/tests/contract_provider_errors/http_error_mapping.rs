@@ -2,11 +2,28 @@ use std::time::Duration;
 
 use llm_multiplex::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 
+fn provider_identity(provider_id: &str) -> CallIdentity {
+    CallIdentity {
+        provider_id: provider_id.into(),
+        model_id: None,
+        display_name: None,
+    }
+}
+
+fn model_identity(provider_id: &str, model_id: &str) -> CallIdentity {
+    CallIdentity {
+        provider_id: provider_id.into(),
+        model_id: Some(model_id.into()),
+        display_name: None,
+    }
+}
+
 #[test]
 fn auth_errors_preserve_provider_status_and_are_not_retryable() {
     for status in [401, 403] {
+        let identity = provider_identity("dashscope");
         let err = LlmError::from_http_status(
-            "dashscope",
+            &identity,
             status,
             r#"{"error":{"message":"invalid api key"}}"#,
             None,
@@ -14,11 +31,11 @@ fn auth_errors_preserve_provider_status_and_are_not_retryable() {
 
         match &err {
             LlmError::Auth {
-                provider,
+                identity: actual_identity,
                 status: actual_status,
                 message,
             } => {
-                assert_eq!(provider, "dashscope");
+                assert_eq!(actual_identity, &identity);
                 assert_eq!(*actual_status, Some(status));
                 assert_eq!(message, "invalid api key");
             }
@@ -33,9 +50,44 @@ fn auth_errors_preserve_provider_status_and_are_not_retryable() {
 }
 
 #[test]
+fn auth_on_a_model_call_carries_the_model_id() {
+    let identity = model_identity("dashscope", "qwen-max");
+    let err = LlmError::from_http_status(
+        &identity,
+        401,
+        r#"{"error":{"message":"invalid api key"}}"#,
+        None,
+    );
+
+    match &err {
+        LlmError::Auth {
+            identity: actual_identity,
+            ..
+        } => assert_eq!(
+            actual_identity,
+            &CallIdentity {
+                provider_id: "dashscope".into(),
+                model_id: Some("qwen-max".into()),
+                display_name: None,
+            }
+        ),
+        other => panic!("expected Auth, got {other:?}"),
+    }
+    assert_eq!(err.model_id(), Some("qwen-max"));
+    assert_eq!(err.provider_id(), Some("dashscope"));
+    // `provider()` stays during the unification and must agree for every
+    // identity-bearing variant.
+    assert_eq!(err.provider(), err.provider_id());
+    assert_eq!(
+        err.to_string(),
+        "auth failed for provider dashscope/qwen-max (HTTP 401): invalid api key"
+    );
+}
+
+#[test]
 fn rate_limit_uses_retry_after_header_before_body() {
     let err = LlmError::from_http_status(
-        "openai-compatible",
+        &provider_identity("openai-compatible"),
         429,
         r#"{"retry_after":60,"error":{"message":"too many requests"}}"#,
         Some("5"),
@@ -43,11 +95,11 @@ fn rate_limit_uses_retry_after_header_before_body() {
 
     match &err {
         LlmError::RateLimit {
-            provider,
+            identity,
             retry_after,
             message,
         } => {
-            assert_eq!(provider, "openai-compatible");
+            assert_eq!(identity, &provider_identity("openai-compatible"));
             assert_eq!(*retry_after, Some(Duration::from_secs(5)));
             assert_eq!(message, "too many requests");
         }
@@ -59,7 +111,7 @@ fn rate_limit_uses_retry_after_header_before_body() {
 #[test]
 fn rate_limit_accepts_decimal_retry_after_header() {
     let err = LlmError::from_http_status(
-        "openai-compatible",
+        &provider_identity("openai-compatible"),
         429,
         r#"{"error":{"message":"too many requests"}}"#,
         Some("5.0"),
@@ -84,7 +136,12 @@ fn retry_after_header_rejects_invalid_and_http_date_values() {
 
 #[test]
 fn rate_limit_falls_back_to_body_retry_after_when_header_is_absent() {
-    let err = LlmError::from_http_status("openai-compatible", 429, r#"{"retry_after":60}"#, None);
+    let err = LlmError::from_http_status(
+        &provider_identity("openai-compatible"),
+        429,
+        r#"{"retry_after":60}"#,
+        None,
+    );
 
     match &err {
         LlmError::RateLimit { retry_after, .. } => {
@@ -97,7 +154,7 @@ fn rate_limit_falls_back_to_body_retry_after_when_header_is_absent() {
 #[test]
 fn rate_limit_without_retry_after_keeps_retry_after_absent() {
     let err = LlmError::from_http_status(
-        "openai-compatible",
+        &provider_identity("openai-compatible"),
         429,
         r#"{"error":{"message":"too many"}}"#,
         None,
@@ -117,7 +174,8 @@ fn rate_limit_body_retry_after_rejects_negative_and_non_finite_values() {
         r#"{"retry_after":-1,"error":{"message":"too many"}}"#,
         r#"{"retry_after":1e309,"error":{"message":"too many"}}"#,
     ] {
-        let err = LlmError::from_http_status("openai-compatible", 429, body, None);
+        let err =
+            LlmError::from_http_status(&provider_identity("openai-compatible"), 429, body, None);
 
         match &err {
             LlmError::RateLimit { retry_after, .. } => {
@@ -134,7 +192,7 @@ fn rate_limit_body_retry_after_rejects_negative_and_non_finite_values() {
 #[test]
 fn anthropic_overload_status_is_retryable_rate_limit() {
     let err = LlmError::from_http_status(
-        "anthropic",
+        &provider_identity("anthropic"),
         529,
         r#"{"error":{"message":"overloaded"}}"#,
         Some("30"),
@@ -142,11 +200,11 @@ fn anthropic_overload_status_is_retryable_rate_limit() {
 
     match &err {
         LlmError::RateLimit {
-            provider,
+            identity,
             retry_after,
             message,
         } => {
-            assert_eq!(provider, "anthropic");
+            assert_eq!(identity, &provider_identity("anthropic"));
             assert_eq!(*retry_after, Some(Duration::from_secs(30)));
             assert_eq!(message, "overloaded");
         }
@@ -158,7 +216,7 @@ fn anthropic_overload_status_is_retryable_rate_limit() {
 #[test]
 fn anthropic_overload_without_retry_after_keeps_retry_after_absent() {
     let err = LlmError::from_http_status(
-        "anthropic",
+        &provider_identity("anthropic"),
         529,
         r#"{"error":{"message":"overloaded"}}"#,
         None,
@@ -176,8 +234,9 @@ fn anthropic_overload_without_retry_after_keeps_retry_after_absent() {
 #[test]
 fn server_errors_are_retryable_and_keep_status() {
     for status in [500, 502, 503, 504] {
+        let identity = model_identity("gemini", "gemini-2.5-pro");
         let err = LlmError::from_http_status(
-            "gemini",
+            &identity,
             status,
             r#"{"error":{"message":"provider unavailable"}}"#,
             None,
@@ -185,11 +244,11 @@ fn server_errors_are_retryable_and_keep_status() {
 
         match &err {
             LlmError::Server {
-                provider,
+                identity: actual_identity,
                 status: actual_status,
                 message,
             } => {
-                assert_eq!(provider, "gemini");
+                assert_eq!(actual_identity, &identity);
                 assert_eq!(*actual_status, Some(status));
                 assert_eq!(message, "provider unavailable");
             }
@@ -200,44 +259,73 @@ fn server_errors_are_retryable_and_keep_status() {
 }
 
 #[test]
-fn non_retryable_http_statuses_use_stable_error_kinds() {
+fn not_found_on_a_model_call_is_model_not_found() {
+    let identity = model_identity("dashscope", "qwen-max");
     let not_found = LlmError::from_http_status(
-        "dashscope",
+        &identity,
         404,
         r#"{"error":{"message":"model not found"}}"#,
         None,
     );
-    assert!(matches!(
-        not_found,
-        LlmError::ModelNotFound {
-            ref provider,
-            ref model
-        } if provider == "dashscope" && model.is_empty()
-    ));
-    assert!(!not_found.is_retryable());
 
+    match &not_found {
+        LlmError::ModelNotFound {
+            identity: actual_identity,
+        } => {
+            assert_eq!(actual_identity, &identity);
+            assert_eq!(actual_identity.model_id.as_deref(), Some("qwen-max"));
+        }
+        other => panic!("expected ModelNotFound, got {other:?}"),
+    }
+    assert_eq!(not_found.model_id(), Some("qwen-max"));
+    assert!(!not_found.is_retryable());
+}
+
+#[test]
+fn not_found_without_a_model_is_unknown_and_fabricates_nothing() {
+    let not_found = LlmError::from_http_status(
+        &provider_identity("dashscope"),
+        404,
+        r#"{"error":{"message":"model not found"}}"#,
+        None,
+    );
+
+    match &not_found {
+        LlmError::Unknown { identity, message } => {
+            assert_eq!(identity.model_id, None);
+            assert_eq!(identity.provider_id, "dashscope");
+            assert_eq!(message, "HTTP 404: model not found");
+        }
+        other => panic!("expected provider-level Unknown, got {other:?}"),
+    }
+    assert_eq!(not_found.model_id(), None);
+    assert!(!not_found.is_retryable());
+}
+
+#[test]
+fn non_retryable_http_statuses_use_stable_error_kinds() {
     let bad_request = LlmError::from_http_status(
-        "dashscope",
+        &provider_identity("dashscope"),
         400,
         r#"{"error":{"message":"bad request"}}"#,
         None,
     );
-    assert!(matches!(
-        bad_request,
-        LlmError::Unknown {
-            ref provider,
-            ref message
-        } if provider == "dashscope" && message == "HTTP 400: bad request"
-    ));
+    match &bad_request {
+        LlmError::Unknown { identity, message } => {
+            assert_eq!(identity, &provider_identity("dashscope"));
+            assert_eq!(message, "HTTP 400: bad request");
+        }
+        other => panic!("expected Unknown, got {other:?}"),
+    }
     assert!(!bad_request.is_retryable());
 }
 
 #[test]
 fn provider_http_408_is_retryable_provider_timeout() {
-    let err = LlmError::from_http_status("openai-compatible", 408, "", None);
+    let err = LlmError::from_http_status(&provider_identity("openai-compatible"), 408, "", None);
 
     match &err {
-        // HTTP 408 is a provider-level observation: no model is known at
+        // HTTP 408 is classified from status alone: no model is known at
         // classification time, so the identity must not fabricate one.
         LlmError::ProviderTimeout { identity, .. } => assert_eq!(
             identity,
@@ -253,20 +341,47 @@ fn provider_http_408_is_retryable_provider_timeout() {
 }
 
 #[test]
+fn model_not_found_constructor_always_carries_a_model() {
+    let err = LlmError::model_not_found("deepseek", "deepseek-chat", Some("DeepSeek".into()));
+
+    match &err {
+        LlmError::ModelNotFound { identity } => {
+            assert_eq!(
+                identity,
+                &CallIdentity {
+                    provider_id: "deepseek".into(),
+                    model_id: Some("deepseek-chat".into()),
+                    display_name: Some("DeepSeek".into()),
+                }
+            );
+        }
+        other => panic!("expected ModelNotFound, got {other:?}"),
+    }
+    assert_eq!(
+        err.to_string(),
+        "model not found for provider DeepSeek/deepseek-chat"
+    );
+}
+
+#[test]
 fn call_identity_display_covers_model_and_provider_level() {
     let model_level = CallIdentity {
         provider_id: "deepseek".into(),
         model_id: Some("deepseek-chat".into()),
         display_name: Some("DeepSeek".into()),
     };
-    assert_eq!(model_level.to_string(), "deepseek/deepseek-chat");
+    assert_eq!(model_level.to_string(), "DeepSeek/deepseek-chat");
 
     let provider_level = CallIdentity {
         provider_id: "deepseek".into(),
         model_id: None,
         display_name: Some("DeepSeek".into()),
     };
-    assert_eq!(provider_level.to_string(), "deepseek");
+    assert_eq!(provider_level.to_string(), "DeepSeek");
+
+    // Without a display name the stable id is the label.
+    let no_display = CallIdentity::new("deepseek", None, None);
+    assert_eq!(no_display.to_string(), "deepseek");
 }
 
 #[test]
@@ -331,7 +446,8 @@ fn provider_error_messages_redact_secrets_from_json_and_raw_body() {
     ];
 
     for body in cases {
-        let err = LlmError::from_http_status("openai-compatible", 500, body, None);
+        let err =
+            LlmError::from_http_status(&provider_identity("openai-compatible"), 500, body, None);
         let debug = format!("{err:?}");
         let display = err.to_string();
 
@@ -347,7 +463,7 @@ fn provider_error_messages_redact_secrets_from_json_and_raw_body() {
 #[test]
 fn provider_auth_errors_redact_short_prefixed_keys() {
     let err = LlmError::from_http_status(
-        "openai-compatible",
+        &provider_identity("openai-compatible"),
         401,
         r#"{"error":{"message":"bad key sk-test-secret"}}"#,
         None,

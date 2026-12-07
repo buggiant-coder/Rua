@@ -8,7 +8,7 @@ use agent_types::{
     AgentEvent, ChatRequest, ChatResponse, ContentPart, FinishReason, ModelDialogueItem, Role,
     TokenUsage, ToolCall,
 };
-use llm_multiplex::error::LlmError;
+use llm_multiplex::error::{CallIdentity, LlmError};
 use llm_multiplex::event_parser::parse_anthropic_event;
 use llm_multiplex::providers::anthropic::{AnthropicConfig, AnthropicProvider};
 use llm_multiplex::traits::{
@@ -28,7 +28,8 @@ pub struct IdealabAnthropicProvider {
 
 impl IdealabAnthropicProvider {
     pub fn new(config: AnthropicConfig) -> Result<Self, LlmError> {
-        let mut tc = TransportConfig::new(&config.base_url, &config.provider_id);
+        let mut tc = TransportConfig::new(&config.base_url, &config.provider_id)
+            .with_display_name(config.provider_name.clone());
         if let Some(ref key) = config.api_key {
             tc = tc.with_header("Authorization", &format!("Bearer {key}"));
         }
@@ -138,12 +139,16 @@ impl ChatModel for IdealabAnthropicChatModel {
             request.model = Some(self.model_info.id.clone());
         }
 
+        let model_id = request.model.clone().unwrap_or_default();
         let body = self.inner.build_request_body(&request);
 
-        let response_text = self.transport.post("/v1/messages", &body).await?;
+        let response_text = self
+            .transport
+            .post_with_model("/v1/messages", &body, Some(&model_id))
+            .await?;
         let value: serde_json::Value =
             serde_json::from_str(&response_text).map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.call_identity(Some(&model_id)),
                 message: format!("failed to parse response: {e}"),
             })?;
 
@@ -167,6 +172,11 @@ impl ChatModel for IdealabAnthropicChatModel {
             .map(String::from)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let model = request.model.clone();
+        let identity = CallIdentity {
+            provider_id: provider_id.clone(),
+            model_id: model.clone(),
+            display_name: Some(self.config.provider_name.clone()),
+        };
 
         let stream = async_stream::stream! {
             yield Ok(AgentEvent::Start {
@@ -175,7 +185,10 @@ impl ChatModel for IdealabAnthropicChatModel {
                 metadata: serde_json::Value::Null,
             });
 
-            let byte_stream = match transport.post_stream("/v1/messages", &body).await {
+            let byte_stream = match transport
+                .post_stream_with_model("/v1/messages", &body, identity.model_id.as_deref())
+                .await
+            {
                 Ok(s) => s,
                 Err(e) => {
                     yield Err(e);
@@ -275,7 +288,7 @@ impl ChatModel for IdealabAnthropicChatModel {
 
             if !completed {
                 yield Err(LlmError::Connection {
-                    provider: provider_id,
+                    identity,
                     message: "Anthropic stream closed before message_stop".into(),
                 });
                 return;

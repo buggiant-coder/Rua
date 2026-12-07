@@ -165,7 +165,11 @@ impl ChatModel for ConnectionErrorBeforeContentModel {
     fn chat_stream(&self, _request: ChatRequest) -> EventStream {
         self.calls.fetch_add(1, Ordering::SeqCst);
         Box::pin(futures::stream::iter(vec![Err(LlmError::Connection {
-            provider: "test".into(),
+            identity: CallIdentity {
+                provider_id: "test".into(),
+                model_id: Some(self.info.id.clone()),
+                display_name: None,
+            },
             message: "connection failed before content".into(),
         })]))
     }
@@ -223,7 +227,11 @@ impl ChatModel for PartialThenConnectionErrorModel {
                     metadata: serde_json::Value::Null,
                 }),
                 Err(LlmError::Connection {
-                    provider: "test".into(),
+                    identity: CallIdentity {
+                        provider_id: "test".into(),
+                        model_id: Some(self.info.id.clone()),
+                        display_name: None,
+                    },
                     message: "stream interrupted".into(),
                 }),
             ]))
@@ -398,6 +406,7 @@ impl ChatModel for DelayedServerErrorModel {
     fn chat_stream(&self, _request: ChatRequest) -> EventStream {
         let call = self.calls.fetch_add(1, Ordering::SeqCst);
         let fail = call < self.failures;
+        let model_id = self.info.id.clone();
         Box::pin(async_stream::stream! {
             yield Ok(AgentEvent::Start {
                 run_id: format!("attempt-{call}"),
@@ -408,7 +417,11 @@ impl ChatModel for DelayedServerErrorModel {
             tokio::time::sleep(Duration::from_millis(700)).await;
             if fail {
                 yield Err(LlmError::Server {
-                    provider: "delayed-server".into(),
+                    identity: CallIdentity {
+                        provider_id: "delayed-server".into(),
+                        model_id: Some(model_id.clone()),
+                        display_name: None,
+                    },
                     status: Some(502),
                     message: "upstream unavailable".into(),
                 });

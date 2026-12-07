@@ -65,17 +65,17 @@ fn make_request() -> ChatRequest {
 fn classifies_transient_provider_phases_as_retryable_without_output() {
     let retryable = [
         LlmError::RateLimit {
-            provider: "test".into(),
+            identity: identity(),
             retry_after: None,
             message: "slow down".into(),
         },
         LlmError::Server {
-            provider: "test".into(),
+            identity: identity(),
             status: Some(503),
             message: "unavailable".into(),
         },
         LlmError::Connection {
-            provider: "test".into(),
+            identity: identity(),
             message: "reset".into(),
         },
         LlmError::ProviderTimeout {
@@ -100,24 +100,21 @@ fn classifies_transient_provider_phases_as_retryable_without_output() {
 fn classifies_owned_limits_and_permanent_failures_as_surface() {
     let surface = [
         LlmError::Auth {
-            provider: "test".into(),
+            identity: identity(),
             status: Some(401),
             message: "bad key".into(),
         },
         LlmError::Config {
             message: "bad config".into(),
         },
-        LlmError::ModelNotFound {
-            provider: "test".into(),
-            model: "missing".into(),
-        },
+        LlmError::model_not_found("test", "missing", None),
         LlmError::Cancelled,
         LlmError::InvalidResponse {
-            provider: "test".into(),
+            identity: identity(),
             message: "bad body".into(),
         },
         LlmError::Unknown {
-            provider: "test".into(),
+            identity: identity(),
             message: "HTTP 400".into(),
         },
         deadline(DeadlineKind::RetryBudget),
@@ -138,7 +135,7 @@ fn classifies_owned_limits_and_permanent_failures_as_surface() {
 #[test]
 fn partial_output_always_surfaces_even_for_transient_errors() {
     let error = LlmError::RateLimit {
-        provider: "test".into(),
+        identity: identity(),
         retry_after: None,
         message: "slow down".into(),
     };
@@ -172,7 +169,7 @@ impl ChatModel for FailOnceThenSucceed {
         if call == 0 {
             Box::pin(futures::stream::once(async {
                 Err(LlmError::Server {
-                    provider: "test".into(),
+                    identity: identity(),
                     status: Some(503),
                     message: "unavailable".into(),
                 })
@@ -238,7 +235,7 @@ impl ChatModel for PartialThenError {
                 metadata: serde_json::Value::Null,
             }),
             Err(LlmError::Server {
-                provider: "test".into(),
+                identity: identity(),
                 status: Some(503),
                 message: "unavailable".into(),
             }),

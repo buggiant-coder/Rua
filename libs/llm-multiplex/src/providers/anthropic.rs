@@ -10,7 +10,7 @@ use agent_types::{
     ReasoningConfig, ReasoningMode, Role, TokenUsage, ToolCall, ToolChoice,
 };
 
-use crate::error::LlmError;
+use crate::error::{CallIdentity, LlmError};
 use crate::event_parser::{extract_reasoning_tokens, parse_anthropic_event};
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
 use crate::transport::{parse_anthropic_sse, HttpTransport, TransportConfig, Utf8StreamBuffer};
@@ -77,6 +77,7 @@ impl AnthropicConfig {
             }
         }
         tc = tc
+            .with_display_name(self.provider_name.clone())
             .with_header("anthropic-version", &self.api_version)
             .with_headers_from_map(&self.headers);
         tc
@@ -432,14 +433,14 @@ impl Provider for AnthropicProvider {
             let response = self.transport.get(&path).await?;
             let value: serde_json::Value =
                 serde_json::from_str(&response).map_err(|error| LlmError::InvalidResponse {
-                    provider: self.config.provider_id.clone(),
+                    identity: self.transport.identity().clone(),
                     message: error.to_string(),
                 })?;
             let rows = value
                 .get("data")
                 .and_then(|value| value.as_array())
                 .ok_or_else(|| LlmError::InvalidResponse {
-                    provider: self.config.provider_id.clone(),
+                    identity: self.transport.identity().clone(),
                     message: "missing model list".into(),
                 })?;
             for row in rows {
@@ -484,7 +485,7 @@ impl Provider for AnthropicProvider {
                 .filter(|cursor| !cursor.is_empty())
                 .filter(|cursor| cursors.insert(cursor.to_string()))
                 .ok_or_else(|| LlmError::InvalidResponse {
-                    provider: self.config.provider_id.clone(),
+                    identity: self.transport.identity().clone(),
                     message: "invalid model pagination cursor".into(),
                 })?;
             let mut url =
@@ -676,7 +677,7 @@ impl ChatModel for AnthropicChatModel {
 
         let value: serde_json::Value =
             serde_json::from_str(&response_text).map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.call_identity(Some(&model_id)),
                 message: format!("failed to parse response: {e}"),
             })?;
 
@@ -813,6 +814,11 @@ impl ChatModel for AnthropicChatModel {
             .map(String::from)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let model = request.model.clone();
+        let identity = CallIdentity {
+            provider_id: provider_id.clone(),
+            model_id: model.clone(),
+            display_name: Some(self.config.provider_name.clone()),
+        };
 
         let stream = async_stream::stream! {
             yield Ok(AgentEvent::Start {
@@ -821,7 +827,10 @@ impl ChatModel for AnthropicChatModel {
                 metadata: serde_json::Value::Null,
             });
 
-            let byte_stream = match transport.post_stream("/v1/messages", &body).await {
+            let byte_stream = match transport
+                .post_stream_with_model("/v1/messages", &body, identity.model_id.as_deref())
+                .await
+            {
                 Ok(s) => {
                     // Response headers are in: the model stream is established.
                     // The next phase (Stream Idle) may only start timing here.
@@ -927,7 +936,7 @@ impl ChatModel for AnthropicChatModel {
 
             if !completed {
                 yield Err(LlmError::Connection {
-                    provider: provider_id,
+                    identity,
                     message: "Anthropic stream closed before message_stop".into(),
                 });
                 return;

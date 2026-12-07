@@ -5,7 +5,7 @@ use futures::StreamExt;
 use tracing::warn;
 
 use agent_types::{AgentEvent, ChatRequest, ChatResponse, FinishReason};
-use llm_multiplex::error::LlmError;
+use llm_multiplex::error::{CallIdentity, LlmError};
 use llm_multiplex::event_parser::parse_gemini_chunk;
 use llm_multiplex::providers::gemini::{
     merge_function_response_contents, GeminiConfig, GeminiProvider,
@@ -27,7 +27,8 @@ pub struct IdealabVertexProvider {
 impl IdealabVertexProvider {
     pub fn new(config: GeminiConfig) -> Result<Self, LlmError> {
         let is_custom = !config.base_url.is_empty() && !config.base_url.contains("googleapis.com");
-        let mut tc = TransportConfig::new(&config.base_url, &config.provider_id);
+        let mut tc = TransportConfig::new(&config.base_url, &config.provider_id)
+            .with_display_name(config.provider_name.clone());
         if let Some(ref key) = config.api_key {
             if is_custom {
                 tc = tc.with_api_key(key.clone());
@@ -241,10 +242,13 @@ impl ChatModel for IdealabVertexChatModel {
         let mut body = self.gemini.build_request_body(&request, model);
         apply_idealab_vertex_patches(&mut body);
 
-        let response_text = self.transport.post(&endpoint, &body).await?;
+        let response_text = self
+            .transport
+            .post_with_model(&endpoint, &body, Some(model))
+            .await?;
         let value: serde_json::Value =
             serde_json::from_str(&response_text).map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.call_identity(Some(model)),
                 message: format!("failed to parse response: {e}"),
             })?;
 
@@ -262,6 +266,11 @@ impl ChatModel for IdealabVertexChatModel {
 
         let transport = self.transport.clone();
         let provider_id = self.config.provider_id.clone();
+        let identity = CallIdentity {
+            provider_id: provider_id.clone(),
+            model_id: Some(model.clone()),
+            display_name: Some(self.config.provider_name.clone()),
+        };
         let run_id = uuid::Uuid::new_v4().to_string();
 
         let stream = async_stream::stream! {
@@ -271,7 +280,10 @@ impl ChatModel for IdealabVertexChatModel {
                 metadata: serde_json::Value::Null,
             });
 
-            let byte_stream = match transport.post_stream(&endpoint, &body).await {
+            let byte_stream = match transport
+                .post_stream_with_model(&endpoint, &body, identity.model_id.as_deref())
+                .await
+            {
                 Ok(s) => s,
                 Err(e) => {
                     yield Err(e);
@@ -345,7 +357,7 @@ impl ChatModel for IdealabVertexChatModel {
 
             if !completed {
                 yield Err(LlmError::Connection {
-                    provider: provider_id,
+                    identity,
                     message: "Gemini stream closed before finishReason/[DONE]".into(),
                 });
                 return;

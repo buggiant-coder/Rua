@@ -7,7 +7,7 @@ use agent_types::{
 };
 use async_trait::async_trait;
 use futures::StreamExt;
-use llm_multiplex::{ChatModel, EventStream, LlmError, ModelInfo};
+use llm_multiplex::{CallIdentity, ChatModel, EventStream, LlmError, ModelInfo};
 use rua_provider::{RetryChatModel, RetryPolicy};
 
 fn make_model_info(model_id: &str) -> ModelInfo {
@@ -45,32 +45,40 @@ fn make_request_with_assistant_history(model_id: &str) -> ChatRequest {
     }
 }
 
+fn test_identity(provider_id: &str) -> CallIdentity {
+    CallIdentity {
+        provider_id: provider_id.into(),
+        model_id: Some("retry-behavior-model".into()),
+        display_name: None,
+    }
+}
+
 fn clone_error(error: &LlmError) -> LlmError {
     match error {
         LlmError::Auth {
-            provider,
+            identity,
             status,
             message,
         } => LlmError::Auth {
-            provider: provider.clone(),
+            identity: identity.clone(),
             status: *status,
             message: message.clone(),
         },
         LlmError::RateLimit {
-            provider,
+            identity,
             retry_after,
             message,
         } => LlmError::RateLimit {
-            provider: provider.clone(),
+            identity: identity.clone(),
             retry_after: *retry_after,
             message: message.clone(),
         },
         LlmError::Server {
-            provider,
+            identity,
             status,
             message,
         } => LlmError::Server {
-            provider: provider.clone(),
+            identity: identity.clone(),
             status: *status,
             message: message.clone(),
         },
@@ -79,24 +87,23 @@ fn clone_error(error: &LlmError) -> LlmError {
             identity: identity.clone(),
             message: message.clone(),
         },
-        LlmError::Connection { provider, message } => LlmError::Connection {
-            provider: provider.clone(),
+        LlmError::Connection { identity, message } => LlmError::Connection {
+            identity: identity.clone(),
             message: message.clone(),
         },
-        LlmError::InvalidResponse { provider, message } => LlmError::InvalidResponse {
-            provider: provider.clone(),
+        LlmError::InvalidResponse { identity, message } => LlmError::InvalidResponse {
+            identity: identity.clone(),
             message: message.clone(),
         },
-        LlmError::ModelNotFound { provider, model } => LlmError::ModelNotFound {
-            provider: provider.clone(),
-            model: model.clone(),
+        LlmError::ModelNotFound { identity } => LlmError::ModelNotFound {
+            identity: identity.clone(),
         },
         LlmError::Cancelled => LlmError::Cancelled,
         LlmError::Config { message } => LlmError::Config {
             message: message.clone(),
         },
-        LlmError::Unknown { provider, message } => LlmError::Unknown {
-            provider: provider.clone(),
+        LlmError::Unknown { identity, message } => LlmError::Unknown {
+            identity: identity.clone(),
             message: message.clone(),
         },
     }
@@ -166,7 +173,7 @@ async fn unknown_parameter_error_surfaces_without_rewriting_the_request() {
     let model_id = "unknown-param-passthrough";
     let model = ScriptedNonStreamModel::new(
         LlmError::Unknown {
-            provider: "deepseek".into(),
+            identity: test_identity("deepseek"),
             message:
                 "HTTP 400: Each assistant message must include reasoning_content when using thinking mode"
                     .into(),
@@ -212,7 +219,7 @@ async fn unknown_parameter_error_is_not_learned_across_calls() {
     let model_id = "unknown-param-not-learned";
     let model = ScriptedNonStreamModel::new(
         LlmError::Unknown {
-            provider: "deepseek".into(),
+            identity: test_identity("deepseek"),
             message:
                 "HTTP 400: Each assistant message must include reasoning_content when using thinking mode"
                     .into(),
@@ -264,7 +271,7 @@ impl ChatModel for UnknownErrorStreamModel {
     fn chat_stream(&self, _request: ChatRequest) -> EventStream {
         Box::pin(futures::stream::once(async {
             Err(LlmError::Unknown {
-                provider: "deepseek".into(),
+                identity: test_identity("deepseek"),
                 message:
                     "HTTP 400: Each assistant message must include reasoning_content when using thinking mode"
                         .into(),
@@ -314,7 +321,7 @@ impl ChatModel for AlwaysRateLimitedModel {
     async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
         self.call_count.fetch_add(1, Ordering::SeqCst);
         Err(LlmError::RateLimit {
-            provider: "anthropic".into(),
+            identity: test_identity("anthropic"),
             retry_after: Some(self.retry_after),
             message: "rate limited".into(),
         })
@@ -325,7 +332,7 @@ impl ChatModel for AlwaysRateLimitedModel {
         let retry_after = self.retry_after;
         Box::pin(futures::stream::once(async move {
             Err(LlmError::RateLimit {
-                provider: "anthropic".into(),
+                identity: test_identity("anthropic"),
                 retry_after: Some(retry_after),
                 message: "rate limited".into(),
             })
@@ -418,7 +425,7 @@ impl ChatModel for ContentThenErrorModel {
                     metadata: serde_json::Value::Null,
                 }),
                 Err(LlmError::Server {
-                    provider: "test".into(),
+                    identity: test_identity("test"),
                     status: Some(503),
                     message: "mid-stream failure".into(),
                 }),
