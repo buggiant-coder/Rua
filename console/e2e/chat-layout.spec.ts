@@ -6,9 +6,15 @@ async function renderChatLayoutFixture(
   backgroundWork = false,
 ) {
   await page.goto("/");
-  await page.addStyleTag({ path: "src/pages/Chat/owned/owned-conversation-surface.css" });
-  await page.addStyleTag({ path: "src/pages/Chat/owned/owned-conversation-composer.css" });
-  await page.addStyleTag({ path: "src/pages/Chat/owned/conversation-message-list.css" });
+  await page.addStyleTag({
+    path: "src/pages/Chat/owned/owned-conversation-surface.css",
+  });
+  await page.addStyleTag({
+    path: "src/pages/Chat/owned/owned-conversation-composer.css",
+  });
+  await page.addStyleTag({
+    path: "src/pages/Chat/owned/conversation-message-list.css",
+  });
   await page.evaluate(
     ({ mobileMode, backgroundWork }) => {
       document.documentElement.classList.toggle("mobile-mode", mobileMode);

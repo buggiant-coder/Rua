@@ -150,11 +150,7 @@
   gap: 8px;
 }
 
-html.mobile-mode
-  .rua-ui-drawer-mask:not(.rua-nav-drawer)
-  .rua-ui-drawer--right,
-html.mobile-mode
-  .rua-ui-drawer-mask:not(.rua-nav-drawer)
-  .rua-ui-drawer--left {
+html.mobile-mode .rua-ui-drawer-mask:not(.rua-nav-drawer) .rua-ui-drawer--right,
+html.mobile-mode .rua-ui-drawer-mask:not(.rua-nav-drawer) .rua-ui-drawer--left {
   width: 100% !important;
 }

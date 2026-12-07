@@ -7,9 +7,9 @@ export default forwardRef<
 >(function Toggle({ className, ...props }, ref) {
   return (
     <label
-      className={`rua-toggle${
-        props.disabled ? " rua-toggle--disabled" : ""
-      }${className ? ` ${className}` : ""}`}
+      className={`rua-toggle${props.disabled ? " rua-toggle--disabled" : ""}${
+        className ? ` ${className}` : ""
+      }`}
     >
       <input
         ref={ref}

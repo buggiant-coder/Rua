@@ -89,12 +89,12 @@ test.describe("heartbeat", () => {
       await expect(
         page.getByText(/Silent mode|静默运行/).first(),
       ).toBeVisible();
-      await expect(
-        page.locator(".rua-ui-timepicker-input").nth(0),
-      ).toHaveValue("08:00");
-      await expect(
-        page.locator(".rua-ui-timepicker-input").nth(1),
-      ).toHaveValue("22:00");
+      await expect(page.locator(".rua-ui-timepicker-input").nth(0)).toHaveValue(
+        "08:00",
+      );
+      await expect(page.locator(".rua-ui-timepicker-input").nth(1)).toHaveValue(
+        "22:00",
+      );
 
       await page.locator(".rua-toggle").first().click();
       await expect
@@ -157,12 +157,12 @@ test.describe("heartbeat", () => {
 
       await page.reload({ waitUntil: "domcontentloaded" });
       await expect(page.locator(".rua-number-input")).toHaveValue("2");
-      await expect(
-        page.locator(".rua-ui-timepicker-input").nth(0),
-      ).toHaveValue("06:15");
-      await expect(
-        page.locator(".rua-ui-timepicker-input").nth(1),
-      ).toHaveValue("23:45");
+      await expect(page.locator(".rua-ui-timepicker-input").nth(0)).toHaveValue(
+        "06:15",
+      );
+      await expect(page.locator(".rua-ui-timepicker-input").nth(1)).toHaveValue(
+        "23:45",
+      );
     } finally {
       await setHeartbeatConfig(request, baseURL, original);
     }

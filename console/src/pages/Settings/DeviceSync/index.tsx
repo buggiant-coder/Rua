@@ -1000,7 +1000,13 @@ function ResetGroupModal({
       }
     >
       {result ? (
-        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "var(--space-2)",
+          }}
+        >
           <p style={{ color: "var(--text-muted)" }}>
             {t(
               "deviceSync.resetNewGroupHint",
@@ -1030,7 +1036,13 @@ function ResetGroupModal({
           </label>
         </div>
       ) : (
-        <div style={{ display: "flex", flexDirection: "column", gap: "var(--space-2)" }}>
+        <div
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "var(--space-2)",
+          }}
+        >
           <p style={{ color: "var(--danger)" }}>
             {t(
               "deviceSync.resetWarning",
@@ -1121,7 +1133,10 @@ function LeaveGroupModal({
     try {
       await devicesApi.leaveGroup(password);
       toast.success(
-        t("deviceSync.leftGroup", "Left the device group; sync is now disabled"),
+        t(
+          "deviceSync.leftGroup",
+          "Left the device group; sync is now disabled",
+        ),
       );
       onLeft();
       close();
@@ -2458,7 +2473,10 @@ function JoinDeviceModal({
               >
                 <Radio value="keep_mine">
                   <span style={{ fontWeight: 600 }}>
-                    {t("join.keep_mine", "Merge the other device into my group")}
+                    {t(
+                      "join.keep_mine",
+                      "Merge the other device into my group",
+                    )}
                   </span>
                   <br />
                   <span style={{ color: "var(--text-2)", fontSize: 12 }}>
@@ -2467,7 +2485,10 @@ function JoinDeviceModal({
                 </Radio>
                 <Radio value="join_peer">
                   <span style={{ fontWeight: 600 }}>
-                    {t("join.join_peer", "Merge my group into the other device")}
+                    {t(
+                      "join.join_peer",
+                      "Merge my group into the other device",
+                    )}
                   </span>
                   <br />
                   <span style={{ color: "var(--text-2)", fontSize: 12 }}>

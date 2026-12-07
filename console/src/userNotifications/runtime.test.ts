@@ -9,7 +9,10 @@ import {
 } from "./runtime";
 
 vi.mock("../api/consoleSubscription", () => ({
-  subscribeConsoleResponse: vi.fn(() => ({ reconnect: vi.fn(), stop: vi.fn() })),
+  subscribeConsoleResponse: vi.fn(() => ({
+    reconnect: vi.fn(),
+    stop: vi.fn(),
+  })),
 }));
 vi.mock("../pages/Chat/owned/sse", () => ({ readSseChunks: vi.fn() }));
 vi.mock("@tauri-apps/api/core", () => ({ isTauri: vi.fn(), invoke: vi.fn() }));

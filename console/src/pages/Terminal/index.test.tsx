@@ -1042,15 +1042,15 @@ describe("TerminalPage", () => {
     expect(confirmToggle).not.toBeChecked();
 
     fireEvent.click(confirmToggle);
-    expect(
-      window.localStorage.getItem("rua-terminal-skip-kill-confirm"),
-    ).toBe(null);
+    expect(window.localStorage.getItem("rua-terminal-skip-kill-confirm")).toBe(
+      null,
+    );
     expect(confirmToggle).toBeChecked();
 
     fireEvent.click(confirmToggle);
-    expect(
-      window.localStorage.getItem("rua-terminal-skip-kill-confirm"),
-    ).toBe("true");
+    expect(window.localStorage.getItem("rua-terminal-skip-kill-confirm")).toBe(
+      "true",
+    );
     expect(confirmToggle).not.toBeChecked();
   });
 

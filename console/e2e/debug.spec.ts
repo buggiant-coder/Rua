@@ -41,9 +41,7 @@ test.describe("debug", () => {
     await expect(
       page.getByPlaceholder(/Search backend logs|搜索后端日志/),
     ).toBeVisible();
-    await page
-      .getByPlaceholder(/Search backend logs|搜索后端日志/)
-      .fill("rua");
+    await page.getByPlaceholder(/Search backend logs|搜索后端日志/).fill("rua");
 
     await expect(
       page
@@ -206,8 +204,7 @@ test.describe("debug", () => {
       .poll(() =>
         page.evaluate(
           () =>
-            (window as unknown as { __ruaCopiedText?: string })
-              .__ruaCopiedText,
+            (window as unknown as { __ruaCopiedText?: string }).__ruaCopiedText,
         ),
       )
       .toContain("debug-auto-refresh-1");

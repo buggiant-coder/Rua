@@ -97,9 +97,7 @@ describe("openExternal", () => {
       throw new Error("blocked");
     });
 
-    await expect(openExternal("https://rua.example/docs")).resolves.toBe(
-      true,
-    );
+    await expect(openExternal("https://rua.example/docs")).resolves.toBe(true);
   });
 
   it("uses only the named Desktop Shell external-link command", async () => {
@@ -108,9 +106,7 @@ describe("openExternal", () => {
     const openSpy = vi.spyOn(window, "open").mockImplementation(() => null);
     const clickSpy = vi.spyOn(HTMLAnchorElement.prototype, "click");
 
-    await expect(openExternal("https://rua.example/docs")).resolves.toBe(
-      true,
-    );
+    await expect(openExternal("https://rua.example/docs")).resolves.toBe(true);
 
     expect(desktopMock.open).toHaveBeenCalledWith("https://rua.example/docs");
     expect(openSpy).not.toHaveBeenCalled();

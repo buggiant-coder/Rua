@@ -797,9 +797,7 @@ describe("DeviceSyncPage", () => {
     fireEvent.click(remove);
 
     const passwordInput = await screen.findByLabelText("Device group password");
-    expect(
-      screen.getByText(/disconnected immediately/i),
-    ).toBeInTheDocument();
+    expect(screen.getByText(/disconnected immediately/i)).toBeInTheDocument();
 
     // The confirm action stays disabled until a password is entered.
     const confirm = screen.getByRole("button", { name: "Remove" });
@@ -1325,9 +1323,9 @@ describe("DeviceSyncPage", () => {
       expect(screen.getByText(/7f3a2c · 1 device/)).toBeInTheDocument();
       expect(screen.queryByText(/epoch/i)).not.toBeInTheDocument();
       expect(screen.queryByLabelText("Group name")).not.toBeInTheDocument();
-      expect(
-        document.querySelectorAll('input[type="password"]'),
-      ).toHaveLength(0);
+      expect(document.querySelectorAll('input[type="password"]')).toHaveLength(
+        0,
+      );
       expect(
         screen.getByRole("button", { name: "Join a device group" }),
       ).toBeInTheDocument();

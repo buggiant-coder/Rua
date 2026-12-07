@@ -189,9 +189,7 @@ $$
       <RuaMarkdown content={"```ts\nconst answer = 42;\n```"} />,
     );
 
-    const highlighted = container.querySelector(
-      ".rua-markdown-code-highlight",
-    );
+    const highlighted = container.querySelector(".rua-markdown-code-highlight");
     const code = highlighted?.querySelector("code");
 
     expect(highlighted).toBeInTheDocument();
@@ -211,9 +209,9 @@ $$
     const body = block?.querySelector(".rua-render-block-body");
 
     expect(block).toBeInTheDocument();
-    expect(
-      container.querySelectorAll(".rua-render-block--code"),
-    ).toHaveLength(1);
+    expect(container.querySelectorAll(".rua-render-block--code")).toHaveLength(
+      1,
+    );
     expect(body).toBeInTheDocument();
     expect(body).not.toHaveAttribute("hidden");
 
@@ -353,9 +351,7 @@ $$
     expect(
       container.querySelector(".rua-render-block-title"),
     ).toHaveTextContent("Space");
-    expect(
-      container.querySelector(".rua-mdp-caption"),
-    ).not.toBeInTheDocument();
+    expect(container.querySelector(".rua-mdp-caption")).not.toBeInTheDocument();
   });
 
   it("renders fenced Mermaid blocks as diagrams instead of code", () => {

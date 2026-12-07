@@ -509,9 +509,7 @@ const canary = {
       ".rua-terminal-page-header",
     );
     const body = page?.querySelector<HTMLElement>(".rua-terminal-body");
-    const viewport = page?.querySelector<HTMLElement>(
-      ".rua-terminal-viewport",
-    );
+    const viewport = page?.querySelector<HTMLElement>(".rua-terminal-viewport");
     const sessionHeader = page?.querySelector<HTMLElement>(
       ".rua-terminal-session-header",
     );

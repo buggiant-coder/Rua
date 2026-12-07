@@ -120,4 +120,7 @@ describe("JSON line subscription recovery", () => {
   });
 });
 
-vi.mock("./consoleTransport", () => ({ consoleFetch: (path: string, options?: RequestInit) => fetch(`/api${path}`, options) }));
+vi.mock("./consoleTransport", () => ({
+  consoleFetch: (path: string, options?: RequestInit) =>
+    fetch(`/api${path}`, options),
+}));

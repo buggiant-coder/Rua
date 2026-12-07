@@ -406,9 +406,7 @@ describe("TerminalViewport runtime binding", () => {
     );
 
     const textarea = document.createElement("textarea");
-    view.container
-      .querySelector(".rua-terminal-xterm")
-      ?.appendChild(textarea);
+    view.container.querySelector(".rua-terminal-xterm")?.appendChild(textarea);
     act(() => textarea.focus());
     act(() => {
       resizeObservers[0]?.callback(

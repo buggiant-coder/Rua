@@ -352,7 +352,12 @@ export default function ConversationNavigation({
   }, [ensureCatalogLoaded, loadProjects]);
 
   useEffect(() => {
-    if (!createProjectOpen && projectAction?.kind !== "edit" && projectAction?.kind !== "resources") return;
+    if (
+      !createProjectOpen &&
+      projectAction?.kind !== "edit" &&
+      projectAction?.kind !== "resources"
+    )
+      return;
     let cancelled = false;
     void devicesApi
       .listDevices()

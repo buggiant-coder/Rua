@@ -454,9 +454,7 @@ describe("OwnedConversationComposer", () => {
     expect(drafts.load("chat-1")).toBe("  choose a model first  ");
 
     resolveSubmit?.(false);
-    await waitFor(() =>
-      expect(input).not.toHaveAttribute("readonly"),
-    );
+    await waitFor(() => expect(input).not.toHaveAttribute("readonly"));
     expect(input).toHaveValue("  choose a model first  ");
     expect(container.firstElementChild).toHaveAttribute("aria-busy", "false");
     expect(drafts.load("chat-1")).toBe("  choose a model first  ");

@@ -597,12 +597,7 @@ test("browser xterm follows Rua theme tokens without recreating its runtime", as
     root.style.setProperty("--text", "#101418");
     root.style.setProperty("--primary", "#228be6");
     await window.__terminalCanary.createRuntime("rua-theme", "theme");
-    window.__terminalCanary.runtimeSetLockedGeometry(
-      "rua-theme",
-      true,
-      30,
-      6,
-    );
+    window.__terminalCanary.runtimeSetLockedGeometry("rua-theme", true, 30, 6);
   });
 
   expect(

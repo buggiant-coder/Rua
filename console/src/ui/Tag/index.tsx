@@ -19,9 +19,7 @@ export default function Tag({
 }: TagProps) {
   return (
     <span
-      className={`rua-tag rua-tag--${color}${
-        className ? ` ${className}` : ""
-      }`}
+      className={`rua-tag rua-tag--${color}${className ? ` ${className}` : ""}`}
       style={style}
     >
       {children}

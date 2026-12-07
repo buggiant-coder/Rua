@@ -185,10 +185,7 @@ function Table<T>({
             role="table"
           >
             {showHeader && (
-              <div
-                className="rua-ui-table-row rua-ui-table-header"
-                role="row"
-              >
+              <div className="rua-ui-table-row rua-ui-table-header" role="row">
                 {columns.map((col, ci) => {
                   const ck = colKey(col, ci);
                   const sortable = !!col.sorter;
@@ -247,10 +244,7 @@ function Table<T>({
                 sortedData.map((record, idx) => {
                   const key = getRowKey(record, rowKey, idx);
                   const rowProps = onRow?.(record, idx) ?? {};
-                  const rowClassName = [
-                    "rua-ui-table-row",
-                    rowProps.className,
-                  ]
+                  const rowClassName = ["rua-ui-table-row", rowProps.className]
                     .filter(Boolean)
                     .join(" ");
                   const renderCell = (col: ColumnDef<T>, ci: number) => {

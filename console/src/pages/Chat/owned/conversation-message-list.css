@@ -1209,9 +1209,7 @@ html.mobile-mode .rua-chat-markdown {
   color: var(--chat-muted-fg);
 }
 
-.rua-local-operate-card
-  .rua-render-block.is-collapsed
-  .rua-render-block-bar {
+.rua-local-operate-card .rua-render-block.is-collapsed .rua-render-block-bar {
   border-bottom: 0;
   border-radius: 0;
 }

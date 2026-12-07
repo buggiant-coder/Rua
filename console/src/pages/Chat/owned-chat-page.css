@@ -53,9 +53,7 @@
   max-width: 100%;
 }
 
-.rua-owned-chat-header-scope
-  > .rua-ui-popover-trigger:first-child
-  > button {
+.rua-owned-chat-header-scope > .rua-ui-popover-trigger:first-child > button {
   padding-left: 0;
 }
 

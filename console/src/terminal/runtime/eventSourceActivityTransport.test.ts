@@ -109,4 +109,7 @@ describe("authenticated terminal activity", () => {
   });
 });
 
-vi.mock("../../api/consoleTransport", () => ({ consoleFetch: (path: string, options?: RequestInit) => fetch(`/api${path}`, options) }));
+vi.mock("../../api/consoleTransport", () => ({
+  consoleFetch: (path: string, options?: RequestInit) =>
+    fetch(`/api${path}`, options),
+}));

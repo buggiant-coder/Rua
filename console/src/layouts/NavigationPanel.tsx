@@ -152,9 +152,7 @@ export default function NavigationPanel({
             }
             setMode("chats");
             if (!addressFromChatPath(location.pathname)) {
-              onNavigate(
-                lastChatPath.current ?? resolveStandaloneChatPath(),
-              );
+              onNavigate(lastChatPath.current ?? resolveStandaloneChatPath());
             }
           }}
         >

@@ -58,8 +58,7 @@ let ruaRootEnvironmentManaged = false;
 const controller = new BootstrapController({
   getRuntimeStatus: () => invoke<RuntimeStatus>("desktop_runtime_status"),
   restartRuntime: () => invoke<void>("retry_desktop_runtime"),
-  selectRuaRoot: () =>
-    invoke<RuaRootSelection>("select_desktop_rua_root"),
+  selectRuaRoot: () => invoke<RuaRootSelection>("select_desktop_rua_root"),
   checkReadiness: fetchReadiness,
   navigate: (url) => window.location.replace(url),
   formatRuntimeTimeout: (seconds) =>

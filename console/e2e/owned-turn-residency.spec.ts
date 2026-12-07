@@ -70,8 +70,7 @@ test("bounds mounted whole turns and restores both ends without scrolling gaps",
         turns.filter(
           (turn) =>
             turn.querySelectorAll(".rua-chat-message--user").length !== 1 ||
-            turn.querySelectorAll(".rua-chat-message--assistant").length !==
-              1,
+            turn.querySelectorAll(".rua-chat-message--assistant").length !== 1,
         ).length,
     );
   expect(incomplete).toBe(0);
@@ -243,9 +242,7 @@ test("keeps the visible turn stable through width changes and fast reversals", a
     };
   });
   await page.setViewportSize({ width: 500, height: 844 });
-  const target = page.locator(
-    '[data-rua-chat-message-id="' + anchor.id + '"]',
-  );
+  const target = page.locator('[data-rua-chat-message-id="' + anchor.id + '"]');
   await expect(target).toBeAttached();
   await expect
     .poll(() =>
@@ -446,9 +443,7 @@ test("preserves the reader when an earlier mounted turn grows after layout", asy
     media.setAttribute("data-test-delayed-media", "");
     row.appendChild(media);
   });
-  const target = page.locator(
-    '[data-rua-chat-message-id="' + anchor.id + '"]',
-  );
+  const target = page.locator('[data-rua-chat-message-id="' + anchor.id + '"]');
   await expect
     .poll(() =>
       target.evaluate(
@@ -497,9 +492,7 @@ test("preserves the reading anchor when keyboard and rotation change viewport he
       offset: message.getBoundingClientRect().top - top,
     };
   });
-  const target = page.locator(
-    '[data-rua-chat-message-id="' + anchor.id + '"]',
-  );
+  const target = page.locator('[data-rua-chat-message-id="' + anchor.id + '"]');
   for (const viewport of [
     { width: 390, height: 530 },
     { width: 844, height: 390 },

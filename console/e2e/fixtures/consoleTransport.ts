@@ -44,9 +44,9 @@ export async function mockConsoleTransport(
   });
   return {
     emitLive(event: unknown) {
-      const data = Buffer.from(
-        `data: ${JSON.stringify(event)}\n\n`,
-      ).toString("base64");
+      const data = Buffer.from(`data: ${JSON.stringify(event)}\n\n`).toString(
+        "base64",
+      );
       for (const [socket, id] of liveFrames) {
         try {
           socket.send(JSON.stringify({ type: "data", id, data }));

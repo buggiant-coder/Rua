@@ -264,9 +264,7 @@ function isMemorySearchResultItem(
     ("content" in candidate ||
       "id" in candidate ||
       typeof metadata?.id === "string") &&
-    ("score" in candidate ||
-      "content" in candidate ||
-      "metadata" in candidate)
+    ("score" in candidate || "content" in candidate || "metadata" in candidate)
   );
 }
 
