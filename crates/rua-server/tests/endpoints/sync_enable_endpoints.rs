@@ -2369,6 +2369,308 @@ async fn inbound_epoch_adoption_rebinds_the_sync_node_to_the_rotated_epoch_key()
     owner.clear_sync_node().await;
 }
 
+fn set_peer_direct_addrs(root: &std::path::Path, peer: &DeviceIdentity, addr: &iroh::EndpointAddr) {
+    let store = rua_sync::control_store::SyncControlStore::from_data_dir(root);
+    let mut list = store.read_device_list().expect("read Device List");
+    let peer_id = peer.device_id_short();
+    for entry in &mut list.devices {
+        if entry.device_id == peer_id {
+            entry.direct_addrs = addr.ip_addrs().map(ToString::to_string).collect();
+        }
+    }
+    store.write_device_list(&list).expect("write Device List");
+}
+
+async fn refresh_transport_admission(state: &AppState) {
+    let Some(node) = state.sync_node.lock().await.as_ref().cloned() else {
+        return;
+    };
+    let list = rua_sync::control_store::SyncControlStore::from_data_dir(&state.rua_root)
+        .read_device_list()
+        .expect("read paired Device List");
+    node.network_runtime()
+        .transport_admission()
+        .replace_members(
+            list.public_keys()
+                .into_iter()
+                .filter_map(|key| iroh::EndpointId::from_bytes(&key).ok())
+                .chain(std::iter::once(node.node_id())),
+        );
+}
+
+/// The detached history worker drains exactly once and then exits, so adopting
+/// a rotated epoch must finish the shared `SyncNode` rebuild *before* that drain
+/// runs. Without it the node keeps the pre-rotation key and entries written
+/// under the new epoch are left behind with no retry.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn detached_history_sync_rebinds_the_sync_node_before_draining() {
+    use rua_server::services::device_command_bus::ConversationHistorySyncRequest;
+
+    let owner_tmp = TempDir::new().expect("owner tempdir");
+    let adopter_tmp = TempDir::new().expect("adopter tempdir");
+    std::fs::create_dir_all(owner_tmp.path().join("agents/default")).expect("owner dir");
+    std::fs::create_dir_all(adopter_tmp.path().join("agents/default")).expect("adopter dir");
+
+    // The rotation needs a Device to drop (`removed`) while the adopter stays a
+    // member. Both are real identities so the fixture can seal the adopter's
+    // Content Key grant to a key it owns.
+    let removed_device = DeviceIdentity::generate();
+    let removed_device_id = removed_device.device_id_short();
+    // Persist the adopter identity first so it can be reloaded after it is
+    // moved into the fixture.
+    let adopter_device =
+        DeviceIdentity::generate_or_load(adopter_tmp.path()).expect("adopter identity");
+    let seeded = sync_network::seed_sync_network_with_peers(
+        owner_tmp.path(),
+        &[adopter_device, removed_device],
+        TEST_GROUP_PASSWORD,
+    );
+    let recovery_signing_key = seeded.recovery_signing_key;
+    let owner_device = DeviceIdentity::generate_or_load(owner_tmp.path()).expect("owner identity");
+    let adopter_device =
+        DeviceIdentity::generate_or_load(adopter_tmp.path()).expect("reload adopter identity");
+    let seeded_list =
+        rua_sync::control_store::SyncControlStore::from_sync_dir(owner_tmp.path().join("sync"))
+            .read_device_list()
+            .expect("read seeded Device List");
+
+    // Create the adopter *before* its sync control state exists. `AppState::load`
+    // only starts the background Sync Runtime (scheduler + liveactor) when sync
+    // was enabled at load, so this keeps the detached worker the only consumer
+    // of the adoption. A background liveactor would adopt the same epoch
+    // concurrently and race its rebind against the worker's drain.
+    let adopter_state = AppState::from_tempdir(
+        adopter_tmp.path().to_path_buf(),
+        rua_server::ServerProfile::Test,
+    );
+    // The adopter copies the pre-rotation chain/ring so it has not observed the
+    // removal yet, exactly like a Device that has been offline.
+    sync_network::copy_network_state_with_list(
+        owner_tmp.path(),
+        adopter_tmp.path(),
+        &adopter_device,
+        &seeded_list,
+    );
+    adopter_state
+        .sync_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+
+    let owner_state = AppState::from_tempdir(
+        owner_tmp.path().to_path_buf(),
+        rua_server::ServerProfile::Test,
+    );
+    owner_state
+        .ensure_device_network_runtime()
+        .await
+        .expect("start owner Device Network Runtime");
+    adopter_state
+        .ensure_device_network_runtime()
+        .await
+        .expect("start adopter Device Network Runtime");
+
+    let owner_node = owner_state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .cloned()
+        .expect("owner SyncNode");
+    let adopter_node = adopter_state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .cloned()
+        .expect("adopter SyncNode");
+    let owner_addr = local_endpoint_addr(&owner_node);
+    let adopter_addr = local_endpoint_addr(&adopter_node);
+    set_peer_direct_addrs(owner_tmp.path(), &adopter_device, &adopter_addr);
+    set_peer_direct_addrs(adopter_tmp.path(), &owner_device, &owner_addr);
+    refresh_transport_admission(&owner_state).await;
+    refresh_transport_admission(&adopter_state).await;
+
+    let pre_adoption_key = adopter_node.sync_key().clone();
+
+    // Rotate the Content Key directly instead of through the removal endpoint:
+    // that endpoint also kicks off an all-peer docs sync which can hold the
+    // process-wide Sync Cycle gate for its whole budget when a retired Device is
+    // unreachable, starving the detached worker this test drives.
+    let owner_sync_dir = owner_tmp.path().join("sync");
+    let owner_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&owner_sync_dir);
+    let seeded_chain = owner_store
+        .read_epoch_chain()
+        .expect("read seeded chain")
+        .expect("seeded chain");
+    let seeded_ring = owner_store
+        .read_content_key_ring()
+        .expect("read seeded ring")
+        .expect("seeded ring");
+    let rotated = rua_sync::network_epoch::rotate_content_key(
+        &seeded_chain,
+        &seeded_ring,
+        &owner_device,
+        &recovery_signing_key,
+        vec![
+            rua_sync::network_epoch::EpochMember::from_identity(&owner_device),
+            rua_sync::network_epoch::EpochMember::from_identity(&adopter_device),
+        ],
+    )
+    .expect("rotate Content Key after Device removal");
+    owner_store
+        .write_epoch_chain(&rotated.chain)
+        .expect("write rotated epoch chain");
+    owner_store
+        .write_content_key_ring(&rotated.ring)
+        .expect("write rotated Content Key ring");
+    let mut rotated_device_list = owner_store
+        .read_device_list()
+        .expect("read owner Device List");
+    rotated_device_list.remove_device(&removed_device_id);
+    owner_store
+        .write_device_list(&rotated_device_list)
+        .expect("write rotated Device List");
+
+    // Publish the verified chain prefix into the owner's doc under the
+    // pre-rotation key: the adopter has to be able to read it before adopting.
+    let namespace = *rua_sync::identity::NetworkSecret::load(&owner_sync_dir)
+        .expect("load network secret")
+        .expect("network secret")
+        .namespace_id()
+        .as_bytes();
+    let manifest_log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
+        owner_node.doc().clone(),
+        owner_device.to_iroh_author(),
+        owner_node.sync_key().clone(),
+        owner_node.blobs_store().clone(),
+    );
+    for manifest in &rotated.chain.manifests {
+        rua_sync::network_epoch::publish_epoch_manifest(&manifest_log, &namespace, manifest)
+            .await
+            .expect("publish rotated epoch manifest");
+    }
+
+    // Rebuild the owner's node so the new-epoch entry below is written under the
+    // rotated key, then republish its (new port's) address to the adopter.
+    {
+        let _control = owner_state.sync_control_lock.lock().await;
+        owner_state
+            .rebind_sync_node_after_key_rotation("test_detached_history_rotation")
+            .await
+            .expect("rebind owner after rotation");
+    }
+    let rotated_owner_node = owner_state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .cloned()
+        .expect("rotated owner SyncNode");
+    set_peer_direct_addrs(
+        adopter_tmp.path(),
+        &owner_device,
+        &local_endpoint_addr(&rotated_owner_node),
+    );
+    refresh_transport_admission(&adopter_state).await;
+
+    // Epoch manifests are plaintext, key-addressed entries, and a docs sync that
+    // already knows an entry does not re-fetch its content blob. Publish the
+    // advertised chain into the adopter's own doc so adoption reads it locally
+    // instead of depending on a blob download racing the worker. The worker
+    // still performs the real adopt -> awaited rebind -> drain sequence.
+    let adopter_manifest_log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
+        adopter_node.doc().clone(),
+        adopter_device.to_iroh_author(),
+        adopter_node.sync_key().clone(),
+        adopter_node.blobs_store().clone(),
+    );
+    for manifest in &rotated.chain.manifests {
+        rua_sync::network_epoch::publish_epoch_manifest(
+            &adopter_manifest_log,
+            &namespace,
+            manifest,
+        )
+        .await
+        .expect("publish rotated epoch manifest on the adopter");
+    }
+
+    // A domain entry written after the rotation is encrypted under the new
+    // epoch. The adopter can only apply it once it adopts and rebuilds.
+    let prompt_id = "detached-history-adoption.md";
+    let prompt_content = "history entry written under the rotated epoch";
+    let change = rua_sync::prompt_adapter::PromptLibrarySyncAdapter::upsert_change(
+        "detached-history-adoption",
+        prompt_id,
+        prompt_content,
+        hex::encode(owner_device.device_id_short()),
+        rua_sync::hlc::HlcTimestamp {
+            wall_ms: 42,
+            counter: 0,
+            device_id: owner_device.device_id_short(),
+        },
+    );
+    let prompt_log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
+        rotated_owner_node.doc().clone(),
+        owner_device.to_iroh_author(),
+        rotated_owner_node.sync_key().clone(),
+        rotated_owner_node.blobs_store().clone(),
+    );
+    prompt_log
+        .append_change(&change)
+        .await
+        .expect("append rotated-epoch prompt");
+
+    // Drive the real detached worker, the same path production history sync
+    // uses (sync cycle + InboundApplyRuntime::from_parts + drain).
+    let (result_tx, result_rx) = tokio::sync::oneshot::channel();
+    adopter_state
+        .remote_history_sync_tx
+        .send(ConversationHistorySyncRequest {
+            source_device_id: hex::encode(owner_device.device_id_short()),
+            result_tx,
+        })
+        .expect("queue detached history sync");
+    let result = tokio::time::timeout(Duration::from_secs(120), result_rx)
+        .await
+        .expect("detached history sync must finish")
+        .expect("detached history sync result");
+    assert!(result.is_ok(), "detached history sync failed: {result:?}");
+
+    // No polling and no sleep: the worker must have awaited the rebuild before
+    // returning, otherwise the shared node keeps the pre-rotation key.
+    let active_key = owner_store
+        .read_active_sync_key()
+        .expect("read rotated active key")
+        .expect("rotated active key");
+    let node_key = adopter_state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .expect("adopter node after detached sync")
+        .sync_key()
+        .clone();
+    assert_eq!(
+        node_key.as_bytes(),
+        active_key.as_bytes(),
+        "detached adoption must finish the SyncNode rebuild before returning"
+    );
+    assert_ne!(
+        node_key.as_bytes(),
+        pre_adoption_key.as_bytes(),
+        "the shared node must not keep the pre-rotation key"
+    );
+
+    // The single drain must have applied the new-epoch entry.
+    assert_eq!(
+        std::fs::read_to_string(adopter_tmp.path().join("prompt_library").join(prompt_id))
+            .expect("adopter applied the rotated-epoch entry"),
+        prompt_content
+    );
+
+    adopter_state.clear_sync_node().await;
+    owner_state.clear_sync_node().await;
+}
+
 // ---------------------------------------------------------------------------
 // feat-80 — reset the device group and voluntarily leave it
 // ---------------------------------------------------------------------------
