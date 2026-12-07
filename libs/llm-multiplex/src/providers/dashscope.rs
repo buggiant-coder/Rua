@@ -10,7 +10,7 @@ use agent_types::{
     TokenUsage, ToolCall, ToolChoice,
 };
 
-use crate::error::LlmError;
+use crate::error::{LlmError, ModelIdentity};
 use crate::providers::openai_compatible::{OpenAiCompatibleConfig, OpenAiCompatibleProvider};
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
 
@@ -101,6 +101,10 @@ impl DashScopeChatModel {
 impl ChatModel for DashScopeChatModel {
     async fn chat(&self, mut request: ChatRequest) -> Result<ChatResponse, LlmError> {
         self.apply_dashscope_adjustments(&mut request);
+        let request_model_id = request
+            .model
+            .clone()
+            .unwrap_or_else(|| self.inner.model_info().id.clone());
 
         let mut options = serde_json::Map::new();
         super::reasoning::apply_defaults(&mut options, &self.generate_kwargs);
@@ -129,10 +133,15 @@ impl ChatModel for DashScopeChatModel {
         if enable_thinking {
             info!("DashScope: stream must be true when enable_thinking is true, using streaming");
             let stream = self.inner.chat_stream(request);
-            return collect_stream_to_response(stream).await;
+            return collect_stream_to_response(stream)
+                .await
+                .map_err(|error| provider_timeout_with_model(error, &request_model_id));
         }
 
-        self.inner.chat(request).await
+        self.inner
+            .chat(request)
+            .await
+            .map_err(|error| provider_timeout_with_model(error, &request_model_id))
     }
 
     fn chat_stream(&self, mut request: ChatRequest) -> EventStream {
@@ -145,6 +154,22 @@ impl ChatModel for DashScopeChatModel {
 
     fn model_info(&self) -> &ModelInfo {
         self.inner.model_info()
+    }
+}
+
+/// DashScope's thinking path collects an inner stream, which cannot see the
+/// request model when it reports HTTP 408. Attach the concrete model so a
+/// provider timeout is never model-less.
+fn provider_timeout_with_model(error: LlmError, model_id: &str) -> LlmError {
+    match error {
+        LlmError::ProviderTimeout { model, message } => LlmError::ProviderTimeout {
+            model: ModelIdentity {
+                provider_id: model.provider_id,
+                model_id: model_id.to_string(),
+            },
+            message,
+        },
+        other => other,
     }
 }
 

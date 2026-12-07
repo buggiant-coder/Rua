@@ -829,6 +829,7 @@ impl ChatModel for OpenAiCompatibleChatModel {
         if request.model.is_none() {
             request.model = Some(self.model_info.id.clone());
         }
+        let model_id = request.model.clone().unwrap_or_default();
 
         let provider = OpenAiCompatibleProvider {
             config: self.config.clone(),
@@ -854,7 +855,9 @@ impl ChatModel for OpenAiCompatibleChatModel {
         );
         let key_idx = self.key_selector.acquire();
         let transport = &self.transports[key_idx];
-        let result = transport.post("/chat/completions", &body).await;
+        let result = transport
+            .post_with_model("/chat/completions", &body, Some(&model_id))
+            .await;
         self.key_selector.release(key_idx);
         let response_text = result?;
 
