@@ -638,7 +638,7 @@ async fn run_summarizing_call(
     trace.mark("model_invocation_started");
     let mut stream = ctx
         .model
-        .chat_stream_with_idle_timeout(request, ctx.config.model_timeout());
+        .chat_stream_with_idle_timeout(request, ctx.config.stream_idle_timeout());
     let mut run_control = ctx.run_control.clone();
     let mut tool_call_ids_by_index = HashMap::new();
 
@@ -843,7 +843,7 @@ async fn run_model_iteration_attempt(
     trace.mark("model_invocation_started");
     let mut stream = ctx
         .model
-        .chat_stream_with_idle_timeout(request, ctx.config.model_timeout());
+        .chat_stream_with_idle_timeout(request, ctx.config.stream_idle_timeout());
     let mut run_control = ctx.run_control.clone();
 
     let mut text = String::new();

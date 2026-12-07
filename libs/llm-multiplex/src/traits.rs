@@ -74,9 +74,14 @@ pub trait ChatModel: Send + Sync {
 
     fn chat_stream(&self, request: ChatRequest) -> EventStream;
 
-    /// Bound inactivity within each provider attempt, not retry backoff or queueing.
-    /// Wrappers that retry, fall back, or delay invocation must forward this method
-    /// to each inner attempt instead of timing their combined stream. Zero disables it.
+    /// Bound the gap between model events once the model has started.
+    ///
+    /// The timer arms only after [`AgentEvent::ModelStarted`]: before that
+    /// point the wait belongs to the transport's first-response deadline, so a
+    /// stream-idle bound here must not race it. Every event restarts the
+    /// window. Wrappers that retry, fall back, or delay invocation must forward
+    /// this method to each inner attempt instead of timing their combined
+    /// stream. Zero disables this deadline only.
     fn chat_stream_with_idle_timeout(
         &self,
         request: ChatRequest,
@@ -88,30 +93,40 @@ pub trait ChatModel: Send + Sync {
         }
         let model = self.model_info().id.clone();
         Box::pin(async_stream::stream! {
+            let mut model_started = false;
             loop {
-                let wait_started = tokio::time::Instant::now();
-                let item = match tokio::time::timeout(idle_timeout, stream.next()).await {
-                    Ok(Some(item)) => item,
-                    Ok(None) => break,
-                    Err(_) => {
-                        drop(stream);
-                        yield Err(LlmError::Deadline(DeadlineExceeded {
-                            model: ModelIdentity {
-                                // The trait has model-local info only; the
-                                // provider-scoped owner fills this in when the
-                                // stream-idle deadline is enforced there.
-                                provider_id: String::new(),
-                                model_id: model,
-                            },
-                            kind: DeadlineKind::StreamIdle,
-                            limit: idle_timeout,
-                            elapsed: wait_started.elapsed(),
-                            attempt: None,
-                            request_id: None,
-                        }));
-                        break;
+                let item = if model_started {
+                    let wait_started = tokio::time::Instant::now();
+                    match tokio::time::timeout(idle_timeout, stream.next()).await {
+                        Ok(item) => item,
+                        Err(_) => {
+                            drop(stream);
+                            yield Err(LlmError::Deadline(DeadlineExceeded {
+                                model: ModelIdentity {
+                                    // The trait has model-local info only; the
+                                    // provider-scoped owner fills this in when
+                                    // the stream-idle deadline is enforced there.
+                                    provider_id: String::new(),
+                                    model_id: model,
+                                },
+                                kind: DeadlineKind::StreamIdle,
+                                limit: idle_timeout,
+                                elapsed: wait_started.elapsed(),
+                                attempt: None,
+                                request_id: None,
+                            }));
+                            break;
+                        }
                     }
+                } else {
+                    stream.next().await
                 };
+                let Some(item) = item else {
+                    break;
+                };
+                if item.as_ref().is_ok_and(AgentEvent::is_model_started) {
+                    model_started = true;
+                }
                 let terminal = item.as_ref().map_or(true, AgentEvent::is_terminal);
                 yield item;
                 if terminal {

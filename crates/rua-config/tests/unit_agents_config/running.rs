@@ -16,6 +16,29 @@ fn running_config_llm_retry_defaults_are_stable() {
 }
 
 #[test]
+fn llm_stream_idle_timeout_defaults_to_120_and_zero_disables_it() {
+    assert_eq!(
+        AgentsRunningConfig::default().llm_stream_idle_timeout_secs,
+        120
+    );
+
+    let disabled: AgentsRunningConfig =
+        serde_json::from_value(json!({"llm_stream_idle_timeout_secs": 0})).unwrap();
+    assert_eq!(disabled.llm_stream_idle_timeout_secs, 0);
+
+    let nulled: AgentsRunningConfig =
+        serde_json::from_value(json!({"llm_stream_idle_timeout_secs": null})).unwrap();
+    assert_eq!(nulled.llm_stream_idle_timeout_secs, 120);
+
+    let snapshot = ChatRunningConfig::from_agent_defaults(&disabled);
+    assert_eq!(
+        snapshot.resolve().unwrap().llm_stream_idle_timeout_secs,
+        0,
+        "chat snapshots must carry the per-Agent stream idle policy"
+    );
+}
+
+#[test]
 fn running_config_blocking_compaction_defaults_to_ninety_percent() {
     let running = AgentsRunningConfig::default();
 

@@ -14,10 +14,12 @@ pub struct ReactConfig {
     #[serde(default = "default_total_timeout_secs")]
     pub total_timeout_secs: u64,
 
-    /// Inactivity per provider attempt; excludes retry backoff and rate-limit queueing.
-    /// Zero disables this timeout. The optional total run deadline remains independent.
-    #[serde(default = "default_model_timeout_secs")]
-    pub model_timeout_secs: u64,
+    /// Maximum gap between model events after `ModelStarted`, measured per
+    /// provider attempt so retry backoff and rate-limit queueing are excluded.
+    /// Never armed before `ModelStarted`; zero disables this deadline only,
+    /// leaving the optional total run deadline independent.
+    #[serde(default = "default_stream_idle_timeout_secs")]
+    pub stream_idle_timeout_secs: u64,
 
     #[serde(default = "default_tool_timeout_secs")]
     pub tool_timeout_secs: u64,
@@ -65,7 +67,7 @@ fn default_max_iterations() -> u32 {
 fn default_total_timeout_secs() -> u64 {
     0
 }
-fn default_model_timeout_secs() -> u64 {
+fn default_stream_idle_timeout_secs() -> u64 {
     120
 }
 fn default_tool_timeout_secs() -> u64 {
@@ -97,7 +99,7 @@ impl Default for ReactConfig {
         Self {
             max_iterations: default_max_iterations(),
             total_timeout_secs: default_total_timeout_secs(),
-            model_timeout_secs: default_model_timeout_secs(),
+            stream_idle_timeout_secs: default_stream_idle_timeout_secs(),
             tool_timeout_secs: default_tool_timeout_secs(),
             parallel_tool_calls: default_parallel_tool_calls(),
             max_parallel_tools: default_max_parallel_tools(),
@@ -120,8 +122,8 @@ impl ReactConfig {
         Duration::from_secs(self.total_timeout_secs)
     }
 
-    pub fn model_timeout(&self) -> Duration {
-        Duration::from_secs(self.model_timeout_secs)
+    pub fn stream_idle_timeout(&self) -> Duration {
+        Duration::from_secs(self.stream_idle_timeout_secs)
     }
 
     pub fn tool_timeout(&self) -> Duration {
