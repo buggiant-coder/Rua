@@ -2369,11 +2369,7 @@ async fn inbound_epoch_adoption_rebinds_the_sync_node_to_the_rotated_epoch_key()
     owner.clear_sync_node().await;
 }
 
-fn set_peer_direct_addrs(
-    root: &std::path::Path,
-    peer: &DeviceIdentity,
-    addr: &iroh::EndpointAddr,
-) {
+fn set_peer_direct_addrs(root: &std::path::Path, peer: &DeviceIdentity, addr: &iroh::EndpointAddr) {
     let store = rua_sync::control_store::SyncControlStore::from_data_dir(root);
     let mut list = store.read_device_list().expect("read Device List");
     let peer_id = peer.device_id_short();
@@ -2430,15 +2426,23 @@ async fn detached_history_sync_rebinds_the_sync_node_before_draining() {
         TEST_GROUP_PASSWORD,
     );
     let recovery_signing_key = seeded.recovery_signing_key;
-    let owner_device =
-        DeviceIdentity::generate_or_load(owner_tmp.path()).expect("owner identity");
+    let owner_device = DeviceIdentity::generate_or_load(owner_tmp.path()).expect("owner identity");
     let adopter_device =
         DeviceIdentity::generate_or_load(adopter_tmp.path()).expect("reload adopter identity");
-    let seeded_list = rua_sync::control_store::SyncControlStore::from_sync_dir(
-        owner_tmp.path().join("sync"),
-    )
-    .read_device_list()
-    .expect("read seeded Device List");
+    let seeded_list =
+        rua_sync::control_store::SyncControlStore::from_sync_dir(owner_tmp.path().join("sync"))
+            .read_device_list()
+            .expect("read seeded Device List");
+
+    // Create the adopter *before* its sync control state exists. `AppState::load`
+    // only starts the background Sync Runtime (scheduler + liveactor) when sync
+    // was enabled at load, so this keeps the detached worker the only consumer
+    // of the adoption. A background liveactor would adopt the same epoch
+    // concurrently and race its rebind against the worker's drain.
+    let adopter_state = AppState::from_tempdir(
+        adopter_tmp.path().to_path_buf(),
+        rua_server::ServerProfile::Test,
+    );
     // The adopter copies the pre-rotation chain/ring so it has not observed the
     // removal yet, exactly like a Device that has been offline.
     sync_network::copy_network_state_with_list(
@@ -2447,11 +2451,14 @@ async fn detached_history_sync_rebinds_the_sync_node_before_draining() {
         &adopter_device,
         &seeded_list,
     );
+    adopter_state
+        .sync_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
 
-    let owner_state =
-        AppState::from_tempdir(owner_tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
-    let adopter_state =
-        AppState::from_tempdir(adopter_tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
+    let owner_state = AppState::from_tempdir(
+        owner_tmp.path().to_path_buf(),
+        rua_server::ServerProfile::Test,
+    );
     owner_state
         .ensure_device_network_runtime()
         .await
@@ -2564,6 +2571,27 @@ async fn detached_history_sync_rebinds_the_sync_node_before_draining() {
         &local_endpoint_addr(&rotated_owner_node),
     );
     refresh_transport_admission(&adopter_state).await;
+
+    // Epoch manifests are plaintext, key-addressed entries, and a docs sync that
+    // already knows an entry does not re-fetch its content blob. Publish the
+    // advertised chain into the adopter's own doc so adoption reads it locally
+    // instead of depending on a blob download racing the worker. The worker
+    // still performs the real adopt -> awaited rebind -> drain sequence.
+    let adopter_manifest_log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
+        adopter_node.doc().clone(),
+        adopter_device.to_iroh_author(),
+        adopter_node.sync_key().clone(),
+        adopter_node.blobs_store().clone(),
+    );
+    for manifest in &rotated.chain.manifests {
+        rua_sync::network_epoch::publish_epoch_manifest(
+            &adopter_manifest_log,
+            &namespace,
+            manifest,
+        )
+        .await
+        .expect("publish rotated epoch manifest on the adopter");
+    }
 
     // A domain entry written after the rotation is encrypted under the new
     // epoch. The adopter can only apply it once it adopts and rebuilds.
