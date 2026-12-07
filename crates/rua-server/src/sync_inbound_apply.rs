@@ -34,6 +34,34 @@ impl std::fmt::Display for LocalSyncCompletionError {
 
 impl std::error::Error for LocalSyncCompletionError {}
 
+/// Failure while adopting a newer verified epoch.
+#[derive(Debug)]
+pub enum EpochAdoptionError {
+    /// The advertised chain could not be read or verified. Nothing was
+    /// adopted; callers may keep draining with the local epoch and retry later.
+    Adopt(rua_sync::SyncError),
+    /// The epoch was adopted on disk, but the live `SyncNode` could not be
+    /// rebuilt against the new Content Key.
+    Rebind(rua_sync::SyncError),
+}
+
+impl std::fmt::Display for EpochAdoptionError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Adopt(error) => write!(f, "epoch adoption failed: {error}"),
+            Self::Rebind(error) => write!(f, "epoch rebind failed: {error}"),
+        }
+    }
+}
+
+impl std::error::Error for EpochAdoptionError {}
+
+impl From<rua_sync::SyncError> for EpochAdoptionError {
+    fn from(error: rua_sync::SyncError) -> Self {
+        Self::Adopt(error)
+    }
+}
+
 /// Hook fired once when the active epoch no longer lists the local Device.
 ///
 /// It runs the same teardown as `disable_sync`; it is invoked from a separate
@@ -41,15 +69,44 @@ impl std::error::Error for LocalSyncCompletionError {}
 type LocalRemovalHook =
     Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
+/// Future that completes once the shared `SyncNode` has been rebuilt against
+/// the newly adopted epoch's Content Key. The error is surfaced to the waiting
+/// (single-shot) caller so a failed rebuild is never reported as success.
+pub(crate) type EpochRebindFuture =
+    std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
+
 /// Hook fired once after a newer verified epoch has been adopted.
 ///
 /// The adoption path only rewrites the epoch chain and Content Key ring on
 /// disk. A live `SyncNode` (and the `OpaqueReplicaLog` behind payload GC)
 /// keeps the key it was bound with, so an adopting Device must also rebuild the
-/// node or every payload GC round aborts. Rebuilding takes process-wide locks
-/// and restarts the Sync Runtime, so it runs from a spawned task after
-/// `adopt_epoch_updates` returns — same shape as [`LocalRemovalHook`].
-type EpochAdoptedHook = LocalRemovalHook;
+/// node or every payload GC round aborts.
+///
+/// Whether the rebuild may run in the background depends on the caller:
+///
+/// * the daily inbound path keeps draining entries that stay in the inbox for
+///   a later retry, so [`Self::wait_for_completion`] is `false` and the rebuild
+///   is spawned;
+/// * the detached history worker drains exactly once and then exits, so it
+///   must await the rebuild before continuing to the drain — otherwise entries
+///   written under the new epoch are left behind with no retry.
+#[derive(Clone)]
+pub(crate) struct EpochAdoptedHook {
+    run: Arc<dyn Fn() -> EpochRebindFuture + Send + Sync>,
+    wait_for_completion: bool,
+}
+
+impl EpochAdoptedHook {
+    /// Hook whose rebuild must finish before the caller continues draining.
+    pub(crate) fn wait_for_completion(
+        run: Arc<dyn Fn() -> EpochRebindFuture + Send + Sync>,
+    ) -> Self {
+        Self {
+            run,
+            wait_for_completion: true,
+        }
+    }
+}
 
 #[derive(Clone)]
 struct ResourceApplicationContext {
@@ -142,23 +199,30 @@ impl InboundApplyRuntime {
             },
             epoch_adopted_hook: {
                 let state = state.clone();
-                Some(Arc::new(move || {
-                    let state = state.clone();
-                    Box::pin(async move {
-                        // `rebind_sync_node_after_key_rotation` documents that
-                        // the caller holds `sync_control_lock`.
-                        let _control = state.sync_control_lock.lock().await;
-                        if let Err(error) = state
-                            .rebind_sync_node_after_key_rotation("inbound_epoch_adoption")
-                            .await
-                        {
-                            tracing::warn!(
-                                %error,
-                                "[sync] failed to rebind SyncNode after inbound epoch adoption"
-                            );
-                        }
-                    })
-                }))
+                Some(EpochAdoptedHook {
+                    run: Arc::new(move || {
+                        let state = state.clone();
+                        Box::pin(async move {
+                            // `rebind_sync_node_after_key_rotation` documents
+                            // that the caller holds `sync_control_lock`.
+                            let _control = state.sync_control_lock.lock().await;
+                            if let Err(error) = state
+                                .rebind_sync_node_after_key_rotation("inbound_epoch_adoption")
+                                .await
+                            {
+                                tracing::warn!(
+                                    %error,
+                                    "[sync] failed to rebind SyncNode after inbound epoch adoption"
+                                );
+                                return Err(error);
+                            }
+                            Ok(())
+                        })
+                    }),
+                    // Daily inbound entries stay in the inbox and retry, so the
+                    // rebuild can run in the background.
+                    wait_for_completion: false,
+                })
             },
         }
     }
@@ -177,6 +241,7 @@ impl InboundApplyRuntime {
         inbound_inbox: Arc<rua_sync::inbound_inbox::InboundInbox>,
         apply_lock: Arc<tokio::sync::Mutex<()>>,
         project_catalog: Arc<rua_project::ProjectCatalog>,
+        epoch_adopted_hook: Option<EpochAdoptedHook>,
     ) -> Self {
         Self {
             resource_application: None,
@@ -199,10 +264,10 @@ impl InboundApplyRuntime {
             device_presence: None,
             sync_key_cell: None,
             local_removal_hook: None,
-            // `from_parts` callers hold only weak subsystem handles (the
-            // detached remote-history sync path), so they cannot rebuild the
-            // node; adoption there keeps the old key and logs a warning.
-            epoch_adopted_hook: None,
+            // The detached remote-history worker drains exactly once, so the
+            // caller injects a hook that must complete the SyncNode rebuild
+            // before the drain continues.
+            epoch_adopted_hook,
         }
     }
 
@@ -220,6 +285,37 @@ impl InboundApplyRuntime {
     pub async fn repair_scan_and_drain_staged(
         &self,
     ) -> Result<rua_sync::inbound_inbox::RepairScanReport, LocalSyncCompletionError> {
+        // The waiting mode (detached history worker) must finish the SyncNode
+        // rebuild before it drains, and the rebuild takes `apply_lock`
+        // internally. Awaiting it while this task holds that lock would
+        // deadlock, so adoption runs here, *before* the drain acquires the
+        // lock. Do not "unify" this back into `drain_once_inner`.
+        let adopted_before_lock = if self.epoch_rebind_blocks_drain() {
+            match self.adopt_epoch_updates().await {
+                Ok(keep_draining) => Some(keep_draining),
+                Err(EpochAdoptionError::Adopt(error)) => {
+                    // Nothing was adopted: keep the historical behaviour of
+                    // draining with the local epoch so a later retry can adopt.
+                    tracing::warn!(
+                        %error,
+                        "[liveactor] epoch adoption failed; applying with local epoch"
+                    );
+                    Some(true)
+                }
+                Err(EpochAdoptionError::Rebind(error)) => {
+                    // This runtime drains once and then ends; continuing would
+                    // leave entries under the new epoch unapplied with no
+                    // retry, so a failed rebind fails the pull.
+                    tracing::error!(
+                        %error,
+                        "[liveactor] epoch rebind failed for detached history sync"
+                    );
+                    return Err(LocalSyncCompletionError::InboxDrain(error));
+                }
+            }
+        } else {
+            None
+        };
         let _guard = self.apply_lock.lock().await;
         let bound_network = self.bound_sync_network().await.map_err(|e| {
             LocalSyncCompletionError::RepairScan(rua_sync::SyncError::Store(format!(
@@ -231,9 +327,13 @@ impl InboundApplyRuntime {
             .repair_scan_doc_entries(bound_network.doc())
             .await
             .map_err(LocalSyncCompletionError::RepairScan)?;
-        self.drain_once_inner()
-            .await
-            .map_err(LocalSyncCompletionError::InboxDrain)?;
+        // `Some(false)` means the local Device was removed from the active
+        // epoch: keep the repair report but stop draining.
+        if adopted_before_lock != Some(false) {
+            self.drain_once_inner(adopted_before_lock.is_none())
+                .await
+                .map_err(LocalSyncCompletionError::InboxDrain)?;
+        }
         let retryable = self
             .inbound_inbox
             .count_by_state(rua_sync::inbound_inbox::InboxState::Retryable)
@@ -254,15 +354,23 @@ impl InboundApplyRuntime {
 
     pub async fn drain_once(&self) -> Result<(), rua_sync::SyncError> {
         let _guard = self.apply_lock.lock().await;
-        self.drain_once_inner().await
+        self.drain_once_inner(true).await
     }
 
-    async fn drain_once_inner(&self) -> Result<(), rua_sync::SyncError> {
-        match self.adopt_epoch_updates().await {
-            Ok(true) => {}
-            Ok(false) => return Ok(()),
-            Err(error) => {
-                tracing::warn!(%error, "[liveactor] epoch adoption failed; applying with local epoch");
+    fn epoch_rebind_blocks_drain(&self) -> bool {
+        self.epoch_adopted_hook
+            .as_ref()
+            .is_some_and(|hook| hook.wait_for_completion)
+    }
+
+    async fn drain_once_inner(&self, adopt_epochs: bool) -> Result<(), rua_sync::SyncError> {
+        if adopt_epochs {
+            match self.adopt_epoch_updates().await {
+                Ok(true) => {}
+                Ok(false) => return Ok(()),
+                Err(error) => {
+                    tracing::warn!(%error, "[liveactor] epoch adoption failed; applying with local epoch");
+                }
             }
         }
         let merge_store =
@@ -583,7 +691,7 @@ impl InboundApplyRuntime {
     /// `disable_sync` runs in the background and no key is adopted.
     ///
     /// Returns `Ok(false)` in that case so the caller stops draining now.
-    pub async fn adopt_epoch_updates(&self) -> Result<bool, rua_sync::SyncError> {
+    pub async fn adopt_epoch_updates(&self) -> Result<bool, EpochAdoptionError> {
         let sync_dir = self.data_dir.join("sync");
         let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
         let local_chain = match store.read_epoch_chain()? {
@@ -679,12 +787,26 @@ impl InboundApplyRuntime {
                     "[liveactor] adopted rotated Content Key epoch"
                 );
                 // The chain and ring are on disk, but the running node and its
-                // payload-GC replica log still hold the previous key. Rebind
-                // from a background task; rebuilding inline would run while the
-                // caller may still be using this node and holding apply locks.
+                // payload-GC replica log still hold the previous key. The daily
+                // inbound path spawns the rebuild because its entries stay in
+                // the inbox and retry; the detached history worker awaits it
+                // because it drains exactly once. Callers of the waiting mode
+                // must adopt before taking `apply_lock` (the rebuild takes the
+                // same mutex), see `repair_scan_and_drain_staged`.
                 if let Some(hook) = self.epoch_adopted_hook.as_ref() {
-                    let future = hook();
-                    tokio::spawn(future);
+                    let future = (hook.run)();
+                    if hook.wait_for_completion {
+                        if let Err(error) = future.await {
+                            // The detached worker has no second drain, so a
+                            // failed rebuild must fail the pull instead of
+                            // continuing with a node bound to the old key.
+                            return Err(EpochAdoptionError::Rebind(rua_sync::SyncError::Store(
+                                format!("SyncNode rebind after epoch adoption failed: {error}"),
+                            )));
+                        }
+                    } else {
+                        tokio::spawn(future);
+                    }
                 } else {
                     tracing::warn!(
                         "[liveactor] no epoch-adopted hook installed; SyncNode keeps the pre-rotation key"

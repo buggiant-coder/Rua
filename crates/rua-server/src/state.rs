@@ -280,6 +280,13 @@ pub struct AppState {
     pub acp_chat_registry: Arc<crate::services::acp_chat_registry::AcpChatRegistry>,
 }
 
+/// Request to rebuild the shared `SyncNode` after the detached history worker
+/// adopted a rotated epoch. The worker only holds a `WeakUnboundedSender`, so
+/// it never keeps `AppState` alive; the executor acknowledges through `done`.
+struct EpochRebindRequest {
+    done: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+
 #[derive(Clone)]
 struct SyncRekeyRuntimeContext {
     rua_root: PathBuf,
@@ -294,6 +301,9 @@ struct SyncRekeyRuntimeContext {
     registry: Weak<dyn WorkspaceRegistry>,
     inbound_inbox: Weak<rua_sync::inbound_inbox::InboundInbox>,
     inbound_apply_lock: Weak<tokio::sync::Mutex<()>>,
+    /// Weak so the detached history worker cannot keep the rebind executor
+    /// (and through it `AppState`) alive.
+    epoch_rebind_tx: tokio::sync::mpsc::WeakUnboundedSender<EpochRebindRequest>,
 }
 
 #[derive(Clone)]
@@ -371,6 +381,51 @@ async fn clear_sync_node_parts(
     device_network_availability.mark_suspended();
 }
 
+/// Executor for `EpochRebindRequest`s raised by the detached history worker.
+///
+/// It holds the strong `AppState` (so the worker can keep only a Weak sender)
+/// and exits when the server shuts down, dropping the only strong sender.
+fn spawn_epoch_rebind_executor(
+    state: &AppState,
+    keepalive_tx: tokio::sync::mpsc::UnboundedSender<EpochRebindRequest>,
+    mut requests: tokio::sync::mpsc::UnboundedReceiver<EpochRebindRequest>,
+) {
+    let state = state.clone();
+    let mut shutdown = state.shutdown_rx();
+    tokio::spawn(async move {
+        // Hold the strong sender here: upgrades succeed while this executor
+        // lives and fail as soon as it exits on shutdown.
+        let _keepalive = keepalive_tx;
+        loop {
+            tokio::select! {
+                changed = shutdown.changed() => {
+                    if changed.is_err() || *shutdown.borrow() {
+                        break;
+                    }
+                }
+                request = requests.recv() => {
+                    let Some(request) = request else {
+                        break;
+                    };
+                    // `rebind_sync_node_after_key_rotation` documents that the
+                    // caller holds `sync_control_lock`.
+                    let _control = state.sync_control_lock.lock().await;
+                    let result = state
+                        .rebind_sync_node_after_key_rotation("detached_history_sync_adoption")
+                        .await;
+                    if let Err(error) = result.as_ref() {
+                        tracing::error!(
+                            %error,
+                            "[sync] detached history sync failed to rebind SyncNode after epoch adoption"
+                        );
+                    }
+                    let _ = request.done.send(result);
+                }
+            }
+        }
+    });
+}
+
 async fn remote_conversation_history_sync_from_context(
     context: &SyncRekeyRuntimeContext,
     source_device_id: &str,
@@ -412,6 +467,47 @@ async fn remote_conversation_history_sync_from_context(
         .upgrade()
         .ok_or_else(|| "sync inbound apply lock is gone".to_string())?;
 
+    // The worker holds only a Weak sender. The executor owns the shared
+    // `AppState` and performs the rebuild, so the worker never entangles the
+    // server lifetime. `wait_for_completion` keeps the drain from running
+    // before the rebuilt node carries the adopted epoch's key.
+    let epoch_rebind_tx = context.epoch_rebind_tx.clone();
+    let epoch_adopted_hook =
+        crate::sync_inbound_apply::EpochAdoptedHook::wait_for_completion(Arc::new(move || {
+            let epoch_rebind_tx = epoch_rebind_tx.clone();
+            Box::pin(async move {
+                let Some(tx) = epoch_rebind_tx.upgrade() else {
+                    let error =
+                        "epoch rebind executor is gone (server shutting down?)".to_string();
+                    tracing::error!(
+                        %error,
+                        "[sync] detached history sync cannot rebuild the adopted epoch's SyncNode"
+                    );
+                    return Err(error);
+                };
+                let (done_tx, done_rx) = tokio::sync::oneshot::channel();
+                if tx.send(EpochRebindRequest { done: done_tx }).is_err() {
+                    let error = "epoch rebind executor stopped".to_string();
+                    tracing::error!(
+                        %error,
+                        "[sync] detached history sync cannot rebuild the adopted epoch's SyncNode"
+                    );
+                    return Err(error);
+                }
+                match done_rx.await {
+                    Ok(result) => result,
+                    Err(_) => {
+                        let error = "epoch rebind result was dropped".to_string();
+                        tracing::error!(
+                            %error,
+                            "[sync] detached history sync lost the epoch rebind result"
+                        );
+                        Err(error)
+                    }
+                }
+            })
+        }));
+
     crate::sync_cycle::run_sync_cycle_to_device_id(
         &sync_node,
         &context.rua_root.join("sync"),
@@ -431,6 +527,7 @@ async fn remote_conversation_history_sync_from_context(
         inbound_inbox,
         inbound_apply_lock,
         project_catalog,
+        Some(epoch_adopted_hook),
     )
     .repair_scan_and_drain()
     .await
@@ -1829,6 +1926,8 @@ impl AppState {
             acp_chat_registry,
         };
 
+        let (epoch_rebind_tx, epoch_rebind_rx) =
+            tokio::sync::mpsc::unbounded_channel::<EpochRebindRequest>();
         {
             let history_context = SyncRekeyRuntimeContext {
                 rua_root: state.rua_root.clone(),
@@ -1843,6 +1942,7 @@ impl AppState {
                 registry: Arc::downgrade(&state.registry),
                 inbound_inbox: Arc::downgrade(&state.inbound_inbox),
                 inbound_apply_lock: Arc::downgrade(&state.inbound_apply_lock),
+                epoch_rebind_tx: epoch_rebind_tx.downgrade(),
             };
             tokio::spawn(async move {
                 while let Some(request) = remote_history_sync_rx.recv().await {
@@ -1856,6 +1956,7 @@ impl AppState {
             });
         }
 
+        spawn_epoch_rebind_executor(&state, epoch_rebind_tx, epoch_rebind_rx);
         state.chat_task.install_publication(
             crate::sync_publication::SyncPublicationRuntime::from_app_state(&state),
         );
