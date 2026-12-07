@@ -367,7 +367,7 @@
       "title": "项目对话",
       "new": "新建项目对话",
       "model": "项目对话模型",
-      "agent": "对话智能体",
+      "agent": "项目对话智能体",
       "agentFallback": "智能体",
       "unavailableAgent": "智能体不可用",
       "unavailableSelection": "所选智能体不可用",

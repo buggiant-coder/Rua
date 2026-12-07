@@ -1620,7 +1620,6 @@ function DevicesSection({
           ? t(
               "devices.removeRotated",
               "Device removed. Remaining devices will update automatically.",
-              { epoch: result.rotated_epoch },
             )
           : t("devices.removeSuccess", "Device removed"),
       );
