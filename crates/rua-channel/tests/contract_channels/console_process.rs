@@ -535,7 +535,7 @@ async fn process_converts_runtime_panic_into_visible_error_terminal() {
         events.iter().any(|event| {
             matches!(
                 event,
-                Ok(RuntimeEvent::Error { error })
+                Ok(RuntimeEvent::Error { error, .. })
                     if error.to_string().contains("simulated provider panic")
             )
         }),

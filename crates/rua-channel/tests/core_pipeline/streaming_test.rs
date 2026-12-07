@@ -42,6 +42,8 @@ async fn does_not_merge_across_tool_boundary() {
             error: rua_core::RuaError::Runtime {
                 message: "test error".into(),
             },
+            code: None,
+            metadata: serde_json::Value::Null,
         },
         RuntimeEvent::TextDelta {
             delta: "After".into(),

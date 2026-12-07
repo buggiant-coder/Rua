@@ -942,7 +942,7 @@ impl WebUiSseAdapter {
                 self.usage_data = Some((input_tokens, output_tokens, total_tokens));
             }
 
-            RuntimeEvent::Error { error } => {
+            RuntimeEvent::Error { error, .. } => {
                 self.ensure_response_started(&mut events);
                 let error_detail = error.to_string();
                 let error_code = serde_json::to_value(error)
@@ -1624,6 +1624,8 @@ impl ConsoleChannelService {
                             error: rua_core::RuaError::Runtime {
                                 message: format!("Agent runtime error: {e}"),
                             },
+                            code: None,
+                            metadata: serde_json::Value::Null,
                         }))
                         .await;
                     let _ = tx
@@ -1825,6 +1827,8 @@ impl ConsoleChannelService {
                         error: rua_core::RuaError::Runtime {
                             message: error_detail,
                         },
+                        code: None,
+                        metadata: serde_json::Value::Null,
                     }))
                     .await;
                 let _ = panic_tx

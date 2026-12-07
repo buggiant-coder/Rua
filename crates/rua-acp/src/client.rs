@@ -265,6 +265,8 @@ impl AcpClientAdapter {
                                     error: rua_core::error::RuaError::Runtime {
                                         message: e.to_string(),
                                     },
+                                    code: None,
+                                    metadata: serde_json::Value::Null,
                                 });
                             }
                             let _ = event_tx.send(RuntimeEvent::End {

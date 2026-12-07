@@ -104,7 +104,7 @@ impl rua_cron::CronChannelSender for WorkspaceCronChannelSender {
                 RuntimeEvent::TextDelta { delta, .. } if !delta.is_empty() => {
                     return self.send_text(agent_id, channel, target, delta).await;
                 }
-                RuntimeEvent::Error { error } => {
+                RuntimeEvent::Error { error, .. } => {
                     return self
                         .send_text(agent_id, channel, target, &error.to_string())
                         .await;
@@ -294,7 +294,7 @@ impl rua_cron::CronAgentRunner for WorkspaceCronAgentRunner {
         while let Some(event) = stream.next().await {
             match event {
                 Ok(RuntimeEvent::TextDelta { delta, .. }) => response.push_str(&delta),
-                Ok(RuntimeEvent::Error { error }) => return Err(error),
+                Ok(RuntimeEvent::Error { error, .. }) => return Err(error),
                 Ok(_) => {}
                 Err(e) => return Err(e),
             }

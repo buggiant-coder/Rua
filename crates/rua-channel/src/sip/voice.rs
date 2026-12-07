@@ -140,7 +140,7 @@ pub(super) async fn run_call(
                                     while let Some(event) = stream.next().await {
                                         match event {
                                             RuntimeEvent::TextDelta { delta, .. } => reply.push_str(&delta),
-                                            RuntimeEvent::Error { error } => {
+                                            RuntimeEvent::Error { error, .. } => {
                                                 return Err(RuaError::Runtime { message: error.to_string() });
                                             }
                                             _ => {}

@@ -51,7 +51,7 @@ async fn drain_text(rx: &mut tokio::sync::mpsc::UnboundedReceiver<RuntimeEvent>)
         match ev {
             RuntimeEvent::TextDelta { delta, .. } => out.push_str(&delta),
             RuntimeEvent::End { .. } => break,
-            RuntimeEvent::Error { error } => panic!("turn failed: {error}"),
+            RuntimeEvent::Error { error, .. } => panic!("turn failed: {error}"),
             _ => {}
         }
     }

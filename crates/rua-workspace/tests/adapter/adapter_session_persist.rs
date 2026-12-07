@@ -202,7 +202,7 @@ async fn replicated_session_recovers_external_input_and_approval_or_rejects_conf
         .unwrap();
     let events = adapter.handle(req.clone()).await.collect::<Vec<_>>().await;
     assert!(
-        matches!(&events[..],[RuntimeEvent::Error{error}] if error.to_string().contains("deleted")),
+        matches!(&events[..],[RuntimeEvent::Error{error, ..}] if error.to_string().contains("deleted")),
         "{events:?}"
     );
     std::fs::remove_file(&db).unwrap();
@@ -215,7 +215,7 @@ async fn replicated_session_recovers_external_input_and_approval_or_rejects_conf
         .unwrap();
     let events = adapter.handle(req).await.collect::<Vec<_>>().await;
     assert!(
-        matches!(&events[..],[RuntimeEvent::Error{error}] if error.to_string().contains("multiple Chats")),
+        matches!(&events[..],[RuntimeEvent::Error{error, ..}] if error.to_string().contains("multiple Chats")),
         "{events:?}"
     );
     assert_eq!(gateway.0.lock().unwrap().len(), 2);

@@ -382,7 +382,7 @@ async fn mock_runner_receives_exact_selected_permission_option() {
                 assert!(prompt.is_some_and(|value| value.contains("ACP")));
                 break request_id;
             }
-            RuntimeEvent::Error { error } => panic!("turn failed: {error}"),
+            RuntimeEvent::Error { error, .. } => panic!("turn failed: {error}"),
             _ => {}
         }
     };
@@ -407,7 +407,7 @@ async fn mock_runner_receives_exact_selected_permission_option() {
         match event {
             RuntimeEvent::TextDelta { delta, .. } => output.push_str(&delta),
             RuntimeEvent::End { .. } => break,
-            RuntimeEvent::Error { error } => panic!("turn failed: {error}"),
+            RuntimeEvent::Error { error, .. } => panic!("turn failed: {error}"),
             _ => {}
         }
     }

@@ -177,7 +177,7 @@ impl HistoryManager {
                 self.messages
                     .push(HistoryMessage::plugin_call_output(result.clone()));
             }
-            RuntimeEvent::Error { error } => {
+            RuntimeEvent::Error { error, .. } => {
                 self.flush_pending();
                 self.messages.push(HistoryMessage::error(error.to_string()));
             }
@@ -333,6 +333,15 @@ pub enum RuntimeEvent {
 
     Error {
         error: RuaError,
+
+        /// Stable wire-facing error code carried from the agent event layer.
+        /// Never re-derived from `error`'s kind.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+
+        /// Structured error metadata carried verbatim from the agent event layer.
+        #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+        metadata: serde_json::Value,
     },
 
     End {

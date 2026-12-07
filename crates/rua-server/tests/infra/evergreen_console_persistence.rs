@@ -2453,7 +2453,7 @@ async fn console_chat_persists_failed_runtime_as_closed_evergreen_turn() {
         events.iter().any(|event| {
             matches!(
                 event,
-                Ok(dto::ChatEvent::Error { detail }) if detail.contains("model unavailable")
+                Ok(dto::ChatEvent::Error { detail, .. }) if detail.contains("model unavailable")
             )
         }),
         "events: {events:?}"
@@ -2528,7 +2528,7 @@ async fn console_chat_keeps_partial_assistant_output_when_runtime_fails() {
         events.iter().any(|event| {
             matches!(
                 event,
-                Ok(dto::ChatEvent::Error { detail }) if detail.contains("provider disconnected")
+                Ok(dto::ChatEvent::Error { detail, .. }) if detail.contains("provider disconnected")
             )
         }),
         "events: {events:?}"
@@ -2614,7 +2614,7 @@ async fn failed_runtime_fact_is_injected_as_system_context_on_next_turn() {
         failed_events.iter().any(|event| {
             matches!(
                 event,
-                Ok(dto::ChatEvent::Error { detail }) if detail.contains("model unavailable")
+                Ok(dto::ChatEvent::Error { detail, .. }) if detail.contains("model unavailable")
             )
         }),
         "events: {failed_events:?}"

@@ -614,7 +614,7 @@ impl ChannelManager {
             if let Some(response) = process.handle_chat_control(&req).await {
                 if let RuntimeEvent::TextDelta { delta, .. } = response {
                     self.send_text(&channel_id, target, delta).await?;
-                } else if let RuntimeEvent::Error { error } = response {
+                } else if let RuntimeEvent::Error { error, .. } = response {
                     return Err(error);
                 }
                 return Ok(());

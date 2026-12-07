@@ -40,6 +40,8 @@ fn independent_display_flags_match_renderer_and_sse_without_hiding_control_event
                 error: rua_core::RuaError::Runtime {
                     message: "error".into(),
                 },
+                code: None,
+                metadata: serde_json::Value::Null,
             },
             RuntimeEvent::ToolApprovalPending {
                 call_id: "call".into(),

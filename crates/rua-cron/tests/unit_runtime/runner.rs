@@ -259,6 +259,8 @@ impl CronAgentRunner for TerminalRunner {
                 error: RuaError::Runtime {
                     message: "runtime failure".into(),
                 },
+                code: None,
+                metadata: serde_json::Value::Null,
             }
         } else {
             RuntimeEvent::End {

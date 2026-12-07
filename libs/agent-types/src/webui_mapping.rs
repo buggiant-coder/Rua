@@ -52,3 +52,33 @@ pub fn content_part_message_type(part: &ContentPart) -> Option<&'static str> {
 pub fn is_user_visible(event: &AgentEvent) -> bool {
     agent_event_message_type(event).is_some()
 }
+
+/// The error payload a WebUI `ERROR` message must carry.
+///
+/// `code` and `metadata` are passed through verbatim; the mapping layer never
+/// synthesizes them from the human-readable `message`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WebuiErrorPayload<'a> {
+    pub code: Option<&'a str>,
+    pub message: &'a str,
+    pub retryable: bool,
+    pub metadata: &'a serde_json::Value,
+}
+
+pub fn error_payload(event: &AgentEvent) -> Option<WebuiErrorPayload<'_>> {
+    match event {
+        AgentEvent::Error {
+            code,
+            message,
+            retryable,
+            metadata,
+        } => Some(WebuiErrorPayload {
+            code: code.as_deref(),
+            message,
+            retryable: *retryable,
+            metadata,
+        }),
+        #[allow(unreachable_patterns)]
+        _ => None,
+    }
+}

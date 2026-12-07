@@ -4,6 +4,8 @@ mod chat_search;
 mod chats_lifecycle;
 #[path = "contract_chats_http/deletion_admission.rs"]
 mod deletion_admission;
+#[path = "contract_chats_http/model_error_mapping.rs"]
+mod model_error_mapping;
 #[path = "contract_chats_http/support.rs"]
 mod support;
 #[path = "contract_chats_http/target_file_read.rs"]

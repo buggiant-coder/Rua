@@ -27,6 +27,10 @@ pub enum ApiError {
 
     Unavailable(String),
 
+    TooManyRequests(String),
+
+    GatewayTimeout(String),
+
     Core(RuaError),
 }
 
@@ -93,6 +97,14 @@ impl IntoResponse for ApiError {
                 tracing::warn!(%msg, "503 service unavailable");
                 (StatusCode::SERVICE_UNAVAILABLE, detail_json(&msg))
             }
+            Self::TooManyRequests(msg) => {
+                tracing::warn!(%msg, "429 too many requests");
+                (StatusCode::TOO_MANY_REQUESTS, detail_json(&msg))
+            }
+            Self::GatewayTimeout(msg) => {
+                tracing::warn!(%msg, "504 gateway timeout");
+                (StatusCode::GATEWAY_TIMEOUT, detail_json(&msg))
+            }
             Self::Core(err) => {
                 let status = StatusCode::from_u16(err.status_code())
                     .unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
@@ -117,19 +129,48 @@ impl From<RuaError> for ApiError {
 
 impl From<llm_multiplex::LlmError> for ApiError {
     fn from(e: llm_multiplex::LlmError) -> Self {
+        use llm_multiplex::DeadlineKind;
+
         let msg = e.to_string();
         match e {
             llm_multiplex::LlmError::Auth { .. } => Self::Unauthorized(msg),
             llm_multiplex::LlmError::ModelNotFound { .. } => Self::NotFound(msg),
             llm_multiplex::LlmError::RateLimit { .. }
             | llm_multiplex::LlmError::Server { .. }
-            | llm_multiplex::LlmError::Deadline(_)
-            | llm_multiplex::LlmError::ProviderTimeout { .. }
             | llm_multiplex::LlmError::Connection { .. } => Self::Unavailable(msg),
+            llm_multiplex::LlmError::Deadline(deadline) => match deadline.kind {
+                // Queue exhaustion is not a bad request; tell the client to
+                // back off instead of retrying immediately.
+                DeadlineKind::Acquire => Self::TooManyRequests(msg),
+                // Budgets that span attempts belong to the gateway timeout
+                // class (ADR-0064), not an unavailable upstream.
+                DeadlineKind::RetryBudget => Self::GatewayTimeout(msg),
+                // Transport-owned per-attempt limits surface as 503.
+                DeadlineKind::Connect
+                | DeadlineKind::FirstResponse
+                | DeadlineKind::StreamIdle
+                | DeadlineKind::Request
+                | DeadlineKind::Probe => Self::Unavailable(msg),
+            },
+            // The remote provider timed out; the upstream itself is too slow.
+            llm_multiplex::LlmError::ProviderTimeout { .. } => Self::GatewayTimeout(msg),
             llm_multiplex::LlmError::Config { .. } => Self::BadRequest(msg),
             llm_multiplex::LlmError::InvalidResponse { .. }
             | llm_multiplex::LlmError::Cancelled
             | llm_multiplex::LlmError::Unknown { .. } => Self::Internal(msg),
+        }
+    }
+}
+
+impl From<react_agent::AgentError> for ApiError {
+    fn from(e: react_agent::AgentError) -> Self {
+        match e {
+            react_agent::AgentError::Model(error) => Self::from(error),
+            // The ReAct run deadline is the gateway's own wall-clock bound.
+            react_agent::AgentError::Timeout { timeout_secs } => {
+                Self::GatewayTimeout(format!("agent execution timed out after {timeout_secs}s"))
+            }
+            other => Self::Internal(other.to_string()),
         }
     }
 }
@@ -148,6 +189,8 @@ impl std::fmt::Display for ApiError {
             Self::Internal(m) => write!(f, "internal: {m}"),
             Self::NotImplemented(m) => write!(f, "not implemented: {m}"),
             Self::Unavailable(m) => write!(f, "unavailable: {m}"),
+            Self::TooManyRequests(m) => write!(f, "too many requests: {m}"),
+            Self::GatewayTimeout(m) => write!(f, "gateway timeout: {m}"),
             Self::Core(e) => write!(f, "{e}"),
         }
     }

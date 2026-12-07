@@ -103,7 +103,7 @@ async fn legacy_parse_modes_share_identical_tool_name_input_and_output() {
                     result = Some(next);
                 }
                 RuntimeEvent::End { .. } => break,
-                RuntimeEvent::Error { error } => panic!("turn failed: {error}"),
+                RuntimeEvent::Error { error, .. } => panic!("turn failed: {error}"),
                 _ => {}
             }
         }
@@ -278,7 +278,7 @@ async fn mock_runner_projects_interleaved_calls_without_delta_corruption() {
                 panic!("ACP snapshot updates must not be emitted as append-only deltas");
             }
             RuntimeEvent::End { .. } => break,
-            RuntimeEvent::Error { error } => panic!("turn failed: {error}"),
+            RuntimeEvent::Error { error, .. } => panic!("turn failed: {error}"),
             _ => {}
         }
     }

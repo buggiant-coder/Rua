@@ -2326,6 +2326,18 @@
     "saveSuccess": "Prompt 配置已保存"
   },
   "chat": {
+    "error": {
+      "dismiss": "关闭错误提示",
+      "model_connect_timeout": "无法连接到模型服务（连接超时）。请检查网络或服务地址后重试。",
+      "model_first_response_timeout": "模型服务已连接，但未及时开始响应。请重试，或换用其他模型。",
+      "model_stream_idle": "模型输出中途停止了。请重试本轮对话。",
+      "model_request_timeout": "模型请求耗时过长。请重试，或缩短请求内容。",
+      "model_retry_budget_exceeded": "模型持续失败，已用完重试预算。请稍后重试，或检查服务配置。",
+      "model_acquire_timeout": "模型当前繁忙（排队等待超时）。请稍候片刻再重试。",
+      "model_probe_timeout": "模型连接检查超时。请确认服务配置后重试。",
+      "provider_http_timeout": "模型服务返回了超时。请稍后重试。",
+      "agent_run_timeout": "本轮对话超出时间限制。请重试，或将请求拆分为更小的步骤。"
+    },
     "previewImage": "预览图片",
     "mediaUnavailable": "附件不可用",
     "playMedia": "播放 {{name}}",

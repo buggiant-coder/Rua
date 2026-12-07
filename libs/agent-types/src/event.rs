@@ -156,6 +156,73 @@ impl AgentEvent {
     }
 }
 
+/// Stable, wire-facing error codes for model-call and run deadline failures.
+///
+/// These identifiers are part of the observable event contract: Console and
+/// external channels branch on them, so they must never be derived from a
+/// human-readable message or re-computed from a different error taxonomy.
+pub mod error_code {
+    pub const MODEL_CONNECT_TIMEOUT: &str = "model_connect_timeout";
+    pub const MODEL_FIRST_RESPONSE_TIMEOUT: &str = "model_first_response_timeout";
+    pub const MODEL_STREAM_IDLE: &str = "model_stream_idle";
+    pub const MODEL_REQUEST_TIMEOUT: &str = "model_request_timeout";
+    pub const MODEL_RETRY_BUDGET_EXCEEDED: &str = "model_retry_budget_exceeded";
+    pub const MODEL_ACQUIRE_TIMEOUT: &str = "model_acquire_timeout";
+    pub const MODEL_PROBE_TIMEOUT: &str = "model_probe_timeout";
+    pub const PROVIDER_HTTP_TIMEOUT: &str = "provider_http_timeout";
+    pub const AGENT_RUN_TIMEOUT: &str = "agent_run_timeout";
+}
+
+/// Structured metadata carried by `AgentEvent::Error` for model-call failures.
+///
+/// `limit` and `elapsed` are whole milliseconds. Unknown fields are preserved
+/// so a newer producer can add metadata without breaking older consumers.
+#[derive(Debug, Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct ModelCallErrorMetadata {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deadline_kind: Option<String>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub elapsed: Option<u64>,
+
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt: Option<u32>,
+
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl ModelCallErrorMetadata {
+    pub fn is_empty(&self) -> bool {
+        self.provider_id.is_none()
+            && self.model_id.is_none()
+            && self.deadline_kind.is_none()
+            && self.limit.is_none()
+            && self.elapsed.is_none()
+            && self.attempt.is_none()
+            && self.extra.is_empty()
+    }
+
+    /// Serialize to `serde_json::Value::Null` when nothing is populated so
+    /// `AgentEvent::Error` keeps its previous wire shape for unrelated errors.
+    pub fn into_value(self) -> serde_json::Value {
+        if self.is_empty() {
+            serde_json::Value::Null
+        } else {
+            serde_json::to_value(self).unwrap_or(serde_json::Value::Null)
+        }
+    }
+}
+
 fn is_null_value(v: &serde_json::Value) -> bool {
     v.is_null()
 }

@@ -1547,9 +1547,9 @@ pub fn map_runtime_event_to_chat_events(
                 message_id: message_id.to_string(),
                 delta,
             }],
-            None => vec![dto::ChatEvent::Error {
-                detail: "text delta is missing canonical message_id".to_string(),
-            }],
+            None => vec![dto::ChatEvent::error(
+                "text delta is missing canonical message_id",
+            )],
         },
         RuntimeEvent::ThinkingDelta {
             delta, message_id, ..
@@ -1558,9 +1558,9 @@ pub fn map_runtime_event_to_chat_events(
                 message_id: message_id.to_string(),
                 delta,
             }],
-            None => vec![dto::ChatEvent::Error {
-                detail: "thinking delta is missing canonical message_id".to_string(),
-            }],
+            None => vec![dto::ChatEvent::error(
+                "thinking delta is missing canonical message_id",
+            )],
         },
         RuntimeEvent::ModelCallReset { model_call_id } => {
             vec![dto::ChatEvent::ModelCallReset { model_call_id }]
@@ -1573,9 +1573,9 @@ pub fn map_runtime_event_to_chat_events(
             arguments_delta,
         } => {
             if id.is_empty() {
-                vec![dto::ChatEvent::Error {
-                    detail: "tool call delta is missing canonical message_id".to_string(),
-                }]
+                vec![dto::ChatEvent::error(
+                    "tool call delta is missing canonical message_id",
+                )]
             } else {
                 vec![dto::ChatEvent::ToolCallDelta {
                     message_id: agent_types::conversation_message_identity::tool_use_message_id(
@@ -1590,9 +1590,9 @@ pub fn map_runtime_event_to_chat_events(
         }
         RuntimeEvent::ToolCall { call } => {
             if call.id.is_empty() {
-                return vec![dto::ChatEvent::Error {
-                    detail: "tool call is missing canonical message_id".to_string(),
-                }];
+                return vec![dto::ChatEvent::error(
+                    "tool call is missing canonical message_id",
+                )];
             }
             debug!(
                 tool_call_id = %call.id,
@@ -1611,9 +1611,9 @@ pub fn map_runtime_event_to_chat_events(
         }
         RuntimeEvent::ToolResult { result } => {
             if result.call_id.is_empty() {
-                return vec![dto::ChatEvent::Error {
-                    detail: "tool result is missing canonical message_id".to_string(),
-                }];
+                return vec![dto::ChatEvent::error(
+                    "tool result is missing canonical message_id",
+                )];
             }
             let mut events = vec![dto::ChatEvent::ToolResult {
                 message_id: agent_types::conversation_message_identity::tool_result_message_id(
@@ -1646,9 +1646,9 @@ pub fn map_runtime_event_to_chat_events(
             output_delta,
         } => {
             if id.is_empty() {
-                vec![dto::ChatEvent::Error {
-                    detail: "tool result delta is missing canonical message_id".to_string(),
-                }]
+                vec![dto::ChatEvent::error(
+                    "tool result delta is missing canonical message_id",
+                )]
             } else {
                 vec![dto::ChatEvent::ToolResultDelta {
                     message_id: agent_types::conversation_message_identity::tool_result_message_id(
@@ -1670,8 +1670,14 @@ pub fn map_runtime_event_to_chat_events(
             message,
         }],
         RuntimeEvent::Usage { .. } => vec![],
-        RuntimeEvent::Error { error } => vec![dto::ChatEvent::Error {
+        RuntimeEvent::Error {
+            error,
+            code,
+            metadata,
+        } => vec![dto::ChatEvent::Error {
             detail: error.to_string(),
+            code,
+            metadata,
         }],
         RuntimeEvent::End { finish_reason } => vec![dto::ChatEvent::Done { finish_reason }],
         RuntimeEvent::ToolApprovalPending {
@@ -4270,7 +4276,7 @@ impl ConsoleChatService {
                             }
                         }
                         let is_terminal_end = matches!(&runtime_event, RuntimeEvent::End { .. });
-                        if let RuntimeEvent::Error { error } = &runtime_event {
+                        if let RuntimeEvent::Error { error, .. } = &runtime_event {
                             if let Some(turn_id) = active_turn_id.as_ref() {
                                 let error_detail = error.to_string();
                                 match persist_conversation_runtime_failure_to_session(
@@ -4363,11 +4369,7 @@ impl ConsoleChatService {
                                 }
                             }
                         }
-                        if tx
-                            .send(Ok(dto::ChatEvent::Error { detail: e }))
-                            .await
-                            .is_err()
-                        {
+                        if tx.send(Ok(dto::ChatEvent::error(e))).await.is_err() {
                             break;
                         }
                     }
@@ -4669,8 +4671,14 @@ pub fn chat_event_to_runtime_event(event: dto::ChatEvent) -> RuntimeEvent {
                 .and_then(|value| value.get("cache_write_tokens"))
                 .and_then(|value| value.as_u64()),
         },
-        dto::ChatEvent::Error { detail } => RuntimeEvent::Error {
+        dto::ChatEvent::Error {
+            detail,
+            code,
+            metadata,
+        } => RuntimeEvent::Error {
             error: rua_core::RuaError::Runtime { message: detail },
+            code,
+            metadata,
         },
         dto::ChatEvent::Interrupted { reason } => RuntimeEvent::End {
             finish_reason: reason.or_else(|| Some("interrupted".to_string())),
@@ -6039,7 +6047,11 @@ pub(crate) async fn drive_conversation_producer(
                         errors_emitted += 1;
                         live_terminal_status = Some("failed");
                         if external_runtime_events {
-                            let error = RuntimeEvent::Error { error: rua_core::RuaError::Runtime { message: e.to_string() } };
+                            let error = RuntimeEvent::Error {
+                                error: rua_core::RuaError::Runtime { message: e.to_string() },
+                                code: None,
+                                metadata: serde_json::Value::Null,
+                            };
                             publish_external_event(live_turn_id.as_deref(), &error).await;
                         }
 

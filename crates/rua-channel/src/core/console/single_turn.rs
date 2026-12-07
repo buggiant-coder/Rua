@@ -185,7 +185,7 @@ pub async fn submit_runtime_turn(
                                         message: err.to_string(),
                                     })?;
                                 pending.push_back(match event {
-                                    RuntimeEvent::Error { error } => {
+                                    RuntimeEvent::Error { error, .. } => {
                                         guard.completed = true;
                                         Err(error)
                                     }
