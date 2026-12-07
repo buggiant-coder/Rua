@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use llm_multiplex::CallIdentity;
 use llm_multiplex::LlmError;
 use rua_provider::ErrorKind;
 
@@ -40,7 +41,11 @@ fn llm_errors_classify_into_provider_retry_kinds() {
     let cases = [
         (
             LlmError::Auth {
-                provider: "dashscope".into(),
+                identity: CallIdentity {
+                    provider_id: "dashscope".into(),
+                    model_id: None,
+                    display_name: None,
+                },
                 status: Some(401),
                 message: "bad key".into(),
             },
@@ -49,7 +54,11 @@ fn llm_errors_classify_into_provider_retry_kinds() {
         ),
         (
             LlmError::RateLimit {
-                provider: "dashscope".into(),
+                identity: CallIdentity {
+                    provider_id: "dashscope".into(),
+                    model_id: None,
+                    display_name: None,
+                },
                 retry_after: Some(Duration::from_secs(5)),
                 message: "too many".into(),
             },
@@ -74,7 +83,11 @@ fn llm_errors_classify_into_provider_retry_kinds() {
         ),
         (
             LlmError::Server {
-                provider: "anthropic".into(),
+                identity: CallIdentity {
+                    provider_id: "anthropic".into(),
+                    model_id: None,
+                    display_name: None,
+                },
                 status: Some(503),
                 message: "unavailable".into(),
             },
@@ -82,10 +95,7 @@ fn llm_errors_classify_into_provider_retry_kinds() {
             true,
         ),
         (
-            LlmError::ModelNotFound {
-                provider: "dashscope".into(),
-                model: "missing".into(),
-            },
+            LlmError::model_not_found("dashscope", "missing", None),
             ErrorKind::ModelUnavailable,
             true,
         ),
@@ -98,7 +108,11 @@ fn llm_errors_classify_into_provider_retry_kinds() {
         ),
         (
             LlmError::Unknown {
-                provider: "dashscope".into(),
+                identity: CallIdentity {
+                    provider_id: "dashscope".into(),
+                    model_id: None,
+                    display_name: None,
+                },
                 message: "HTTP 400: bad request".into(),
             },
             ErrorKind::NonRetryable,
@@ -106,7 +120,11 @@ fn llm_errors_classify_into_provider_retry_kinds() {
         ),
         (
             LlmError::InvalidResponse {
-                provider: "dashscope".into(),
+                identity: CallIdentity {
+                    provider_id: "dashscope".into(),
+                    model_id: None,
+                    display_name: None,
+                },
                 message: "malformed JSON".into(),
             },
             ErrorKind::NonRetryable,
@@ -130,11 +148,19 @@ fn llm_errors_classify_into_provider_retry_kinds() {
 fn context_length_errors_are_not_retried_with_same_provider() {
     let cases = [
         LlmError::InvalidResponse {
-            provider: "dashscope".into(),
+            identity: CallIdentity {
+                provider_id: "dashscope".into(),
+                model_id: None,
+                display_name: None,
+            },
             message: "context_length_exceeded".into(),
         },
         LlmError::Unknown {
-            provider: "dashscope".into(),
+            identity: CallIdentity {
+                provider_id: "dashscope".into(),
+                model_id: None,
+                display_name: None,
+            },
             message: "HTTP 400: context_length_exceeded".into(),
         },
     ];
@@ -181,7 +207,16 @@ fn dashscope_top_level_code_survives_error_message_extraction() {
     // message that names no length limit, so nothing downstream could tell
     // this apart from a malformed request.
     let body = r#"{"code":"InternalError.Algo.InvalidParameter","message":"Range of input length should be [1, 1048576]"}"#;
-    let error = LlmError::from_http_status("dashscope", 400, body, None);
+    let error = LlmError::from_http_status(
+        &CallIdentity {
+            provider_id: "dashscope".into(),
+            model_id: None,
+            display_name: None,
+        },
+        400,
+        body,
+        None,
+    );
     assert!(
         rua_provider::error::is_context_overflow(&error.to_string(), None),
         "code was lost during extraction: {error}"

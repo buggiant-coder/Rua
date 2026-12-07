@@ -5,9 +5,17 @@ use agent_types::{AgentEvent, ChatRequest, ChatResponse};
 use async_trait::async_trait;
 use futures::StreamExt;
 use llm_multiplex::{
-    ChatModel, EventStream, LlmError, LlmRateLimiter, ModelInfo, RateLimitChatModel,
+    CallIdentity, ChatModel, EventStream, LlmError, LlmRateLimiter, ModelInfo, RateLimitChatModel,
     RateLimitConfig,
 };
+
+fn test_identity() -> CallIdentity {
+    CallIdentity {
+        provider_id: "test".into(),
+        model_id: Some("test-model".into()),
+        display_name: None,
+    }
+}
 
 struct StreamModel {
     events: Mutex<Option<Vec<Result<AgentEvent, LlmError>>>>,
@@ -177,7 +185,7 @@ async fn streaming_429_with_retry_after_pauses_limiter() {
                 metadata: serde_json::Value::Null,
             }),
             Err(LlmError::RateLimit {
-                provider: "test".into(),
+                identity: test_identity(),
                 retry_after: Some(Duration::from_secs(3)),
                 message: "rate limited".into(),
             }),
@@ -208,7 +216,7 @@ async fn first_chunk_429_with_retry_after_releases_and_pauses_limiter() {
     let limiter = limiter(30.0);
     let model = RateLimitChatModel::new(
         Box::new(StreamModel::new(vec![Err(LlmError::RateLimit {
-            provider: "test".into(),
+            identity: test_identity(),
             retry_after: Some(Duration::from_secs(3)),
             message: "rate limited".into(),
         })])),
@@ -244,7 +252,7 @@ async fn streaming_429_without_retry_after_uses_default_pause() {
                 metadata: serde_json::Value::Null,
             }),
             Err(LlmError::RateLimit {
-                provider: "test".into(),
+                identity: test_identity(),
                 retry_after: None,
                 message: "rate limited".into(),
             }),

@@ -6,7 +6,7 @@ use futures::StreamExt;
 use tokio::sync::Mutex;
 
 use agent_types::{AgentEvent, ChatRequest, ChatResponse, FinishReason, TokenUsage};
-use llm_multiplex::{ChatModel, EventStream, LlmError, ModelInfo};
+use llm_multiplex::{CallIdentity, ChatModel, EventStream, LlmError, ModelInfo};
 use rua_contract::{UsageRecordMetadata, UsageRecorder};
 use rua_provider::usage_recording::UsageRecordingChatModel;
 
@@ -226,7 +226,11 @@ async fn stream_error_no_recording() {
                     usage: TokenUsage::new(10, 5),
                 }),
                 Err(LlmError::Server {
-                    provider: "test".into(),
+                    identity: CallIdentity {
+                        provider_id: "test".into(),
+                        model_id: Some("usage-test-model".into()),
+                        display_name: None,
+                    },
                     status: Some(500),
                     message: "boom".into(),
                 }),
@@ -257,7 +261,11 @@ async fn factory_usage_recording_preserves_per_attempt_timeout_across_backoff() 
         make_events: Box::new(move || {
             if calls_in_model.fetch_add(1, Ordering::SeqCst) == 0 {
                 vec![Err(LlmError::Server {
-                    provider: "test".into(),
+                    identity: CallIdentity {
+                        provider_id: "test".into(),
+                        model_id: Some("usage-test-model".into()),
+                        display_name: None,
+                    },
                     status: Some(502),
                     message: "upstream unavailable".into(),
                 })]

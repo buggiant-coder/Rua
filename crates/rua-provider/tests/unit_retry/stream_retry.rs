@@ -5,8 +5,16 @@ use std::time::Duration;
 use agent_types::{AgentEvent, ChatRequest, ChatResponse, FinishReason};
 use async_trait::async_trait;
 use futures::StreamExt;
-use llm_multiplex::{ChatModel, EventStream, LlmError, ModelInfo};
+use llm_multiplex::{CallIdentity, ChatModel, EventStream, LlmError, ModelInfo};
 use rua_provider::{RetryChatModel, RetryPolicy};
+
+fn test_identity() -> CallIdentity {
+    CallIdentity {
+        provider_id: "test".into(),
+        model_id: Some("unit-retry-stream".into()),
+        display_name: None,
+    }
+}
 
 struct MockStreamModel {
     call_count: Arc<AtomicU32>,
@@ -116,25 +124,25 @@ impl ChatModel for MockStreamModel {
         if n < self.fail_count {
             let err = match &self.error {
                 LlmError::RateLimit {
-                    provider,
+                    identity,
                     retry_after,
                     message,
                 } => LlmError::RateLimit {
-                    provider: provider.clone(),
+                    identity: identity.clone(),
                     retry_after: *retry_after,
                     message: message.clone(),
                 },
                 LlmError::Server {
-                    provider,
+                    identity,
                     status,
                     message,
                 } => LlmError::Server {
-                    provider: provider.clone(),
+                    identity: identity.clone(),
                     status: *status,
                     message: message.clone(),
                 },
                 _ => LlmError::Unknown {
-                    provider: "test".into(),
+                    identity: test_identity(),
                     message: "unexpected".into(),
                 },
             };
@@ -173,7 +181,7 @@ fn make_request() -> ChatRequest {
 #[tokio::test]
 async fn stream_retry_429_with_retry_after() {
     let model = MockStreamModel::new(LlmError::RateLimit {
-        provider: "test".into(),
+        identity: test_identity(),
         retry_after: Some(Duration::from_millis(100)),
         message: "rate limited".into(),
     });
@@ -198,7 +206,7 @@ async fn stream_retry_429_with_retry_after() {
 #[tokio::test]
 async fn stream_retry_429_without_retry_after() {
     let model = MockStreamModel::new(LlmError::RateLimit {
-        provider: "test".into(),
+        identity: test_identity(),
         retry_after: None,
         message: "rate limited".into(),
     });
@@ -223,7 +231,7 @@ async fn stream_retry_429_without_retry_after() {
 #[tokio::test]
 async fn stream_retry_503_with_backoff() {
     let model = MockStreamModel::new(LlmError::Server {
-        provider: "test".into(),
+        identity: test_identity(),
         status: Some(503),
         message: "unavailable".into(),
     });
@@ -249,7 +257,7 @@ async fn stream_retry_503_with_backoff() {
 async fn stream_retry_multi_attempt_success() {
     let model = MockStreamModel::with_fail_count(
         LlmError::Server {
-            provider: "test".into(),
+            identity: test_identity(),
             status: Some(503),
             message: "unavailable".into(),
         },
@@ -278,7 +286,7 @@ async fn stream_retry_multi_attempt_success() {
 async fn stream_retry_exhausted() {
     let model = MockStreamModel::with_fail_count(
         LlmError::Server {
-            provider: "test".into(),
+            identity: test_identity(),
             status: Some(503),
             message: "unavailable".into(),
         },
@@ -307,7 +315,7 @@ async fn stream_retry_exhausted() {
 async fn stream_retry_multi_with_retry_after() {
     let model = MockStreamModel::with_fail_count(
         LlmError::RateLimit {
-            provider: "test".into(),
+            identity: test_identity(),
             retry_after: Some(Duration::from_millis(50)),
             message: "rate limited".into(),
         },
@@ -337,7 +345,11 @@ async fn stream_retry_multi_with_retry_after() {
 #[tokio::test]
 async fn stream_retry_529_overload_triggers_retry() {
     let error = LlmError::from_http_status(
-        "anthropic",
+        &CallIdentity {
+            provider_id: "anthropic".into(),
+            model_id: Some("unit-retry-stream".into()),
+            display_name: None,
+        },
         529,
         r#"{"error":{"message":"overloaded"}}"#,
         Some("1"),
@@ -346,7 +358,11 @@ async fn stream_retry_529_overload_triggers_retry() {
 
     let model = MockStreamModel::with_fail_count(
         LlmError::RateLimit {
-            provider: "anthropic".into(),
+            identity: CallIdentity {
+                provider_id: "anthropic".into(),
+                model_id: Some("unit-retry-stream".into()),
+                display_name: None,
+            },
             retry_after: Some(Duration::from_millis(50)),
             message: "overloaded".into(),
         },
@@ -461,7 +477,7 @@ async fn retryable_terminal_error_event_is_not_retried_after_content() {
 #[tokio::test(start_paused = true)]
 async fn retry_deadline_bounds_backoff_and_preserves_last_http_error() {
     let model = MockStreamModel::new(LlmError::Server {
-        provider: "test".into(),
+        identity: test_identity(),
         status: Some(502),
         message: "upstream unavailable".into(),
     });

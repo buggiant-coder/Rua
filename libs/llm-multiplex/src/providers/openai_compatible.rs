@@ -13,7 +13,7 @@ use agent_types::{
     ReasoningConfig, ReasoningMode, Role, StructuredOutput, TokenUsage, ToolCall, ToolChoice,
 };
 
-use crate::error::LlmError;
+use crate::error::{CallIdentity, LlmError};
 use crate::event_parser::parse_openai_chunk;
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
 use crate::transport::{parse_sse_lines, HttpTransport, TransportConfig, Utf8StreamBuffer};
@@ -63,6 +63,7 @@ impl OpenAiCompatibleProvider {
 
         let transports: Vec<Arc<HttpTransport>> = if effective_keys.is_empty() {
             let tc = TransportConfig::new(&config.base_url, &config.provider_id)
+                .with_display_name(config.provider_name.clone())
                 .with_headers_from_map(&config.headers);
             vec![Arc::new(HttpTransport::new(tc)?)]
         } else {
@@ -70,6 +71,7 @@ impl OpenAiCompatibleProvider {
                 .iter()
                 .map(|key| {
                     let tc = TransportConfig::new(&config.base_url, &config.provider_id)
+                        .with_display_name(config.provider_name.clone())
                         .with_api_key(key.clone())
                         .with_headers_from_map(&config.headers);
                     HttpTransport::new(tc).map(Arc::new)
@@ -743,7 +745,7 @@ impl Provider for OpenAiCompatibleProvider {
         let body = self.transport.get("/models").await?;
         let value: serde_json::Value =
             serde_json::from_str(&body).map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.identity().clone(),
                 message: format!("failed to parse models response: {e}"),
             })?;
 
@@ -859,7 +861,7 @@ impl ChatModel for OpenAiCompatibleChatModel {
 
         let value: serde_json::Value =
             serde_json::from_str(&response_text).map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.call_identity(Some(&model_id)),
                 message: format!("failed to parse response: {e}"),
             })?;
 
@@ -868,14 +870,14 @@ impl ChatModel for OpenAiCompatibleChatModel {
             .and_then(|c| c.as_array())
             .and_then(|a| a.first())
             .ok_or_else(|| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.call_identity(Some(&model_id)),
                 message: "no choices in response".into(),
             })?;
 
         let message_val = choice
             .get("message")
             .ok_or_else(|| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.call_identity(Some(&model_id)),
                 message: "no message in choice".into(),
             })?;
 
@@ -1014,6 +1016,11 @@ impl ChatModel for OpenAiCompatibleChatModel {
             .map(String::from)
             .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         let model = request.model.clone();
+        let identity = CallIdentity {
+            provider_id: provider_id.clone(),
+            model_id: model.clone(),
+            display_name: Some(self.config.provider_name.clone()),
+        };
 
         let stream = async_stream::stream! {
             trace.mark("stream_polled");
@@ -1025,7 +1032,15 @@ impl ChatModel for OpenAiCompatibleChatModel {
             });
             trace.add_duration("consumer_pause_ms", "max_consumer_pause_ms", yielded_at.elapsed());
 
-            let byte_stream = match transport.post_stream_traced("/chat/completions", &body, &mut trace).await {
+            let byte_stream = match transport
+                .post_stream_traced_with_model(
+                    "/chat/completions",
+                    &body,
+                    identity.model_id.as_deref(),
+                    &mut trace,
+                )
+                .await
+            {
                 Ok(s) => {
                     // Response headers are in: the model stream is established.
                     // The next phase (Stream Idle) may only start timing here.
@@ -1154,7 +1169,7 @@ impl ChatModel for OpenAiCompatibleChatModel {
                 trace.set("error_kind", "incomplete_stream");
                 trace.finish("error");
                 yield Err(LlmError::Connection {
-                    provider: provider_id,
+                    identity,
                     message: "Chat Completions stream closed before [DONE]/finish_reason".into(),
                 });
                 return;

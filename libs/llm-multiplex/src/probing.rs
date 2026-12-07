@@ -205,7 +205,11 @@ impl MultimodalProber {
                     Ok(passed)
                 } else {
                     Err(LlmError::InvalidResponse {
-                        provider: "probe".into(),
+                        identity: CallIdentity {
+                            provider_id: "probe".into(),
+                            model_id: Some(model.model_info().id.clone()),
+                            display_name: None,
+                        },
                         message: format!(
                             "Image probe inconclusive: expected {expected_color} or NO_MEDIA, finish reason: {}",
                             resp.finish_reason

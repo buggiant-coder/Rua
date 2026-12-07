@@ -577,7 +577,7 @@ async fn openai_compatible_auth_failure_is_connection_status_not_thrown_error() 
         ConnectionStatus::Failed(message) => {
             assert_eq!(
                 message,
-                "auth failed for provider openai-compatible (HTTP 401): bad key ***"
+                "auth failed for provider OpenAI Compatible (HTTP 401): bad key ***"
             )
         }
         ConnectionStatus::Connected => panic!("expected auth failure"),
@@ -976,7 +976,7 @@ async fn gemini_auth_failure_is_connection_status_not_thrown_error() {
     match status {
         ConnectionStatus::Failed(message) => assert_eq!(
             message,
-            "auth failed for provider gemini (HTTP 401): invalid gemini key"
+            "auth failed for provider Gemini (HTTP 401): invalid gemini key"
         ),
         ConnectionStatus::Connected => panic!("expected auth failure"),
     }

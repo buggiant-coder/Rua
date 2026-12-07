@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use agent_types::{ChatRequest, ChatResponse, FinishReason, ModelDialogueItem, Role};
 use async_trait::async_trait;
-use llm_multiplex::{ChatModel, EventStream, LlmError, ModelInfo};
+use llm_multiplex::{CallIdentity, ChatModel, EventStream, LlmError, ModelInfo};
 use rua_provider::{RetryChatModel, RetryPolicy};
 
 struct MockChatModel {
@@ -61,32 +61,40 @@ impl ChatModel for MockChatModel {
     }
 }
 
+fn test_identity() -> CallIdentity {
+    CallIdentity {
+        provider_id: "test".into(),
+        model_id: Some("unit-retry".into()),
+        display_name: None,
+    }
+}
+
 fn clone_error(error: &LlmError) -> LlmError {
     match error {
         LlmError::Auth {
-            provider,
+            identity,
             status,
             message,
         } => LlmError::Auth {
-            provider: provider.clone(),
+            identity: identity.clone(),
             status: *status,
             message: message.clone(),
         },
         LlmError::RateLimit {
-            provider,
+            identity,
             retry_after,
             message,
         } => LlmError::RateLimit {
-            provider: provider.clone(),
+            identity: identity.clone(),
             retry_after: *retry_after,
             message: message.clone(),
         },
         LlmError::Server {
-            provider,
+            identity,
             status,
             message,
         } => LlmError::Server {
-            provider: provider.clone(),
+            identity: identity.clone(),
             status: *status,
             message: message.clone(),
         },
@@ -95,24 +103,23 @@ fn clone_error(error: &LlmError) -> LlmError {
             identity: identity.clone(),
             message: message.clone(),
         },
-        LlmError::Connection { provider, message } => LlmError::Connection {
-            provider: provider.clone(),
+        LlmError::Connection { identity, message } => LlmError::Connection {
+            identity: identity.clone(),
             message: message.clone(),
         },
-        LlmError::InvalidResponse { provider, message } => LlmError::InvalidResponse {
-            provider: provider.clone(),
+        LlmError::InvalidResponse { identity, message } => LlmError::InvalidResponse {
+            identity: identity.clone(),
             message: message.clone(),
         },
-        LlmError::ModelNotFound { provider, model } => LlmError::ModelNotFound {
-            provider: provider.clone(),
-            model: model.clone(),
+        LlmError::ModelNotFound { identity } => LlmError::ModelNotFound {
+            identity: identity.clone(),
         },
         LlmError::Cancelled => LlmError::Cancelled,
         LlmError::Config { message } => LlmError::Config {
             message: message.clone(),
         },
-        LlmError::Unknown { provider, message } => LlmError::Unknown {
-            provider: provider.clone(),
+        LlmError::Unknown { identity, message } => LlmError::Unknown {
+            identity: identity.clone(),
             message: message.clone(),
         },
     }
@@ -139,7 +146,7 @@ fn request() -> ChatRequest {
 async fn non_stream_retries_5xx_then_succeeds() {
     let model = MockChatModel::new(
         LlmError::Server {
-            provider: "test".into(),
+            identity: test_identity(),
             status: Some(503),
             message: "temporarily unavailable".into(),
         },
@@ -165,7 +172,7 @@ async fn non_stream_retries_5xx_then_succeeds() {
 async fn non_stream_exhausts_retry_budget() {
     let model = MockChatModel::new(
         LlmError::Server {
-            provider: "test".into(),
+            identity: test_identity(),
             status: Some(503),
             message: "still unavailable".into(),
         },
@@ -195,7 +202,7 @@ async fn non_stream_exhausts_retry_budget() {
 async fn non_stream_retries_rate_limit_with_bounded_retry_after_then_succeeds() {
     let model = MockChatModel::new(
         LlmError::RateLimit {
-            provider: "test".into(),
+            identity: test_identity(),
             retry_after: Some(Duration::from_millis(1)),
             message: "slow down".into(),
         },
@@ -222,7 +229,7 @@ async fn non_stream_retries_rate_limit_with_bounded_retry_after_then_succeeds() 
 async fn non_stream_does_not_retry_oversized_retry_after() {
     let model = MockChatModel::new(
         LlmError::RateLimit {
-            provider: "test".into(),
+            identity: test_identity(),
             retry_after: Some(Duration::from_secs(61)),
             message: "retry much later".into(),
         },
@@ -253,7 +260,7 @@ async fn non_stream_does_not_retry_oversized_retry_after() {
 async fn non_retryable_auth_error_is_not_retried() {
     let model = MockChatModel::new(
         LlmError::Auth {
-            provider: "test".into(),
+            identity: test_identity(),
             status: Some(401),
             message: "bad key".into(),
         },
@@ -307,7 +314,7 @@ async fn non_retryable_config_error_is_not_retried() {
 async fn non_retryable_unknown_400_error_is_not_retried() {
     let model = MockChatModel::new(
         LlmError::Unknown {
-            provider: "test".into(),
+            identity: test_identity(),
             message: "HTTP 400: bad request".into(),
         },
         100,

@@ -11,7 +11,7 @@ use agent_types::{
     ReasoningMode, Role, TokenUsage, ToolCall, ToolChoice,
 };
 
-use crate::error::LlmError;
+use crate::error::{CallIdentity, LlmError};
 use crate::event_parser::parse_gemini_chunk;
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
 use crate::transport::{HttpTransport, TransportConfig, Utf8StreamBuffer};
@@ -120,7 +120,8 @@ impl GeminiProvider {
     }
 
     pub fn new(config: GeminiConfig) -> Result<Self, LlmError> {
-        let mut transport_config = TransportConfig::new(&config.base_url, &config.provider_id);
+        let mut transport_config = TransportConfig::new(&config.base_url, &config.provider_id)
+            .with_display_name(config.provider_name.clone());
 
         if let Some(ref key) = config.api_key {
             if Self::is_custom_endpoint(&config.base_url) {
@@ -552,7 +553,7 @@ impl Provider for GeminiProvider {
             let body = self.transport.get(&path).await?;
             let value: serde_json::Value =
                 serde_json::from_str(&body).map_err(|e| LlmError::InvalidResponse {
-                    provider: self.config.provider_id.clone(),
+                    identity: self.transport.identity().clone(),
                     message: format!("failed to parse Gemini models response: {e}"),
                 })?;
 
@@ -611,7 +612,7 @@ impl Provider for GeminiProvider {
                         .collect()
                 })
                 .ok_or_else(|| LlmError::InvalidResponse {
-                    provider: self.config.provider_id.clone(),
+                    identity: self.transport.identity().clone(),
                     message: "missing model list".into(),
                 })?;
             models.extend(page);
@@ -624,7 +625,7 @@ impl Provider for GeminiProvider {
             };
             if !cursors.insert(cursor.to_string()) {
                 return Err(LlmError::InvalidResponse {
-                    provider: self.config.provider_id.clone(),
+                    identity: self.transport.identity().clone(),
                     message: "repeated model pagination cursor".into(),
                 });
             }
@@ -684,7 +685,7 @@ impl ChatModel for GeminiChatModel {
 
         let value: serde_json::Value =
             serde_json::from_str(&response_text).map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.call_identity(Some(&model_id)),
                 message: format!("failed to parse response: {e}"),
             })?;
 
@@ -831,6 +832,11 @@ impl ChatModel for GeminiChatModel {
         );
         let transport = self.transport.clone();
         let provider_id = self.config.provider_id.clone();
+        let identity = CallIdentity {
+            provider_id: provider_id.clone(),
+            model_id: Some(model.clone()),
+            display_name: Some(self.config.provider_name.clone()),
+        };
         let run_id = uuid::Uuid::new_v4().to_string();
 
         let stream = async_stream::stream! {
@@ -840,7 +846,10 @@ impl ChatModel for GeminiChatModel {
                 metadata: serde_json::Value::Null,
             });
 
-            let byte_stream = match transport.post_stream(&endpoint, &body).await {
+            let byte_stream = match transport
+                .post_stream_with_model(&endpoint, &body, identity.model_id.as_deref())
+                .await
+            {
                 Ok(s) => {
                     // Response headers are in: the model stream is established.
                     // The next phase (Stream Idle) may only start timing here.
@@ -906,7 +915,7 @@ impl ChatModel for GeminiChatModel {
 
             if !completed {
                 yield Err(LlmError::Connection {
-                    provider: provider_id,
+                    identity,
                     message: "Gemini stream closed before finishReason/[DONE]".into(),
                 });
                 return;

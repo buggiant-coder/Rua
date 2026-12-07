@@ -43,12 +43,12 @@ fn map_request_error(
     // mislabelling it with a configuration value.
     if error.is_timeout() || error.is_connect() || error.is_body() || transient_request_failure {
         return LlmError::Connection {
-            provider: identity.provider_id.clone(),
+            identity: identity.clone(),
             message: error.to_string(),
         };
     }
     LlmError::Unknown {
-        provider: identity.provider_id.clone(),
+        identity: identity.clone(),
         message: error.to_string(),
     }
 }
@@ -139,6 +139,14 @@ impl TransportConfig {
             model_id: Some(model_id.into()),
             display_name: None,
         };
+        self
+    }
+
+    /// Fill the human-facing provider label carried by this transport's
+    /// provider-level identity. It is presentation-only and never used for
+    /// routing or comparison.
+    pub fn with_display_name(mut self, display_name: impl Into<String>) -> Self {
+        self.identity.display_name = Some(display_name.into());
         self
     }
 
@@ -301,6 +309,22 @@ impl HttpTransport {
         request_headers(&self.config)
     }
 
+    /// Provider-level identity this transport was configured with.
+    pub fn identity(&self) -> &CallIdentity {
+        &self.config.identity
+    }
+
+    /// Identity of a call through this transport. Passing a model id turns a
+    /// provider-level identity into a model-call identity; `None` keeps it
+    /// provider-level.
+    pub fn call_identity(&self, model_id: Option<&str>) -> CallIdentity {
+        let mut identity = self.config.identity.clone();
+        if let Some(model_id) = model_id {
+            identity.model_id = Some(model_id.to_string());
+        }
+        identity
+    }
+
     pub async fn post(&self, path: &str, body: &serde_json::Value) -> Result<String, LlmError> {
         self.post_with_model(path, body, None).await
     }
@@ -318,24 +342,20 @@ impl HttpTransport {
     ) -> Result<String, LlmError> {
         let started_at = tokio::time::Instant::now();
         let result = match self.config.non_stream_timeout {
-            Some(limit) => match tokio::time::timeout(limit, self.post_once(path, body)).await {
-                Ok(result) => result,
-                Err(_) => {
-                    let mut identity = self.config.identity.clone();
-                    if let Some(model_id) = model_id {
-                        identity.model_id = Some(model_id.to_string());
-                    }
-                    Err(LlmError::Deadline(DeadlineExceeded {
-                        identity,
+            Some(limit) => {
+                match tokio::time::timeout(limit, self.post_once(path, body, model_id)).await {
+                    Ok(result) => result,
+                    Err(_) => Err(LlmError::Deadline(DeadlineExceeded {
+                        identity: self.call_identity(model_id),
                         kind: DeadlineKind::Request,
                         limit,
                         elapsed: started_at.elapsed(),
                         attempt: None,
                         request_id: None,
-                    }))
+                    })),
                 }
-            },
-            None => self.post_once(path, body).await,
+            }
+            None => self.post_once(path, body, model_id).await,
         };
 
         result.map_err(|error| match error {
@@ -354,9 +374,15 @@ impl HttpTransport {
         })
     }
 
-    async fn post_once(&self, path: &str, body: &serde_json::Value) -> Result<String, LlmError> {
+    async fn post_once(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        model_id: Option<&str>,
+    ) -> Result<String, LlmError> {
         let url = format!("{}{}", self.config.base_url, path);
         debug!(provider = %self.config.provider_name, path, "POST request");
+        let identity = self.call_identity(model_id);
 
         let started_at = tokio::time::Instant::now();
         let response = self
@@ -367,12 +393,7 @@ impl HttpTransport {
             .send()
             .await
             .map_err(|error| {
-                map_request_error(
-                    &self.config.identity,
-                    self.config.connect_timeout,
-                    started_at,
-                    error,
-                )
+                map_request_error(&identity, self.config.connect_timeout, started_at, error)
             })?;
 
         let status = response.status().as_u16();
@@ -385,13 +406,13 @@ impl HttpTransport {
             .text()
             .await
             .map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_name.clone(),
+                identity: identity.clone(),
                 message: format!("failed to read response body: {e}"),
             })?;
 
         if status >= 400 {
             return Err(LlmError::from_http_status(
-                &self.config.provider_name,
+                &identity,
                 status,
                 &body_text,
                 retry_after_header.as_deref(),
@@ -406,20 +427,34 @@ impl HttpTransport {
         path: &str,
         body: &serde_json::Value,
     ) -> Result<impl Stream<Item = Result<Bytes, LlmError>> + Send, LlmError> {
-        self.post_stream_traced(
+        self.post_stream_with_model(path, body, None).await
+    }
+
+    /// Streaming request that knows the concrete model being called, so a
+    /// pre-stream HTTP failure carries a model-call identity.
+    pub async fn post_stream_with_model(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        model_id: Option<&str>,
+    ) -> Result<impl Stream<Item = Result<Bytes, LlmError>> + Send, LlmError> {
+        self.post_stream_traced_with_model(
             path,
             body,
+            model_id,
             &mut crate::debug_capture::CaptureTrace::default(),
         )
         .await
     }
 
-    pub(crate) async fn post_stream_traced(
+    pub(crate) async fn post_stream_traced_with_model(
         &self,
         path: &str,
         body: &serde_json::Value,
+        model_id: Option<&str>,
         trace: &mut crate::debug_capture::CaptureTrace,
     ) -> Result<impl Stream<Item = Result<Bytes, LlmError>> + Send, LlmError> {
+        let identity = self.call_identity(model_id);
         let url = format!("{}{}", self.config.base_url, path);
         let request = self
             .client
@@ -428,14 +463,10 @@ impl HttpTransport {
             .json(body)
             .build()
             .map_err(|error| {
-                map_request_error(
-                    &self.config.identity,
-                    None,
-                    tokio::time::Instant::now(),
-                    error,
-                )
+                map_request_error(&identity, None, tokio::time::Instant::now(), error)
             })?;
-        self.send_stream_request_traced(path, request, trace).await
+        self.send_stream_request_traced(path, request, &identity, trace)
+            .await
     }
 
     /// Explicit replay seam. Send already-serialized bytes through the same client,
@@ -462,13 +493,16 @@ impl HttpTransport {
                 )
             })?;
         trace.set("request_body_pre_serialized", true);
-        self.send_stream_request_traced(path, request, trace).await
+        let identity = self.config.identity.clone();
+        self.send_stream_request_traced(path, request, &identity, trace)
+            .await
     }
 
     async fn send_stream_request_traced(
         &self,
         path: &str,
         request: reqwest::Request,
+        identity: &CallIdentity,
         trace: &mut crate::debug_capture::CaptureTrace,
     ) -> Result<impl Stream<Item = Result<Bytes, LlmError>> + Send, LlmError> {
         let body_bytes = request
@@ -488,12 +522,7 @@ impl HttpTransport {
         trace.checkpoint("http_send_started");
         let started_at = tokio::time::Instant::now();
         let response = self.execute_traced(request, trace).await.map_err(|error| {
-            map_request_error(
-                &self.config.identity,
-                self.config.connect_timeout,
-                started_at,
-                error,
-            )
+            map_request_error(identity, self.config.connect_timeout, started_at, error)
         })?;
 
         let status = response.status().as_u16();
@@ -514,7 +543,7 @@ impl HttpTransport {
                 .map(|s| s.to_owned());
             let body_text = response.text().await.unwrap_or_default();
             return Err(LlmError::from_http_status(
-                &self.config.provider_name,
+                identity,
                 status,
                 &body_text,
                 retry_after_header.as_deref(),
@@ -522,6 +551,7 @@ impl HttpTransport {
         }
 
         let provider_name = self.config.provider_name.clone();
+        let stream_identity = identity.clone();
         let stream = response.bytes_stream();
         let bytes_received = Arc::new(AtomicU64::new(0));
         let chunks_received = Arc::new(AtomicU64::new(0));
@@ -548,7 +578,7 @@ impl HttpTransport {
                         "LLM stream read error: provider closed or sent malformed chunk after some bytes"
                     );
                     LlmError::Connection {
-                        provider: provider_name.clone(),
+                        identity: stream_identity.clone(),
                         message: format!(
                             "stream read error: {e} (after {bytes} bytes / {chunks} chunks)"
                         ),
@@ -638,13 +668,13 @@ impl HttpTransport {
             .text()
             .await
             .map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_name.clone(),
+                identity: self.config.identity.clone(),
                 message: format!("failed to read response body: {e}"),
             })?;
 
         if status >= 400 {
             return Err(LlmError::from_http_status(
-                &self.config.provider_name,
+                &self.config.identity,
                 status,
                 &body_text,
                 retry_after_header.as_deref(),

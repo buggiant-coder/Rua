@@ -1,5 +1,5 @@
 use agent_types::{AgentEvent, ChatRequest, ChatResponse};
-use llm_multiplex::{ChatModel, EventStream, LlmError, ModelInfo};
+use llm_multiplex::{CallIdentity, ChatModel, EventStream, LlmError, ModelInfo};
 
 /// Last line of defence before a request leaves the process.
 ///
@@ -38,7 +38,13 @@ impl InputLimitChatModel {
 
     fn overflow_error(&self, actual: u64) -> LlmError {
         LlmError::Unknown {
-            provider: self.inner.model_info().id.clone(),
+            // The guard only wraps a model; it has no provider-scoped
+            // identifier, so the model id is the identity it can report.
+            identity: CallIdentity {
+                provider_id: String::new(),
+                model_id: Some(self.inner.model_info().id.clone()),
+                display_name: None,
+            },
             // The wording matches the phrases context-overflow detection
             // recognises, so callers compact instead of failing the turn.
             message: format!(

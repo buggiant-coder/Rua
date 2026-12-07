@@ -18,6 +18,7 @@ use agent_types::{
 };
 use futures::{stream::FuturesUnordered, StreamExt};
 use llm_multiplex::debug_capture::CaptureTrace;
+use llm_multiplex::CallIdentity;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
@@ -186,10 +187,11 @@ fn interjected_finish_reason() -> FinishReason {
 
 fn incomplete_model_stream(ctx: &AgentContext) -> AgentError {
     AgentError::Model(llm_multiplex::LlmError::Connection {
-        provider: ctx
-            .provider_id
-            .clone()
-            .unwrap_or_else(|| ctx.model.model_info().id.clone()),
+        identity: CallIdentity {
+            provider_id: ctx.provider_id.clone().unwrap_or_default(),
+            model_id: Some(ctx.model.model_info().id.clone()),
+            display_name: None,
+        },
         message: "model stream closed before terminal End/Error event".to_string(),
     })
 }

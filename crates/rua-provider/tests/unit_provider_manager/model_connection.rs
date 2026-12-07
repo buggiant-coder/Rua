@@ -7,7 +7,8 @@ use agent_types::{ChatRequest, ChatResponse, FinishReason, ModelDialogueItem, Ro
 use async_trait::async_trait;
 use futures::stream;
 use llm_multiplex::{
-    ChatModel, ConnectionStatus, EventStream, LlmError, ModelInfo, Provider, ProviderInfo,
+    CallIdentity, ChatModel, ConnectionStatus, EventStream, LlmError, ModelInfo, Provider,
+    ProviderInfo,
 };
 use rua_provider::ProviderManager;
 
@@ -82,7 +83,11 @@ impl ChatModel for OkChatModel {
             });
         if self.fail_chat {
             return Err(LlmError::Unknown {
-                provider: "provider".into(),
+                identity: CallIdentity {
+                    provider_id: "provider".into(),
+                    model_id: Some(self.info.id.clone()),
+                    display_name: None,
+                },
                 message: "probe failed".into(),
             });
         }
@@ -307,7 +312,7 @@ async fn check_model_connection_returns_false_for_probe_errors() {
     assert!(!ok);
     assert_eq!(
         message,
-        "Chat completion failed: unknown provider error: probe failed"
+        "Chat completion failed: unknown provider error from provider/target-model: probe failed"
     );
     assert_eq!(create_calls.load(Ordering::SeqCst), 1);
     assert_eq!(

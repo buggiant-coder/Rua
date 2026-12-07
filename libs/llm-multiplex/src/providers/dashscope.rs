@@ -69,6 +69,8 @@ impl Provider for DashScopeProvider {
         Ok(Box::new(DashScopeChatModel {
             inner: inner_model,
             generate_kwargs,
+            provider_id: self.info.id.clone(),
+            display_name: self.info.name.clone(),
         }))
     }
 
@@ -84,6 +86,8 @@ impl Provider for DashScopeProvider {
 struct DashScopeChatModel {
     inner: Box<dyn ChatModel>,
     generate_kwargs: serde_json::Map<String, serde_json::Value>,
+    provider_id: String,
+    display_name: String,
 }
 
 impl DashScopeChatModel {
@@ -130,18 +134,23 @@ impl ChatModel for DashScopeChatModel {
                                 == Some("enabled")
                         })
             });
+        let identity = CallIdentity {
+            provider_id: self.provider_id.clone(),
+            model_id: Some(request_model_id.clone()),
+            display_name: Some(self.display_name.clone()),
+        };
         if enable_thinking {
             info!("DashScope: stream must be true when enable_thinking is true, using streaming");
             let stream = self.inner.chat_stream(request);
-            return collect_stream_to_response(stream)
+            return collect_stream_to_response(stream, identity.clone())
                 .await
-                .map_err(|error| provider_timeout_with_model(error, &request_model_id));
+                .map_err(|error| attach_model_identity(error, &identity));
         }
 
         self.inner
             .chat(request)
             .await
-            .map_err(|error| provider_timeout_with_model(error, &request_model_id))
+            .map_err(|error| attach_model_identity(error, &identity))
     }
 
     fn chat_stream(&self, mut request: ChatRequest) -> EventStream {
@@ -158,15 +167,20 @@ impl ChatModel for DashScopeChatModel {
 }
 
 /// DashScope's thinking path collects an inner stream, which cannot see the
-/// request model when it reports HTTP 408. Attach the concrete model so a
-/// provider timeout is never model-less.
-fn provider_timeout_with_model(error: LlmError, model_id: &str) -> LlmError {
+/// request model when it reports a provider timeout. Attach the concrete model
+/// identity so the failure names the model that was called.
+fn attach_model_identity(error: LlmError, identity: &CallIdentity) -> LlmError {
     match error {
-        LlmError::ProviderTimeout { identity, message } => LlmError::ProviderTimeout {
+        LlmError::ProviderTimeout {
+            identity: current,
+            message,
+        } => LlmError::ProviderTimeout {
             identity: CallIdentity {
-                provider_id: identity.provider_id,
-                model_id: Some(model_id.to_string()),
-                display_name: identity.display_name,
+                provider_id: current.provider_id,
+                model_id: identity.model_id.clone(),
+                display_name: current
+                    .display_name
+                    .or_else(|| identity.display_name.clone()),
             },
             message,
         },
@@ -176,6 +190,7 @@ fn provider_timeout_with_model(error: LlmError, model_id: &str) -> LlmError {
 
 async fn collect_stream_to_response(
     mut stream: Pin<Box<dyn Stream<Item = Result<AgentEvent, LlmError>> + Send>>,
+    identity: CallIdentity,
 ) -> Result<ChatResponse, LlmError> {
     let mut text = String::new();
     let mut thinking = String::new();
@@ -231,7 +246,7 @@ async fn collect_stream_to_response(
             }
             AgentEvent::Error { message, .. } => {
                 return Err(LlmError::Server {
-                    provider: "dashscope".into(),
+                    identity: identity.clone(),
                     status: None,
                     message,
                 });

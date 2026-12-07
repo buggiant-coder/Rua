@@ -11,7 +11,7 @@ use agent_types::{
     TokenUsage, ToolCall,
 };
 
-use crate::error::LlmError;
+use crate::error::{CallIdentity, LlmError};
 use crate::event_parser::parse_ollama_chunk;
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
 use crate::transport::{HttpTransport, TransportConfig, Utf8StreamBuffer};
@@ -48,7 +48,8 @@ pub struct OllamaProvider {
 impl OllamaProvider {
     pub fn new(mut config: OllamaConfig) -> Result<Self, LlmError> {
         config.base_url = normalize_ollama_base_url(&config.base_url);
-        let transport_config = TransportConfig::new(&config.base_url, &config.provider_id);
+        let transport_config = TransportConfig::new(&config.base_url, &config.provider_id)
+            .with_display_name(config.provider_name.clone());
 
         let transport = Arc::new(HttpTransport::new(transport_config)?);
 
@@ -225,7 +226,7 @@ impl Provider for OllamaProvider {
         let body = self.transport.get("/api/tags").await?;
         let value: serde_json::Value =
             serde_json::from_str(&body).map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.identity().clone(),
                 message: format!("failed to parse models response: {e}"),
             })?;
 
@@ -301,7 +302,7 @@ impl ChatModel for OllamaChatModel {
 
         let value: serde_json::Value =
             serde_json::from_str(&response_text).map_err(|e| LlmError::InvalidResponse {
-                provider: self.config.provider_id.clone(),
+                identity: self.transport.call_identity(Some(&model_id)),
                 message: format!("failed to parse response: {e}"),
             })?;
 
@@ -430,6 +431,11 @@ impl ChatModel for OllamaChatModel {
         );
         let transport = self.transport.clone();
         let provider_id = self.config.provider_id.clone();
+        let identity = CallIdentity {
+            provider_id: provider_id.clone(),
+            model_id: Some(model.clone()),
+            display_name: Some(self.config.provider_name.clone()),
+        };
         let run_id = uuid::Uuid::new_v4().to_string();
 
         let stream = async_stream::stream! {
@@ -439,7 +445,10 @@ impl ChatModel for OllamaChatModel {
                 metadata: serde_json::Value::Null,
             });
 
-            let byte_stream = match transport.post_stream("/api/chat", &body).await {
+            let byte_stream = match transport
+                .post_stream_with_model("/api/chat", &body, identity.model_id.as_deref())
+                .await
+            {
                 Ok(s) => {
                     // Response headers are in: the model stream is established.
                     // The next phase (Stream Idle) may only start timing here.
@@ -513,7 +522,7 @@ impl ChatModel for OllamaChatModel {
 
             if !completed {
                 yield Err(LlmError::Connection {
-                    provider: provider_id,
+                    identity,
                     message: "Ollama stream closed before done=true".into(),
                 });
                 return;
