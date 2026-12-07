@@ -41,6 +41,16 @@ impl std::error::Error for LocalSyncCompletionError {}
 type LocalRemovalHook =
     Arc<dyn Fn() -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>> + Send + Sync>;
 
+/// Hook fired once after a newer verified epoch has been adopted.
+///
+/// The adoption path only rewrites the epoch chain and Content Key ring on
+/// disk. A live `SyncNode` (and the `OpaqueReplicaLog` behind payload GC)
+/// keeps the key it was bound with, so an adopting Device must also rebuild the
+/// node or every payload GC round aborts. Rebuilding takes process-wide locks
+/// and restarts the Sync Runtime, so it runs from a spawned task after
+/// `adopt_epoch_updates` returns — same shape as [`LocalRemovalHook`].
+type EpochAdoptedHook = LocalRemovalHook;
+
 #[derive(Clone)]
 struct ResourceApplicationContext {
     mcp_cache: Arc<crate::mcp_tools_cache::McpToolsCache>,
@@ -76,6 +86,7 @@ pub struct InboundApplyRuntime {
     /// Projection of the active epoch Content Key for gossip-driven features.
     sync_key_cell: Option<crate::services::chat_activity_wake::SyncKeyCell>,
     local_removal_hook: Option<LocalRemovalHook>,
+    epoch_adopted_hook: Option<EpochAdoptedHook>,
 }
 
 impl InboundApplyRuntime {
@@ -129,6 +140,26 @@ impl InboundApplyRuntime {
                     })
                 }))
             },
+            epoch_adopted_hook: {
+                let state = state.clone();
+                Some(Arc::new(move || {
+                    let state = state.clone();
+                    Box::pin(async move {
+                        // `rebind_sync_node_after_key_rotation` documents that
+                        // the caller holds `sync_control_lock`.
+                        let _control = state.sync_control_lock.lock().await;
+                        if let Err(error) = state
+                            .rebind_sync_node_after_key_rotation("inbound_epoch_adoption")
+                            .await
+                        {
+                            tracing::warn!(
+                                %error,
+                                "[sync] failed to rebind SyncNode after inbound epoch adoption"
+                            );
+                        }
+                    })
+                }))
+            },
         }
     }
 
@@ -168,6 +199,10 @@ impl InboundApplyRuntime {
             device_presence: None,
             sync_key_cell: None,
             local_removal_hook: None,
+            // `from_parts` callers hold only weak subsystem handles (the
+            // detached remote-history sync path), so they cannot rebuild the
+            // node; adoption there keeps the old key and logs a warning.
+            epoch_adopted_hook: None,
         }
     }
 
@@ -643,6 +678,18 @@ impl InboundApplyRuntime {
                     epoch = active_epoch,
                     "[liveactor] adopted rotated Content Key epoch"
                 );
+                // The chain and ring are on disk, but the running node and its
+                // payload-GC replica log still hold the previous key. Rebind
+                // from a background task; rebuilding inline would run while the
+                // caller may still be using this node and holding apply locks.
+                if let Some(hook) = self.epoch_adopted_hook.as_ref() {
+                    let future = hook();
+                    tokio::spawn(future);
+                } else {
+                    tracing::warn!(
+                        "[liveactor] no epoch-adopted hook installed; SyncNode keeps the pre-rotation key"
+                    );
+                }
                 Ok(true)
             }
             rua_sync::network_epoch::EpochAdoption::LocalRemoved { active_epoch } => {
