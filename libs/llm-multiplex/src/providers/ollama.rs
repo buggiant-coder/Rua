@@ -439,7 +439,12 @@ impl ChatModel for OllamaChatModel {
             });
 
             let byte_stream = match transport.post_stream("/api/chat", &body).await {
-                Ok(s) => s,
+                Ok(s) => {
+                    // Response headers are in: the model stream is established.
+                    // The next phase (Stream Idle) may only start timing here.
+                    yield Ok(AgentEvent::ModelStarted);
+                    s
+                }
                 Err(e) => {
                     yield Err(e);
                     return;

@@ -18,6 +18,17 @@ pub enum AgentEvent {
         metadata: serde_json::Value,
     },
 
+    /// Internal phase boundary: response headers have been received and the
+    /// model stream is established, but no content event has been produced
+    /// yet.
+    ///
+    /// This is neither a rename nor a replacement for [`AgentEvent::Start`].
+    /// `Start` opens the response/turn stream for Console; `ModelStarted`
+    /// marks the point after which the model itself is expected to emit
+    /// events. It is internal and must never be mapped to a public SSE/WebUI
+    /// event.
+    ModelStarted,
+
     TextDelta {
         delta: String,
 
@@ -141,6 +152,11 @@ impl AgentEvent {
 
     pub fn is_start(&self) -> bool {
         matches!(self, AgentEvent::Start { .. })
+    }
+
+    /// Internal model phase boundary, distinct from [`Self::is_start`].
+    pub fn is_model_started(&self) -> bool {
+        matches!(self, AgentEvent::ModelStarted)
     }
 
     pub fn is_content(&self) -> bool {

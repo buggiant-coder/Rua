@@ -515,3 +515,129 @@ async fn retry_deadline_preserves_terminal_error_during_backoff() {
         if code.as_deref() == Some("server_error") && message == "upstream unavailable")
     );
 }
+
+/// Emits the response-stream `Start` and the model-phase `ModelStarted` on
+/// every provider attempt, then fails retryably before any content.
+struct PhaseBoundaryRetryModel {
+    call_count: Arc<AtomicU32>,
+    info: ModelInfo,
+}
+
+impl PhaseBoundaryRetryModel {
+    fn new() -> Self {
+        Self {
+            call_count: Arc::new(AtomicU32::new(0)),
+            info: ModelInfo {
+                id: "phase-boundary-test".into(),
+                name: "phase-boundary-test".into(),
+                context_window: None,
+                max_output_tokens: None,
+                supports_multimodal: None,
+                supports_image: None,
+                supports_video: None,
+                probe_source: None,
+                generate_kwargs: Default::default(),
+            },
+        }
+    }
+}
+
+#[async_trait]
+impl ChatModel for PhaseBoundaryRetryModel {
+    async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
+        unreachable!("PhaseBoundaryRetryModel is a stream-only test double")
+    }
+
+    fn chat_stream(&self, _request: ChatRequest) -> EventStream {
+        let call = self.call_count.fetch_add(1, Ordering::SeqCst);
+        let mut events = vec![
+            Ok(AgentEvent::Start {
+                run_id: format!("attempt-{call}"),
+                model: Some("phase-boundary-test".into()),
+                metadata: serde_json::Value::Null,
+            }),
+            Ok(AgentEvent::ModelStarted),
+        ];
+        if call == 0 {
+            events.push(Ok(AgentEvent::Error {
+                code: Some("server_error".into()),
+                message: "upstream unavailable".into(),
+                retryable: true,
+                metadata: serde_json::Value::Null,
+            }));
+        } else {
+            events.push(Ok(AgentEvent::TextDelta {
+                delta: "recovered".into(),
+                metadata: serde_json::Value::Null,
+            }));
+            events.push(Ok(AgentEvent::End {
+                finish_reason: FinishReason::Stop,
+                usage: None,
+                metadata: serde_json::Value::Null,
+            }));
+        }
+        Box::pin(futures::stream::iter(events))
+    }
+
+    fn model_info(&self) -> &ModelInfo {
+        &self.info
+    }
+}
+
+/// `Start` and `ModelStarted` describe one model call, not one provider
+/// attempt: a retried stream must not replay either boundary.
+#[tokio::test]
+async fn retry_stream_emits_start_and_model_started_once_per_model_call() {
+    let model = PhaseBoundaryRetryModel::new();
+    let calls = model.call_count.clone();
+    let retry = RetryChatModel::new(
+        Box::new(model),
+        RetryPolicy {
+            initial_delay: Duration::from_millis(1),
+            ..RetryPolicy::default()
+        },
+    );
+
+    let events = retry.chat_stream(make_request()).collect::<Vec<_>>().await;
+
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        2,
+        "the first attempt must retry"
+    );
+    assert!(
+        events.iter().all(Result::is_ok),
+        "the retried attempt must recover: {events:?}"
+    );
+
+    let starts = events
+        .iter()
+        .filter(|event| matches!(event, Ok(AgentEvent::Start { .. })))
+        .count();
+    let model_started = events
+        .iter()
+        .filter(|event| matches!(event, Ok(event) if event.is_model_started()))
+        .count();
+    assert_eq!(starts, 1, "Start must be emitted once: {events:?}");
+    assert_eq!(
+        model_started, 1,
+        "ModelStarted must be emitted once: {events:?}"
+    );
+
+    let start = events
+        .iter()
+        .position(|event| matches!(event, Ok(AgentEvent::Start { .. })))
+        .expect("Start event");
+    let model_started = events
+        .iter()
+        .position(|event| matches!(event, Ok(event) if event.is_model_started()))
+        .expect("ModelStarted event");
+    let content = events
+        .iter()
+        .position(|event| matches!(event, Ok(event) if event.is_content()))
+        .expect("content event after retry");
+    assert!(
+        start < model_started && model_started < content,
+        "expected Start -> ModelStarted -> content, got {events:?}"
+    );
+}

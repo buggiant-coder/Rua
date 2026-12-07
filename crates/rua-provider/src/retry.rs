@@ -159,6 +159,7 @@ pub struct RetryStream {
     pub state: RetryStreamState,
     pub saw_content: bool,
     pub saw_start: bool,
+    pub saw_model_started: bool,
     pub started_at: Instant,
     pub idle_timeout: Duration,
     pub deadline: Option<Pin<Box<Sleep>>>,
@@ -244,6 +245,12 @@ impl Stream for RetryStream {
                                 continue;
                             }
                             this.saw_start = true;
+                        }
+                        if event.is_model_started() {
+                            if this.saw_model_started {
+                                continue;
+                            }
+                            this.saw_model_started = true;
                         }
                         if event.is_content() {
                             this.saw_content = true;
@@ -457,6 +464,7 @@ impl ChatModel for RetryChatModel {
             },
             saw_content: false,
             saw_start: false,
+            saw_model_started: false,
             started_at: Instant::now(),
             idle_timeout,
             deadline: self

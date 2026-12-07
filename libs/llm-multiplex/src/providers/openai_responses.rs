@@ -983,6 +983,10 @@ impl ChatModel for OpenAiResponsesChatModel {
                     }
                 }
             };
+            // Response headers are in: the model stream is established. A
+            // mid-stream session fallback below re-opens the same logical
+            // stream, so this boundary is emitted exactly once per attempt.
+            yield Ok(AgentEvent::ModelStarted);
             tokio::pin!(byte_stream);
             let mut usage = None;
             let mut saw_tool_call = false;
