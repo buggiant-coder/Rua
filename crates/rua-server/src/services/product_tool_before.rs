@@ -222,11 +222,11 @@ impl ToolBeforeBoundary for ProductToolBeforeBoundary {
         else {
             return Ok(ToolBeforeOutcome::Continue(Box::new(invocation.call)));
         };
-        if !invocation
+        if invocation
             .metadata
             .get("turn_id")
             .and_then(serde_json::Value::as_str)
-            .is_some_and(|value| !value.is_empty())
+            .is_none_or(str::is_empty)
         {
             return Ok(ToolBeforeOutcome::Continue(Box::new(invocation.call)));
         }

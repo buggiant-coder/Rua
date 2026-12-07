@@ -282,7 +282,7 @@ impl CandidateCompletionRuntime {
             return CompletionDisposition::Accept;
         };
         if completion.driver_capability == DriverCompletionCapability::AcceptOnly
-            && has_continuation_capable_hook(&frozen)
+            && has_continuation_capable_hook(frozen)
         {
             return CompletionDisposition::Failed {
                 diagnostics: vec![
