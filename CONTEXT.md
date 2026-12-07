@@ -566,7 +566,7 @@ Details: [encrypted operations](docs/adr/0038-sync-operations-hlc-and-envelope-e
 
 | Term | Meaning and boundary |
 |---|---|
-| **Sync Scope** | Portable profiles/security, prompts, Skills, providers (including envelope-encrypted API keys), Structured Memory, and durable Chat snapshots/history. Device-local defaults, env vars, Cron jobs, Channel/login state, local-model entries/weights, usage ledger, paths, runtime inventory, power settings, queues, and Task execution do not travel. |
+| **Sync Scope** | Portable profiles/security, prompts, Skills, providers (including envelope-encrypted API keys), Structured Memory, durable Chat snapshots/history, and per-Device usage facts. Device-local defaults, env vars, Cron jobs, Channel/login state, local-model entries/weights, paths, runtime inventory, power settings, queues, and Task execution do not travel. Usage facts stay attributed to the Device that produced them so one Device can report the whole network total. |
 | **Merge Strategy** | Data-shaped merge: structured fields merge independently; free text uses three-way merge and HLC for overlapping hunks; binary uses whole-file HLC; Chat subfiles use their domain records. Text sniffing preserves executable modes. |
 | **Conflict Policy** | Silent resolution or non-blocking Review retaining losing free-text content in sidecars. No conflict markers in executable/live files and no blocking prompt. |
 | **Deletion** | Explicit domain tombstone, never inferred from absent files. Ordering/retention follow the domain contract; permanent Chat Delete Intent is terminal rather than an ordinary editable file. |
