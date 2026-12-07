@@ -15,8 +15,7 @@ use crate::authority::{TaskAuthorityError, TaskAuthorityResolver};
 use crate::model::{
     TaskArtifact, TaskDeviceContext, TaskErrorInfo, TaskEvent, TaskEventKind, TaskId,
     TaskListFilter, TaskLiveOutputProjection, TaskOwner, TaskRecord, TaskResourceRef, TaskResult,
-    TaskRunnerKind, TaskSpec,
-    TaskState,
+    TaskRunnerKind, TaskSpec, TaskState,
 };
 use crate::runner::{
     NoopTaskNotificationSink, TaskAdoptedExecution, TaskCompletionNotification,

@@ -334,9 +334,7 @@ async fn client_delete_with_unreadable_catalog_fails_and_retries_after_repair() 
         "a failed apply must not replace the unreadable catalog with an empty base"
     );
     assert!(
-        !merge_store
-            .has_applied_op("op-delete-bad-catalog")
-            .unwrap(),
+        !merge_store.has_applied_op("op-delete-bad-catalog").unwrap(),
         "a failed apply must stay retryable in the inbound inbox"
     );
     assert!(

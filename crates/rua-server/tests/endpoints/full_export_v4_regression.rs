@@ -340,12 +340,9 @@ async fn seed_encrypted_secret_state(state: &AppState) {
     )
     .expect("write encrypted shared mcp");
 
-    let provider_raw = std::fs::read_to_string(
-        state
-            .secret_dir
-            .join("providers/full-export-provider.json"),
-    )
-    .expect("read encrypted provider");
+    let provider_raw =
+        std::fs::read_to_string(state.secret_dir.join("providers/full-export-provider.json"))
+            .expect("read encrypted provider");
     assert!(
         !provider_raw.contains("sk-full-export-provider"),
         "provider api_key must be encrypted at rest before full export"
@@ -718,10 +715,8 @@ async fn ordinary_prompt_sync_acceptance_reports_canonical_visibility_latency() 
 
     let tmp_a = TempDir::new().expect("Device A tempdir");
     let tmp_b = TempDir::new().expect("Device B tempdir");
-    let _network = sync_network::seed_sync_network(
-        &[tmp_a.path(), tmp_b.path()],
-        sync_network::TEST_PASSWORD,
-    );
+    let _network =
+        sync_network::seed_sync_network(&[tmp_a.path(), tmp_b.path()], sync_network::TEST_PASSWORD);
     let (state_a, tmp_a) = build_first_sync_state(tmp_a, "acceptance-a").await;
     let (state_b, tmp_b) = build_first_sync_state(tmp_b, "acceptance-b").await;
     state_a
@@ -875,10 +870,8 @@ async fn ordinary_prompt_sync_acceptance_reports_canonical_visibility_latency() 
 async fn first_sync_merges_both_frozen_views_without_republishing_remote_records() {
     let tmp_a = TempDir::new().expect("Device A tempdir");
     let tmp_b = TempDir::new().expect("Device B tempdir");
-    let _network = sync_network::seed_sync_network(
-        &[tmp_a.path(), tmp_b.path()],
-        sync_network::TEST_PASSWORD,
-    );
+    let _network =
+        sync_network::seed_sync_network(&[tmp_a.path(), tmp_b.path()], sync_network::TEST_PASSWORD);
     let (state_a, tmp_a) = build_first_sync_state(tmp_a, "a").await;
     let (state_b, tmp_b) = build_first_sync_state(tmp_b, "b").await;
 
@@ -994,10 +987,8 @@ async fn first_sync_merges_both_frozen_views_without_republishing_remote_records
 async fn first_sync_retries_until_late_peer_runtime_is_addressable() {
     let tmp_a = TempDir::new().expect("late Device A tempdir");
     let tmp_b = TempDir::new().expect("late Device B tempdir");
-    let _network = sync_network::seed_sync_network(
-        &[tmp_a.path(), tmp_b.path()],
-        sync_network::TEST_PASSWORD,
-    );
+    let _network =
+        sync_network::seed_sync_network(&[tmp_a.path(), tmp_b.path()], sync_network::TEST_PASSWORD);
     let (state_a, _tmp_a) = build_first_sync_state(tmp_a, "late-a").await;
     let (state_b, tmp_b) = build_first_sync_state(tmp_b, "late-b").await;
 

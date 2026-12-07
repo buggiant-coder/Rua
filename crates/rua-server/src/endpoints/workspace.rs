@@ -130,8 +130,7 @@ async fn extract_file_field(multipart: &mut Multipart) -> Result<bytes::Bytes, B
         if field.name() == Some("file") {
             return field.bytes().await.map_err(|e| {
                 Box::new(
-                    ApiError::BadRequest(format!("Failed to read file field: {e}"))
-                        .into_response(),
+                    ApiError::BadRequest(format!("Failed to read file field: {e}")).into_response(),
                 )
             });
         }

@@ -515,8 +515,7 @@ impl ConversationInputIntake {
         agent_service: Arc<crate::services::agent_manager::AgentManager>,
         conversation_authority: Arc<ConversationAuthority>,
     ) -> Self {
-        conversation_authority
-            .bind_handoff_admission(session_sync.rua_root(), sync_device.clone());
+        conversation_authority.bind_handoff_admission(session_sync.rua_root(), sync_device.clone());
         // Reuse the process-wide committed configuration projection instead of
         // taking it over: the HTTP Intake and the Device Command Intake must read
         // one Authority snapshot.
@@ -4270,7 +4269,10 @@ impl ConversationInputIntake {
             .unwrap_or_default();
         let _ = self.request_local_stop_for(&agent_id, address).await;
         self.conversation_authority.clear_queue(address).await;
-        let _ = self.conversation_authority.finish_active_turn(address).await;
+        let _ = self
+            .conversation_authority
+            .finish_active_turn(address)
+            .await;
         self.clear_approvals_for_address(address).await;
         rua_tool::extended::ask_user::AskUserService::global()
             .clear_by_session(address.chat_id().as_str())
@@ -4455,7 +4457,8 @@ impl ConversationInputIntake {
             .unwrap_or_else(|| agent_id.to_string());
         let agent_id = selected_agent.as_str();
         let requested_project =
-            match crate::services::chat_context::requested_project(request.extra.get("project_id")) {
+            match crate::services::chat_context::requested_project(request.extra.get("project_id"))
+            {
                 Ok(requested) => requested,
                 Err(error) => {
                     return ConversationInputDeliveryOutcome::Rejected {
@@ -4471,7 +4474,9 @@ impl ConversationInputIntake {
         let known_project = match saved.as_ref() {
             Some(header) => Some(header.project_id.clone()),
             None => {
-                match crate::services::chat_context::saved_project_membership(data_dir, &chat_id).await {
+                match crate::services::chat_context::saved_project_membership(data_dir, &chat_id)
+                    .await
+                {
                     Ok(known) => known,
                     Err(error) => {
                         return ConversationInputDeliveryOutcome::Rejected {
@@ -4622,7 +4627,13 @@ impl ConversationInputIntake {
                 }
             }
         };
-        if first_submission && self.conversation_authority.active_turn(&address).await.is_some() {
+        if first_submission
+            && self
+                .conversation_authority
+                .active_turn(&address)
+                .await
+                .is_some()
+        {
             return ConversationInputDeliveryOutcome::Rejected {
                 detail: "active turn exists without durable Conversation Authority Placement"
                     .to_string(),
@@ -4979,7 +4990,11 @@ impl ConversationInputIntake {
                 .await
             {
                 Ok(Some(_)) => None,
-                Ok(None) => match self.remote_input_delivery.read_source_pending(&address).await {
+                Ok(None) => match self
+                    .remote_input_delivery
+                    .read_source_pending(&address)
+                    .await
+                {
                     Ok(pending) => pending,
                     Err(detail) => {
                         return ConversationInputDeliveryOutcome::Rejected {
@@ -5893,12 +5908,14 @@ impl ConversationInputIntake {
         &self,
         agent_id: &str,
     ) -> rua_core::Result<serde_json::Value> {
-        let detail = self.agent_service.get_agent(agent_id).await?.ok_or_else(|| {
-            rua_core::RuaError::NotFound {
+        let detail = self
+            .agent_service
+            .get_agent(agent_id)
+            .await?
+            .ok_or_else(|| rua_core::RuaError::NotFound {
                 resource: "agent".to_string(),
                 id: agent_id.to_string(),
-            }
-        })?;
+            })?;
         Ok(detail.running.unwrap_or_else(|| {
             serde_json::to_value(rua_config::AgentsRunningConfig::default()).unwrap_or_default()
         }))
@@ -6070,13 +6087,7 @@ impl ConversationInputIntake {
             .extra
             .contains_key(rua_session::collaboration::COLLABORATION_META_KEY);
         let candidate = self
-            .configuration_candidate(
-                address,
-                agent_id,
-                &header,
-                &current,
-                is_collaboration_child,
-            )
+            .configuration_candidate(address, agent_id, &header, &current, is_collaboration_child)
             .await?;
         let committed = operation.replace(&candidate).await?;
         serde_json::to_value(committed.config).map_err(|error| error.to_string())
@@ -6520,9 +6531,7 @@ impl ConversationInputIntake {
                         capabilities.extra.get(rua_session::EXECUTION_DIRECTORY_KEY)
                     })
                     .cloned()
-                    .ok_or_else(|| {
-                        "Chat configuration requires an execution directory".to_string()
-                    })
+                    .ok_or_else(|| "Chat configuration requires an execution directory".to_string())
                     .and_then(|value| {
                         serde_json::from_value::<rua_session::ChatExecutionDirectory>(value)
                             .map_err(|error| error.to_string())
@@ -7672,9 +7681,9 @@ impl ConversationInputIntake {
                     let scope_root_for_persist = scope_root.clone();
                     let address_for_persist = request.address.clone();
                     let agent_id_for_persist = request.agent_id.clone();
-                    let assignment = turn_assignment
-                        .clone()
-                        .ok_or_else(|| "Project Turn Agent Assignment is unavailable".to_string())?;
+                    let assignment = turn_assignment.clone().ok_or_else(|| {
+                        "Project Turn Agent Assignment is unavailable".to_string()
+                    })?;
                     let placement_for_persist = placement.clone();
                     let project_id_for_persist = project_id.as_ref().map(|id| id.to_string());
                     Some(Box::new(
@@ -8320,4 +8329,3 @@ async fn device_delivery_acceptance_locally(
     }
     Ok(None)
 }
-

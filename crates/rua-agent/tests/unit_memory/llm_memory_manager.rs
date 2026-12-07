@@ -254,7 +254,10 @@ async fn context_summary_is_independent_of_memory_store_availability() {
         })
         .await
         .expect("memory write outcome");
-    assert!(write.rejected, "memory without canonical store must reject writes");
+    assert!(
+        write.rejected,
+        "memory without canonical store must reject writes"
+    );
 
     let result = context_manager
         .summarize_context(ContextSummaryRequest {
@@ -379,7 +382,10 @@ async fn manager_without_structured_store_reports_memory_unavailable() {
     );
 
     let health = manager.health_check().await.expect("health");
-    assert!(!health.healthy, "missing canonical store must not be healthy");
+    assert!(
+        !health.healthy,
+        "missing canonical store must not be healthy"
+    );
     assert_eq!(health.document_count, 0);
     assert!(
         health
@@ -470,11 +476,9 @@ async fn stale_vec_document_without_canonical_record_is_not_returned_by_search()
     let tmp = tempfile::tempdir().expect("tempdir");
     let vec_path = tmp.path().join("memory_vec.db");
     {
-        let seed = sqlite_vecstore::VecStore::open(
-            &vec_path,
-            sqlite_vecstore::VecStoreConfig::default(),
-        )
-        .expect("seed vec store");
+        let seed =
+            sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+                .expect("seed vec store");
         seed.upsert(&sqlite_vecstore::Document {
             id: "mem_ghost".into(),
             content: "ghostvector orphan content".into(),
@@ -490,11 +494,8 @@ async fn stale_vec_document_without_canonical_record_is_not_returned_by_search()
             rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store"),
         )
         .with_vec_store(
-            sqlite_vecstore::VecStore::open(
-                &vec_path,
-                sqlite_vecstore::VecStoreConfig::default(),
-            )
-            .expect("vec store"),
+            sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+                .expect("vec store"),
             embedder,
         );
 
@@ -526,11 +527,8 @@ async fn search_reflects_canonical_deletion_even_when_vec_document_is_stale() {
             rua_memory::StructuredMemoryStore::open(&structured_path).expect("structured store"),
         )
         .with_vec_store(
-            sqlite_vecstore::VecStore::open(
-                &vec_path,
-                sqlite_vecstore::VecStoreConfig::default(),
-            )
-            .expect("vec store"),
+            sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+                .expect("vec store"),
             embedder,
         );
     let memory_id = write_test_memory(&manager, "a1", "Canonical deletion marker zulu").await;
@@ -568,11 +566,9 @@ async fn delete_without_canonical_store_keeps_derived_vec_document() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let vec_path = tmp.path().join("memory_vec.db");
     {
-        let seed = sqlite_vecstore::VecStore::open(
-            &vec_path,
-            sqlite_vecstore::VecStoreConfig::default(),
-        )
-        .expect("seed vec store");
+        let seed =
+            sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+                .expect("seed vec store");
         seed.upsert(&sqlite_vecstore::Document {
             id: "mem_vec_only".into(),
             content: "vec only content".into(),
@@ -613,11 +609,9 @@ async fn health_reports_stale_derived_index_and_repair_restores_it() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let vec_path = tmp.path().join("memory_vec.db");
     {
-        let seed = sqlite_vecstore::VecStore::open(
-            &vec_path,
-            sqlite_vecstore::VecStoreConfig::default(),
-        )
-        .expect("seed vec store");
+        let seed =
+            sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+                .expect("seed vec store");
         seed.upsert(&sqlite_vecstore::Document {
             id: "mem_stale".into(),
             content: "stale derived content".into(),
@@ -633,11 +627,8 @@ async fn health_reports_stale_derived_index_and_repair_restores_it() {
             rua_memory::StructuredMemoryStore::open_in_memory().expect("structured store"),
         )
         .with_vec_store(
-            sqlite_vecstore::VecStore::open(
-                &vec_path,
-                sqlite_vecstore::VecStoreConfig::default(),
-            )
-            .expect("vec store"),
+            sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+                .expect("vec store"),
             embedder,
         )
         .with_vec_index_path(&vec_path);
@@ -653,7 +644,10 @@ async fn health_reports_stale_derived_index_and_repair_restores_it() {
         "health must report the real derived index size instead of a fixed zero: {health:?}"
     );
     assert!(
-        health.issues.iter().any(|issue| issue.contains("out of date")),
+        health
+            .issues
+            .iter()
+            .any(|issue| issue.contains("out of date")),
         "health must report the stale derived index: {health:?}"
     );
 
@@ -671,9 +665,15 @@ async fn health_reports_stale_derived_index_and_repair_restores_it() {
     );
 
     let health = manager.health_check().await.expect("health after repair");
-    assert!(health.healthy, "repair must restore a healthy Memory: {health:?}");
+    assert!(
+        health.healthy,
+        "repair must restore a healthy Memory: {health:?}"
+    );
     assert_eq!(health.document_count, 0);
-    assert!(health.issues.is_empty(), "repair must clear stale index issues: {health:?}");
+    assert!(
+        health.issues.is_empty(),
+        "repair must clear stale index issues: {health:?}"
+    );
 }
 
 #[tokio::test]
@@ -688,11 +688,8 @@ async fn repair_preserves_canonical_memory_records_while_rebuilding_derived_inde
             rua_memory::StructuredMemoryStore::open(&structured_path).expect("structured store"),
         )
         .with_vec_store(
-            sqlite_vecstore::VecStore::open(
-                &vec_path,
-                sqlite_vecstore::VecStoreConfig::default(),
-            )
-            .expect("vec store"),
+            sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+                .expect("vec store"),
             embedder,
         )
         .with_vec_index_path(&vec_path);
@@ -703,24 +700,31 @@ async fn repair_preserves_canonical_memory_records_while_rebuilding_derived_inde
     // Damage the derived index from a second connection while the live
     // manager keeps its handles open.
     {
-        let other = sqlite_vecstore::VecStore::open(
-            &vec_path,
-            sqlite_vecstore::VecStoreConfig::default(),
-        )
-        .expect("second vec connection");
+        let other =
+            sqlite_vecstore::VecStore::open(&vec_path, sqlite_vecstore::VecStoreConfig::default())
+                .expect("second vec connection");
         other.clear().expect("clear derived vector index");
     }
 
     let health = manager.health_check().await.expect("health before repair");
-    assert!(!health.healthy, "cleared derived index must be reported unhealthy");
+    assert!(
+        !health.healthy,
+        "cleared derived index must be reported unhealthy"
+    );
 
     let actions = manager.repair().await.expect("repair");
     assert!(!actions.is_empty());
 
     let health = manager.health_check().await.expect("health after repair");
-    assert!(health.healthy, "repair must restore the derived index: {health:?}");
+    assert!(
+        health.healthy,
+        "repair must restore the derived index: {health:?}"
+    );
 
-    let records = manager.memory_list("a1").await.expect("list canonical records");
+    let records = manager
+        .memory_list("a1")
+        .await
+        .expect("list canonical records");
     assert_eq!(records.len(), 1, "repair must not modify canonical records");
     assert_eq!(records[0].id.to_string(), memory_id);
     assert_eq!(records[0].content, content);

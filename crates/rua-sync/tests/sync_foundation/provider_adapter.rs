@@ -46,8 +46,7 @@ fn provider_config(id: &str, name: &str, api_key: &str) -> serde_json::Value {
 }
 
 fn read_record_kind(path: &std::path::Path) -> Option<String> {
-    let value: serde_json::Value =
-        serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    let value: serde_json::Value = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
     value
         .get(rua_provider::PROVIDER_RECORD_FIELD)?
         .get("kind")?
@@ -200,9 +199,7 @@ async fn unreadable_local_provider_fails_apply_and_retries_after_repair() {
         "a failed apply must not advance the cursor"
     );
     assert!(
-        !merge_store
-            .has_applied_op("op-provider-bad-local")
-            .unwrap(),
+        !merge_store.has_applied_op("op-provider-bad-local").unwrap(),
         "a failed apply must stay retryable in the inbound inbox"
     );
 
@@ -929,8 +926,14 @@ async fn simultaneous_edits_converge_on_the_higher_committed_version() {
     registry_a.apply_change(&from_b, &store_a).await.unwrap();
     registry_b.apply_change(&from_a, &store_b).await.unwrap();
 
-    let a = loader_a.load_provider("custom").await.expect("device A value");
-    let b = loader_b.load_provider("custom").await.expect("device B value");
+    let a = loader_a
+        .load_provider("custom")
+        .await
+        .expect("device A value");
+    let b = loader_b
+        .load_provider("custom")
+        .await
+        .expect("device B value");
     assert_eq!(
         a.name, b.name,
         "both devices must converge on the same committed value"
@@ -994,11 +997,12 @@ async fn absent_provider_file_produces_no_delete_fact() {
         .await
         .expect("commit");
     std::fs::remove_file(provider_path(secret.path(), "custom")).expect("external removal");
-    let exported = adapter.export_records().await.expect("export after removal");
+    let exported = adapter
+        .export_records()
+        .await
+        .expect("export after removal");
     assert!(
-        exported
-            .iter()
-            .all(|change| change.record_id != "custom"),
+        exported.iter().all(|change| change.record_id != "custom"),
         "a missing file must not be exported as a delete fact"
     );
 }
@@ -1082,7 +1086,10 @@ async fn tombstone_survives_roundtrip_to_another_device_without_version_regressi
             .is_err(),
         "the imported tombstone must still read as deleted"
     );
-    let reexported = adapter_b.export_records().await.expect("re-export tombstone");
+    let reexported = adapter_b
+        .export_records()
+        .await
+        .expect("re-export tombstone");
     let reexported = reexported
         .iter()
         .find(|change| change.record_id == "custom")

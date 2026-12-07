@@ -785,7 +785,10 @@ mod network_merge {
         .expect_err("wrong target password must fail");
         assert!(error.to_string().contains("password is incorrect"));
 
-        assert_eq!(std::fs::read(store.epoch_chain_path()).unwrap(), chain_before);
+        assert_eq!(
+            std::fs::read(store.epoch_chain_path()).unwrap(),
+            chain_before
+        );
         assert_eq!(
             std::fs::read(store.content_key_ring_path()).unwrap(),
             ring_before

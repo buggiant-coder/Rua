@@ -408,7 +408,10 @@ async fn path_scoped_memory_diagnose_and_repair_use_live_manager() {
     .await;
     assert_eq!(repair.status(), StatusCode::OK);
     let body = read_json(repair).await;
-    assert_eq!(body["actions"][0], "memory_diagnose_path_wins repair marker");
+    assert_eq!(
+        body["actions"][0],
+        "memory_diagnose_path_wins repair marker"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

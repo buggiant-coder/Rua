@@ -290,8 +290,7 @@ async fn call_tool_via_manager(
         .map_err(|e| Box::new(ApiError::Unavailable(e.to_string()).into_response()))?;
     serde_json::to_value(&result).map_err(|e| {
         Box::new(
-            ApiError::Internal(format!("failed to serialize MCP call result: {e}"))
-                .into_response(),
+            ApiError::Internal(format!("failed to serialize MCP call result: {e}")).into_response(),
         )
     })
 }

@@ -349,7 +349,10 @@ async fn manual_scan_reads_only_current_skills_dir_and_leaves_legacy_dir_alone()
 
     // Agent whose workspace only has the historical `skill/` directory: it must
     // not be scanned, and must not be migrated at scan time.
-    let legacy = agents.join("legacy_only").join("skill").join("legacy-probe");
+    let legacy = agents
+        .join("legacy_only")
+        .join("skill")
+        .join("legacy-probe");
     // Agent with the current `skills/` directory: still scanned as before.
     let current = agents.join("current").join("skills").join("current-probe");
     for (name, dir) in [("legacy-probe", &legacy), ("current-probe", &current)] {

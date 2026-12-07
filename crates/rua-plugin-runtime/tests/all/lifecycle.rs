@@ -201,7 +201,10 @@ async fn cached_status_is_reported_for_active_plugin() {
     let client = PluginClient::spawn(mock_config_for("active-status", BTreeMap::new()))
         .await
         .unwrap();
-    registry.insert("active-status".into(), client).await.unwrap();
+    registry
+        .insert("active-status".into(), client)
+        .await
+        .unwrap();
 
     assert!(registry.contains("active-status").await);
     let list = registry.list().await;

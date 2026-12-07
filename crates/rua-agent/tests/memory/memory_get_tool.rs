@@ -11,8 +11,7 @@ use rua_core::tool::ToolContext;
 async fn memory_search_returns_structured_hit_then_memory_get_loads_evidence() {
     let store =
         rua_memory::StructuredMemoryStore::open_in_memory().expect("open structured memory store");
-    let manager =
-        Arc::new(LlmMemoryManager::new().with_structured_memory_store(store));
+    let manager = Arc::new(LlmMemoryManager::new().with_structured_memory_store(store));
 
     let written = manager
         .memory_write(MemoryWriteRequest {

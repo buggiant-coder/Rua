@@ -238,8 +238,7 @@ async fn initiate_pairing(
                     });
                 }
                 let my_state = pairing_orchestrator::network_state_for(ns_opt.as_deref());
-                let my_entry =
-                    pairing_orchestrator::current_device_entry(&device_list, &device);
+                let my_entry = pairing_orchestrator::current_device_entry(&device_list, &device);
                 let merge = tokio::time::timeout(
                     Duration::from_secs(5 * 60),
                     pairing_orchestrator::run_merge_listener(
@@ -506,26 +505,20 @@ async fn merge_pairing_direction(
         return ApiError::BadRequest("pin must be exactly 8 digits".into()).into_response();
     }
     if body.password.is_empty() {
-        return ApiError::BadRequest(
-            "device group password is required to merge networks".into(),
-        )
-        .into_response();
+        return ApiError::BadRequest("device group password is required to merge networks".into())
+            .into_response();
     }
     let direction = match body.direction.as_str() {
         "join_peer" => rua_sync::network_merge::MergeDirection::JoinPeer,
         "keep_mine" => rua_sync::network_merge::MergeDirection::KeepMine,
         _ => {
-            return ApiError::BadRequest(
-                "direction must be join_peer or keep_mine".into(),
-            )
-            .into_response();
+            return ApiError::BadRequest("direction must be join_peer or keep_mine".into())
+                .into_response();
         }
     };
     let Some(network_secret) = state.sync_network_secret.read().unwrap().clone() else {
-        return ApiError::Conflict(
-            "this device has no network; enable sync before merging".into(),
-        )
-        .into_response();
+        return ApiError::Conflict("this device has no network; enable sync before merging".into())
+            .into_response();
     };
 
     let sync_dir = state.rua_root.join("sync");
@@ -545,8 +538,7 @@ async fn merge_pairing_direction(
             .and_then(|json| serde_json::from_str::<rua_sync::device_list::DeviceList>(&json).ok())
             .unwrap_or_default()
     };
-    let my_state =
-        pairing_orchestrator::network_state_for(Some(network_secret.as_ref()));
+    let my_state = pairing_orchestrator::network_state_for(Some(network_secret.as_ref()));
     let my_entry = pairing_orchestrator::current_device_entry(&device_list, &device);
 
     match pairing_orchestrator::run_merge_connector(

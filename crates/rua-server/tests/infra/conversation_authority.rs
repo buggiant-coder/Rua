@@ -2638,7 +2638,10 @@ async fn stop_matching_stops_observed_turn_even_when_driver_cancel_is_unavailabl
         .await;
 
     assert!(result.turn_stopped, "the Authority Turn Stop still applies");
-    assert!(!result.driver_cancelled, "no ACP runtime is bound in this test");
+    assert!(
+        !result.driver_cancelled,
+        "no ACP runtime is bound in this test"
+    );
     assert!(result.applied());
     assert_eq!(
         authority.active_turn(&address).await.map(|turn| turn.phase),

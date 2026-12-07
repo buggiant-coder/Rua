@@ -87,7 +87,10 @@ async fn provider_scans_skip_default_model_file_in_shared_providers_dir() {
 
     let commits = loader.snapshot_provider_commits().await.unwrap();
     assert_eq!(
-        commits.iter().map(|c| c.provider_id.as_str()).collect::<Vec<_>>(),
+        commits
+            .iter()
+            .map(|c| c.provider_id.as_str())
+            .collect::<Vec<_>>(),
         vec!["good-provider"]
     );
 }
