@@ -233,15 +233,13 @@ fn non_retryable_http_statuses_use_stable_error_kinds() {
 }
 
 #[test]
-fn request_timeout_is_retryable_timeout() {
+fn provider_http_408_is_retryable_provider_timeout() {
     let err = LlmError::from_http_status("openai-compatible", 408, "", None);
 
     assert!(matches!(
         err,
-        LlmError::Timeout {
-            ref provider,
-            timeout
-        } if provider == "openai-compatible" && timeout == Duration::from_secs(0)
+        LlmError::ProviderTimeout { ref model, .. }
+            if model.provider_id == "openai-compatible" && model.model_id.is_empty()
     ));
     assert!(err.is_retryable());
 }

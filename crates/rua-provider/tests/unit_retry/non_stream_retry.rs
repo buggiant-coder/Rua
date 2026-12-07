@@ -90,13 +90,10 @@ fn clone_error(error: &LlmError) -> LlmError {
             status: *status,
             message: message.clone(),
         },
-        LlmError::Timeout { provider, timeout } => LlmError::Timeout {
-            provider: provider.clone(),
-            timeout: *timeout,
-        },
-        LlmError::RetryDeadlineExceeded { provider, timeout } => LlmError::RetryDeadlineExceeded {
-            provider: provider.clone(),
-            timeout: *timeout,
+        LlmError::Deadline(deadline) => LlmError::Deadline(deadline.clone()),
+        LlmError::ProviderTimeout { model, message } => LlmError::ProviderTimeout {
+            model: model.clone(),
+            message: message.clone(),
         },
         LlmError::Connection { provider, message } => LlmError::Connection {
             provider: provider.clone(),

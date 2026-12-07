@@ -26,14 +26,14 @@ pub use types::{
     AgentsRunningConfig, BaseChannelConfig, BuiltinToolConfig, ChannelCommonConfig, ChannelConfig,
     ChatRunningConfig, ContextCompactConfig, CronJobSpec, CronJobState, DingTalkConfig,
     DiscordConfig, EmbeddingConfig, FeishuConfig, FileGuardConfig, IMessageConfig, JobsFile,
-    MatrixConfig, MattermostConfig, MemorySearchMode, MemorySummaryConfig, MetricsConfig,
-    ModelSlotConfig, MqttConfig, ObservabilityConfig, OneBotConfig, QqConfig, RootConfig,
-    ScheduleSpec, SecurityConfig, SessionPendingActionSnapshot, SessionPromptFileSnapshot,
-    SettingsFile, SipConfig, SkillEntry, SkillManifestFile, SkillMetadata, SkillRequirements,
-    SkillScannerConfig, SlackConfig, SubagentTemplatesFile, TelegramConfig, ToolCallRecord,
-    ToolGuardConfig, ToolGuardRuleConfig, ToolResultCompactConfig, ToolsConfig, TunnelConfig,
-    WechatConfig, WecomConfig, WorkspaceChannelsConfig, WorkspaceConfig, XiaoyiConfig,
-    YuanbaoConfig,
+    LlmTransportConfig, MatrixConfig, MattermostConfig, MemorySearchMode, MemorySummaryConfig,
+    MetricsConfig, ModelSlotConfig, MqttConfig, ObservabilityConfig, OneBotConfig, QqConfig,
+    RootConfig, ScheduleSpec, SecurityConfig, SessionPendingActionSnapshot,
+    SessionPromptFileSnapshot, SettingsFile, SipConfig, SkillEntry, SkillManifestFile,
+    SkillMetadata, SkillRequirements, SkillScannerConfig, SlackConfig, SubagentTemplatesFile,
+    TelegramConfig, ToolCallRecord, ToolGuardConfig, ToolGuardRuleConfig, ToolResultCompactConfig,
+    ToolsConfig, TunnelConfig, WechatConfig, WecomConfig, WorkspaceChannelsConfig, WorkspaceConfig,
+    XiaoyiConfig, YuanbaoConfig,
 };
 
 pub use atomic_write::{

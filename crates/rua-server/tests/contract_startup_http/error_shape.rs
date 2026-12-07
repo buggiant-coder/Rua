@@ -38,10 +38,17 @@ async fn validation_error_returns_fastapi_detail_array() {
 
 #[tokio::test]
 async fn model_retry_deadline_returns_service_unavailable_with_detail() {
-    let error = llm_multiplex::LlmError::RetryDeadlineExceeded {
-        provider: "test".into(),
-        timeout: std::time::Duration::from_secs(20),
-    };
+    let error = llm_multiplex::LlmError::Deadline(llm_multiplex::DeadlineExceeded {
+        model: llm_multiplex::ModelIdentity {
+            provider_id: "test".into(),
+            model_id: "model".into(),
+        },
+        kind: llm_multiplex::DeadlineKind::RetryBudget,
+        limit: std::time::Duration::from_secs(20),
+        elapsed: std::time::Duration::from_secs(20),
+        attempt: None,
+        request_id: None,
+    });
     let response = ApiError::from(error).into_response();
     assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
     let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
@@ -50,6 +57,6 @@ async fn model_retry_deadline_returns_service_unavailable_with_detail() {
     let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(
         parsed["detail"],
-        "model call retry deadline exceeded after 20s"
+        "model call deadline exceeded: model retry_budget deadline exceeded for test/model after 20s (limit 20s)"
     );
 }

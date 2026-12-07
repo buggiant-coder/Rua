@@ -71,7 +71,10 @@ impl ErrorKind {
     pub fn classify(error: &LlmError) -> Self {
         match error {
             LlmError::RateLimit { .. } => ErrorKind::RateLimited,
-            LlmError::Timeout { .. } => ErrorKind::Timeout,
+            // Mechanical adaptation only: every typed deadline keeps the
+            // pre-existing "Timeout" classification. feat-10 introduces
+            // DeadlineKind-level retry policy.
+            LlmError::Deadline(_) | LlmError::ProviderTimeout { .. } => ErrorKind::Timeout,
             LlmError::Auth { .. } => ErrorKind::AuthFailed,
             LlmError::Server { .. }
             | LlmError::Connection { .. }
@@ -83,7 +86,6 @@ impl ErrorKind {
             }
             LlmError::InvalidResponse { .. }
             | LlmError::Unknown { .. }
-            | LlmError::RetryDeadlineExceeded { .. }
             | LlmError::Cancelled
             | LlmError::Config { .. } => ErrorKind::NonRetryable,
         }

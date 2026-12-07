@@ -7,7 +7,7 @@ use agent_types::{AgentEvent, ChatRequest, ChatResponse, FinishReason, ModelDial
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use llm_multiplex::traits::{ChatModel, EventStream, ModelInfo};
-use llm_multiplex::LlmError;
+use llm_multiplex::{DeadlineKind, LlmError};
 use react_agent::hooks::{NoopHook, RecordingHook};
 use react_agent::toolkit::AgentToolkit;
 use react_agent::{
@@ -1066,7 +1066,9 @@ async fn model_timeout_interrupts_a_pending_model_call() {
 
     assert!(matches!(
         result,
-        Err(AgentError::Model(LlmError::Timeout { timeout, .. })) if timeout == Duration::from_secs(1)
+        Err(AgentError::Model(LlmError::Deadline(deadline)))
+            if deadline.kind == DeadlineKind::StreamIdle
+                && deadline.limit == Duration::from_secs(1)
     ));
 }
 
@@ -1241,7 +1243,7 @@ async fn model_timeout_honors_provider_retry_count_including_disabled_retries() 
         )
         .await;
         assert!(
-            matches!(result, Err(AgentError::Model(LlmError::Timeout { .. }))),
+            matches!(result, Err(AgentError::Model(LlmError::Deadline(_)))),
             "{result:?}"
         );
         assert_eq!(calls.load(Ordering::SeqCst), max_retries + 1);
@@ -1410,7 +1412,8 @@ async fn provider_retry_deadline_cannot_restart_a_partial_model_call() {
     assert!(
         matches!(
             result,
-            Err(AgentError::Model(LlmError::RetryDeadlineExceeded { .. }))
+            Err(AgentError::Model(LlmError::Deadline(ref deadline)))
+                if deadline.kind == DeadlineKind::RetryBudget
         ),
         "{result:?}"
     );
@@ -1502,7 +1505,7 @@ async fn timeout_preserves_partial_response_even_when_output_was_hidden() {
     .await;
     assert!(matches!(
         result,
-        Err(AgentError::Model(LlmError::Timeout { .. }))
+        Err(AgentError::Model(LlmError::Deadline(_)))
     ));
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     let persisted = hook.persisted.lock().await;

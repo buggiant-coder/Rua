@@ -11,7 +11,9 @@ use tracing::{debug, warn};
 
 use agent_types::{AgentEvent, ChatRequest, ChatResponse};
 use llm_multiplex::rate_limiter::LlmRateLimiter;
-use llm_multiplex::{ChatModel, EventStream, LlmError, ModelInfo};
+use llm_multiplex::{
+    ChatModel, DeadlineExceeded, DeadlineKind, EventStream, LlmError, ModelIdentity, ModelInfo,
+};
 
 use crate::error::ErrorKind;
 
@@ -100,7 +102,8 @@ pub fn is_stream_retryable(err: &LlmError) -> bool {
         LlmError::RateLimit { .. }
             | LlmError::Server { .. }
             | LlmError::Connection { .. }
-            | LlmError::Timeout { .. }
+            | LlmError::Deadline(_)
+            | LlmError::ProviderTimeout { .. }
     )
 }
 
@@ -173,10 +176,21 @@ impl Stream for RetryStream {
                     return Poll::Ready(match state {
                         RetryStreamState::Sleeping { last_error, .. } => Some(*last_error),
                         RetryStreamState::Streaming { inner, policy, .. } => {
-                            Some(Err(LlmError::RetryDeadlineExceeded {
-                                provider: inner.model_info().id.clone(),
-                                timeout: policy.max_total_time.expect("retry deadline duration"),
-                            }))
+                            // Mechanical adaptation: this used to be
+                            // the legacy retry-deadline error. feat-10 owns the typed
+                            // Retry Budget policy; keep the same terminal
+                            // position and classification for now.
+                            Some(Err(LlmError::Deadline(DeadlineExceeded {
+                                model: ModelIdentity {
+                                    provider_id: String::new(),
+                                    model_id: inner.model_info().id.clone(),
+                                },
+                                kind: DeadlineKind::RetryBudget,
+                                limit: policy.max_total_time.expect("retry deadline duration"),
+                                elapsed: this.started_at.elapsed(),
+                                attempt: None,
+                                request_id: None,
+                            })))
                         }
                         RetryStreamState::Done => None,
                     });

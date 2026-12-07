@@ -1,4 +1,81 @@
+use std::fmt;
 use std::time::Duration;
+
+/// Which phase of a model call exhausted its deadline.
+///
+/// The phase names the limit that actually fired; it must never be inferred
+/// from a configuration value. See ADR-0064.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeadlineKind {
+    Connect,
+    FirstResponse,
+    StreamIdle,
+    Request,
+    RetryBudget,
+    Acquire,
+    Probe,
+}
+
+impl DeadlineKind {
+    /// Stable, log/event-facing identifier. This is the wire vocabulary used
+    /// by the upward event mapping; keep it separate from `Debug` output.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            DeadlineKind::Connect => "connect",
+            DeadlineKind::FirstResponse => "first_response",
+            DeadlineKind::StreamIdle => "stream_idle",
+            DeadlineKind::Request => "request",
+            DeadlineKind::RetryBudget => "retry_budget",
+            DeadlineKind::Acquire => "acquire",
+            DeadlineKind::Probe => "probe",
+        }
+    }
+}
+
+impl fmt::Display for DeadlineKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Stable identity of the model call that hit a deadline.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
+pub struct ModelIdentity {
+    pub provider_id: String,
+    pub model_id: String,
+}
+
+impl fmt::Display for ModelIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if self.model_id.is_empty() {
+            f.write_str(&self.provider_id)
+        } else {
+            write!(f, "{}/{}", self.provider_id, self.model_id)
+        }
+    }
+}
+
+/// An explicitly owned model-call limit was reached.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct DeadlineExceeded {
+    pub model: ModelIdentity,
+    pub kind: DeadlineKind,
+    pub limit: Duration,
+    pub elapsed: Duration,
+    pub attempt: Option<u32>,
+    pub request_id: Option<String>,
+}
+
+impl fmt::Display for DeadlineExceeded {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(
+            f,
+            "model {} deadline exceeded for {} after {:?} (limit {:?})",
+            self.kind, self.model, self.elapsed, self.limit
+        )
+    }
+}
 
 #[derive(thiserror::Error, Debug)]
 pub enum LlmError {
@@ -23,11 +100,16 @@ pub enum LlmError {
         message: String,
     },
 
-    #[error("request timeout after {timeout:?}")]
-    Timeout { provider: String, timeout: Duration },
+    #[error("model call deadline exceeded: {0}")]
+    Deadline(DeadlineExceeded),
 
-    #[error("model call retry deadline exceeded after {timeout:?}")]
-    RetryDeadlineExceeded { provider: String, timeout: Duration },
+    /// The remote provider reported that it timed out (for example HTTP 408).
+    /// This is an observation, never a synthesized local limit.
+    #[error("provider timeout for {model}: {message}")]
+    ProviderTimeout {
+        model: ModelIdentity,
+        message: String,
+    },
 
     #[error("connection error: {message}")]
     Connection { provider: String, message: String },
@@ -50,13 +132,19 @@ pub enum LlmError {
 
 impl LlmError {
     pub fn is_retryable(&self) -> bool {
-        matches!(
-            self,
+        match self {
             LlmError::RateLimit { .. }
-                | LlmError::Server { .. }
-                | LlmError::Connection { .. }
-                | LlmError::Timeout { .. }
-        )
+            | LlmError::Server { .. }
+            | LlmError::Connection { .. }
+            | LlmError::ProviderTimeout { .. } => true,
+            // Connection-establishment, header-wait and body phases can be
+            // retried. Budget/queue/probe exhaustion is a terminal decision.
+            LlmError::Deadline(deadline) => !matches!(
+                deadline.kind,
+                DeadlineKind::RetryBudget | DeadlineKind::Acquire | DeadlineKind::Probe
+            ),
+            _ => false,
+        }
     }
 
     pub fn provider(&self) -> Option<&str> {
@@ -64,12 +152,12 @@ impl LlmError {
             LlmError::Auth { provider, .. }
             | LlmError::RateLimit { provider, .. }
             | LlmError::Server { provider, .. }
-            | LlmError::Timeout { provider, .. }
-            | LlmError::RetryDeadlineExceeded { provider, .. }
             | LlmError::Connection { provider, .. }
             | LlmError::InvalidResponse { provider, .. }
             | LlmError::ModelNotFound { provider, .. }
             | LlmError::Unknown { provider, .. } => Some(provider),
+            LlmError::Deadline(deadline) => Some(&deadline.model.provider_id),
+            LlmError::ProviderTimeout { model, .. } => Some(&model.provider_id),
             LlmError::Cancelled | LlmError::Config { .. } => None,
         }
     }
@@ -114,9 +202,15 @@ impl LlmError {
                     message: Self::safe_error_message(body),
                 }
             }
-            408 => LlmError::Timeout {
-                provider: provider.to_string(),
-                timeout: Duration::from_secs(0),
+            408 => LlmError::ProviderTimeout {
+                // The model id is filled in by the request-scoped caller once
+                // the HTTP status is observed (feat-9). Status classification
+                // must not fabricate a local deadline or elapsed time.
+                model: ModelIdentity {
+                    provider_id: provider.to_string(),
+                    model_id: String::new(),
+                },
+                message: Self::safe_error_message(body),
             },
             529 => {
                 let retry_after = retry_after_header.and_then(Self::parse_retry_after_header);

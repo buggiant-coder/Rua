@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use agent_types::{AgentEvent, ChatRequest, ChatResponse};
 
-use crate::error::LlmError;
+use crate::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
 
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<AgentEvent, LlmError>> + Send>>;
 
@@ -86,15 +86,29 @@ pub trait ChatModel: Send + Sync {
         if idle_timeout.is_zero() {
             return stream;
         }
-        let provider = self.model_info().id.clone();
+        let model = self.model_info().id.clone();
         Box::pin(async_stream::stream! {
             loop {
+                let wait_started = tokio::time::Instant::now();
                 let item = match tokio::time::timeout(idle_timeout, stream.next()).await {
                     Ok(Some(item)) => item,
                     Ok(None) => break,
                     Err(_) => {
                         drop(stream);
-                        yield Err(LlmError::Timeout { provider, timeout: idle_timeout });
+                        yield Err(LlmError::Deadline(DeadlineExceeded {
+                            model: ModelIdentity {
+                                // The trait has model-local info only; the
+                                // provider-scoped owner fills this in when the
+                                // stream-idle deadline is enforced there.
+                                provider_id: String::new(),
+                                model_id: model,
+                            },
+                            kind: DeadlineKind::StreamIdle,
+                            limit: idle_timeout,
+                            elapsed: wait_started.elapsed(),
+                            attempt: None,
+                            request_id: None,
+                        }));
                         break;
                     }
                 };

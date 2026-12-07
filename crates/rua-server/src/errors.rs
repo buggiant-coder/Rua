@@ -123,8 +123,8 @@ impl From<llm_multiplex::LlmError> for ApiError {
             llm_multiplex::LlmError::ModelNotFound { .. } => Self::NotFound(msg),
             llm_multiplex::LlmError::RateLimit { .. }
             | llm_multiplex::LlmError::Server { .. }
-            | llm_multiplex::LlmError::Timeout { .. }
-            | llm_multiplex::LlmError::RetryDeadlineExceeded { .. }
+            | llm_multiplex::LlmError::Deadline(_)
+            | llm_multiplex::LlmError::ProviderTimeout { .. }
             | llm_multiplex::LlmError::Connection { .. } => Self::Unavailable(msg),
             llm_multiplex::LlmError::Config { .. } => Self::BadRequest(msg),
             llm_multiplex::LlmError::InvalidResponse { .. }

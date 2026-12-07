@@ -57,10 +57,17 @@ fn llm_errors_classify_into_provider_retry_kinds() {
             true,
         ),
         (
-            LlmError::Timeout {
-                provider: "gemini".into(),
-                timeout: Duration::from_secs(30),
-            },
+            LlmError::Deadline(llm_multiplex::DeadlineExceeded {
+                model: llm_multiplex::ModelIdentity {
+                    provider_id: "gemini".into(),
+                    model_id: "gemini-pro".into(),
+                },
+                kind: llm_multiplex::DeadlineKind::Request,
+                limit: Duration::from_secs(30),
+                elapsed: Duration::from_secs(30),
+                attempt: None,
+                request_id: None,
+            }),
             ErrorKind::Timeout,
             true,
         ),
