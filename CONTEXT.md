@@ -94,6 +94,32 @@ Details: [model knowledge and reasoning](docs/adr/0006-model-knowledge-catalog-a
 | **Model Reasoning Default** | Explicit per-model reasoning settings. Supported effort defaults to `medium`; budget defaults come from model metadata, not a global inference formula. |
 | **Chat Model Reasoning Preference** | Complete reasoning snapshot for the selected `{provider_id, model}` slot. Overrides the model default in that Chat; changing model resets to its defaults without editing provider configuration. |
 
+## Model call deadlines
+
+Details: [model call deadline taxonomy](docs/adr/0064-model-call-deadline-taxonomy.md); see also [execution bounds](docs/adr/0009-shared-agent-execution-budget.md).
+
+These are separate guardrails, not one shared budget. Each deadline has exactly one owner.
+
+| Term | Meaning and boundary |
+|---|---|
+| **Connect Deadline** | Maximum time for DNS, TCP, and TLS establishment in one model request attempt; configured globally and owned by the HTTP transport. |
+| **First-Response Deadline** | Maximum time from sending a model request attempt to receiving its response headers; configured globally and owned by the HTTP transport. |
+| **Stream Idle Deadline** | Maximum gap between model events after **Model Start**; configured per Agent and owned by the ReAct model-call loop. |
+| **Retry Budget** | Optional total elapsed-time bound across provider attempts and retry backoff; configured per Agent, where `0` explicitly means unlimited; owned by the provider retry wrapper and not a model timeout. |
+| **Acquire Deadline** | Maximum time waiting for a rate-limit execution slot; owned by the rate limiter and not a model timeout. |
+| **Run Deadline** | Optional total wall-clock limit for one Conversation Turn; owned by the ReAct run. |
+| **Model Start** | Model-stream event indicating that response headers were received and the provider stream is established; it does not mean the request was merely sent. |
+| **Request Deadline** | Maximum time for a non-stream model request from send through complete response body; configured globally and owned by the HTTP transport. |
+| **Model Identity** | The `{provider_id, model_id}` pair identifying the model for a call; provider display names are presentation data, not identity. |
+| **Probe Deadline** | Maximum time for a non-chat connectivity or multimodal probe; distinct from chat-call deadlines. |
+| **Provider Timeout** | A provider-originated HTTP timeout response, such as HTTP 408; distinct from locally enforced deadlines. |
+
+A model request attempt is bounded first by **Connect Deadline** and **First-Response Deadline**. After **Model Start**, **Stream Idle Deadline** bounds gaps between model events; the HTTP transport does not own a separate body-read deadline. Provider retry may start a new attempt only before model output; after partial output, recovery belongs to the ReAct model-call loop. **Retry Budget** may span multiple attempts, and **Run Deadline** may span the whole Turn.
+
+**Connect Deadline**, **First-Response Deadline**, and **Request Deadline** are global transport policy. **Stream Idle Deadline** and **Retry Budget** are configured per Agent. `Start` marks the response/turn stream as started; it is not **Model Start**. **Model Start** requires received response headers.
+
+Avoid calling all of these "request timeout" or "model timeout"; name the specific deadline and its owner.
+
 ## Chat identity, storage, and navigation
 
 [ADR 0059](docs/adr/0059-unified-chat-and-device-resources.md) records the
