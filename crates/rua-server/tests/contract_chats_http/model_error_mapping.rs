@@ -1,6 +1,6 @@
 use axum::http::StatusCode;
 use axum::response::IntoResponse;
-use llm_multiplex::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
+use llm_multiplex::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 use rua_core::event::RuntimeEvent;
 use rua_core::RuaError;
 use rua_server::endpoints::dto::ChatEvent;
@@ -10,9 +10,10 @@ use std::time::Duration;
 
 fn deadline(kind: DeadlineKind) -> LlmError {
     LlmError::Deadline(DeadlineExceeded {
-        model: ModelIdentity {
+        identity: CallIdentity {
             provider_id: "provider-x".into(),
-            model_id: "model-y".into(),
+            model_id: Some("model-y".into()),
+            display_name: None,
         },
         kind,
         limit: Duration::from_secs(10),
@@ -62,9 +63,10 @@ fn acquire_deadline_maps_to_429() {
 fn provider_http_timeout_maps_to_504() {
     assert_eq!(
         status_of(ApiError::from(LlmError::ProviderTimeout {
-            model: ModelIdentity {
+            identity: CallIdentity {
                 provider_id: "provider-x".into(),
-                model_id: "model-y".into(),
+                model_id: Some("model-y".into()),
+                display_name: None,
             },
             message: "provider reported HTTP 408".into(),
         })),

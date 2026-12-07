@@ -15,7 +15,7 @@ use tracing::{debug, warn};
 
 use agent_types::{AgentEvent, ChatRequest, ChatResponse};
 
-use crate::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
+use crate::error::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 use crate::traits::{ChatModel, EventStream, ModelInfo};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -108,9 +108,13 @@ impl LlmRateLimiter {
             .await
             .map_err(|_| {
                 LlmError::Deadline(DeadlineExceeded {
-                    model: ModelIdentity {
+                    identity: CallIdentity {
+                        // The limiter does not know the provider, and
+                        // `acquire()` has no model at all: keep that as `None`
+                        // instead of fabricating an empty model id.
                         provider_id: String::new(),
-                        model_id: model_id.to_string(),
+                        model_id: (!model_id.is_empty()).then(|| model_id.to_string()),
+                        display_name: None,
                     },
                     kind: DeadlineKind::Acquire,
                     limit: self.acquire_timeout,

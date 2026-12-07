@@ -91,8 +91,8 @@ fn clone_error(error: &LlmError) -> LlmError {
             message: message.clone(),
         },
         LlmError::Deadline(deadline) => LlmError::Deadline(deadline.clone()),
-        LlmError::ProviderTimeout { model, message } => LlmError::ProviderTimeout {
-            model: model.clone(),
+        LlmError::ProviderTimeout { identity, message } => LlmError::ProviderTimeout {
+            identity: identity.clone(),
             message: message.clone(),
         },
         LlmError::Connection { provider, message } => LlmError::Connection {

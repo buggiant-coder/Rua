@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use llm_multiplex::LlmError;
+use llm_multiplex::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 
 #[test]
 fn auth_errors_preserve_provider_status_and_are_not_retryable() {
@@ -236,12 +236,90 @@ fn non_retryable_http_statuses_use_stable_error_kinds() {
 fn provider_http_408_is_retryable_provider_timeout() {
     let err = LlmError::from_http_status("openai-compatible", 408, "", None);
 
-    assert!(matches!(
-        err,
-        LlmError::ProviderTimeout { ref model, .. }
-            if model.provider_id == "openai-compatible" && model.model_id.is_empty()
-    ));
+    match &err {
+        // HTTP 408 is a provider-level observation: no model is known at
+        // classification time, so the identity must not fabricate one.
+        LlmError::ProviderTimeout { identity, .. } => assert_eq!(
+            identity,
+            &CallIdentity {
+                provider_id: "openai-compatible".into(),
+                model_id: None,
+                display_name: None,
+            }
+        ),
+        other => panic!("expected ProviderTimeout, got {other:?}"),
+    }
     assert!(err.is_retryable());
+}
+
+#[test]
+fn call_identity_display_covers_model_and_provider_level() {
+    let model_level = CallIdentity {
+        provider_id: "deepseek".into(),
+        model_id: Some("deepseek-chat".into()),
+        display_name: Some("DeepSeek".into()),
+    };
+    assert_eq!(model_level.to_string(), "deepseek/deepseek-chat");
+
+    let provider_level = CallIdentity {
+        provider_id: "deepseek".into(),
+        model_id: None,
+        display_name: Some("DeepSeek".into()),
+    };
+    assert_eq!(provider_level.to_string(), "deepseek");
+}
+
+#[test]
+fn identity_helpers_expose_provider_and_model_fields() {
+    let deadline = LlmError::Deadline(DeadlineExceeded {
+        identity: CallIdentity::new(
+            "deepseek",
+            Some("deepseek-chat".to_string()),
+            Some("DeepSeek".to_string()),
+        ),
+        kind: DeadlineKind::Request,
+        limit: Duration::from_secs(1),
+        elapsed: Duration::from_millis(10),
+        attempt: Some(1),
+        request_id: Some("req-1".into()),
+    });
+
+    assert_eq!(deadline.provider_id(), Some("deepseek"));
+    // `provider()` stays for the variants still using it; for deadline
+    // variants it must agree with `provider_id()`.
+    assert_eq!(deadline.provider(), deadline.provider_id());
+    assert_eq!(deadline.model_id(), Some("deepseek-chat"));
+    assert_eq!(deadline.display_name(), Some("DeepSeek"));
+    assert_eq!(
+        deadline
+            .identity()
+            .map(|identity| identity.model_id.as_deref()),
+        Some(Some("deepseek-chat"))
+    );
+
+    let provider_timeout = LlmError::ProviderTimeout {
+        identity: CallIdentity::new("openai-compatible", None, None),
+        message: "upstream timed out".into(),
+    };
+    assert_eq!(provider_timeout.provider_id(), Some("openai-compatible"));
+    assert_eq!(provider_timeout.model_id(), None);
+    assert_eq!(provider_timeout.display_name(), None);
+    assert_eq!(
+        provider_timeout.to_string(),
+        "provider timeout for openai-compatible: upstream timed out"
+    );
+
+    for identity_less in [
+        LlmError::Config {
+            message: "bad config".into(),
+        },
+        LlmError::Cancelled,
+    ] {
+        assert!(identity_less.identity().is_none());
+        assert!(identity_less.provider_id().is_none());
+        assert!(identity_less.model_id().is_none());
+        assert!(identity_less.display_name().is_none());
+    }
 }
 
 #[test]

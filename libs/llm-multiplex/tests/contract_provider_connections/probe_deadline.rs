@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use agent_types::{ChatRequest, ChatResponse};
 use async_trait::async_trait;
-use llm_multiplex::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
+use llm_multiplex::error::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 use llm_multiplex::probing::{MultimodalProber, ProbeConfig, PROBE_TIMEOUT_ERROR_CODE};
 use llm_multiplex::traits::{ChatModel, EventStream, ModelInfo};
 
@@ -73,9 +73,10 @@ async fn probe_timeout_reports_probe_deadline_with_stable_code() {
 fn probe_deadline_is_terminal_for_chat_retry() {
     let deadline = |kind| {
         LlmError::Deadline(DeadlineExceeded {
-            model: ModelIdentity {
+            identity: CallIdentity {
                 provider_id: "probe".into(),
-                model_id: "hanging-probe-model".into(),
+                model_id: Some("hanging-probe-model".into()),
+                display_name: None,
             },
             kind,
             limit: Duration::from_secs(15),

@@ -6,21 +6,22 @@ use agent_types::{AgentEvent, ChatRequest, ChatResponse, FinishReason};
 use async_trait::async_trait;
 use futures::StreamExt;
 use llm_multiplex::{
-    ChatModel, DeadlineExceeded, DeadlineKind, EventStream, LlmError, ModelIdentity,
+    CallIdentity, ChatModel, DeadlineExceeded, DeadlineKind, EventStream, LlmError,
 };
 use rua_provider::retry::{retry_action, RetryAction, StreamProgress};
 use rua_provider::{RetryChatModel, RetryPolicy};
 
-fn identity() -> ModelIdentity {
-    ModelIdentity {
+fn identity() -> CallIdentity {
+    CallIdentity {
         provider_id: "test-provider".into(),
-        model_id: "test-model".into(),
+        model_id: Some("test-model".into()),
+        display_name: None,
     }
 }
 
 fn deadline(kind: DeadlineKind) -> LlmError {
     LlmError::Deadline(DeadlineExceeded {
-        model: identity(),
+        identity: identity(),
         kind,
         limit: Duration::from_secs(1),
         elapsed: Duration::from_millis(5),
@@ -78,7 +79,7 @@ fn classifies_transient_provider_phases_as_retryable_without_output() {
             message: "reset".into(),
         },
         LlmError::ProviderTimeout {
-            model: identity(),
+            identity: identity(),
             message: "HTTP 408".into(),
         },
         deadline(DeadlineKind::Connect),

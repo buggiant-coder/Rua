@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use llm_multiplex::{DeadlineKind, HttpTransport, LlmError, ModelIdentity, TransportConfig};
+use llm_multiplex::{CallIdentity, DeadlineKind, HttpTransport, LlmError, TransportConfig};
 use tokio::net::TcpListener;
 
 /// A server that completes the TCP handshake but never speaks TLS. The client
@@ -37,10 +37,11 @@ async fn stalled_tls_handshake_reports_connect_deadline() {
             assert_eq!(deadline.kind, DeadlineKind::Connect);
             assert_eq!(deadline.limit, limit);
             assert_eq!(
-                deadline.model,
-                ModelIdentity {
+                deadline.identity,
+                CallIdentity {
                     provider_id: "fake-provider".into(),
-                    model_id: "fake-model".into(),
+                    model_id: Some("fake-model".into()),
+                    display_name: None,
                 }
             );
             assert!(

@@ -12,7 +12,7 @@ use tracing::{debug, warn};
 use agent_types::{AgentEvent, ChatRequest, ChatResponse};
 use llm_multiplex::rate_limiter::LlmRateLimiter;
 use llm_multiplex::{
-    ChatModel, DeadlineExceeded, DeadlineKind, EventStream, LlmError, ModelIdentity, ModelInfo,
+    CallIdentity, ChatModel, DeadlineExceeded, DeadlineKind, EventStream, LlmError, ModelInfo,
 };
 
 /// How much of the model response the caller has already observed.
@@ -104,9 +104,10 @@ impl RetryChatModel {
 
     fn retry_budget_error(&self, limit: Duration, elapsed: Duration, attempt: u32) -> LlmError {
         LlmError::Deadline(DeadlineExceeded {
-            model: ModelIdentity {
+            identity: CallIdentity {
                 provider_id: String::new(),
-                model_id: self.inner.model_info().id.clone(),
+                model_id: Some(self.inner.model_info().id.clone()),
+                display_name: None,
             },
             kind: DeadlineKind::RetryBudget,
             limit,
@@ -235,9 +236,10 @@ impl Stream for RetryStream {
                         RetryStreamState::Sleeping { last_error, .. } => Some(*last_error),
                         RetryStreamState::Streaming { inner, .. } => {
                             Some(Err(LlmError::Deadline(DeadlineExceeded {
-                                model: ModelIdentity {
+                                identity: CallIdentity {
                                     provider_id: String::new(),
-                                    model_id: inner.model_info().id.clone(),
+                                    model_id: Some(inner.model_info().id.clone()),
+                                    display_name: None,
                                 },
                                 kind: DeadlineKind::RetryBudget,
                                 limit: this.budget.unwrap_or_default(),

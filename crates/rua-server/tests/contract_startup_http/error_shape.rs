@@ -37,11 +37,12 @@ async fn validation_error_returns_fastapi_detail_array() {
 }
 
 #[tokio::test]
-async fn model_retry_deadline_returns_service_unavailable_with_detail() {
+async fn model_retry_deadline_returns_gateway_timeout_with_detail() {
     let error = llm_multiplex::LlmError::Deadline(llm_multiplex::DeadlineExceeded {
-        model: llm_multiplex::ModelIdentity {
+        identity: llm_multiplex::CallIdentity {
             provider_id: "test".into(),
-            model_id: "model".into(),
+            model_id: Some("model".into()),
+            display_name: None,
         },
         kind: llm_multiplex::DeadlineKind::RetryBudget,
         limit: std::time::Duration::from_secs(20),
@@ -50,7 +51,9 @@ async fn model_retry_deadline_returns_service_unavailable_with_detail() {
         request_id: None,
     });
     let response = ApiError::from(error).into_response();
-    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // A retry budget spans attempts, so ADR-0064 keeps it in the gateway
+    // timeout class rather than the per-attempt 503 "unavailable" class.
+    assert_eq!(response.status(), StatusCode::GATEWAY_TIMEOUT);
     let body = axum::body::to_bytes(response.into_body(), 64 * 1024)
         .await
         .unwrap();
