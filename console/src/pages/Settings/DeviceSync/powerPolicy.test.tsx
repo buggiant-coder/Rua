@@ -142,6 +142,7 @@ describe("DeviceSyncPage power policy", () => {
     renderPage();
 
     await screen.findByText(/mobile-apk/);
+    fireEvent.click(screen.getByRole("button", { name: "Advanced settings" }));
     fireEvent.click(screen.getByLabelText("Custom"));
     const interval = screen.getByLabelText("Periodic interval seconds");
     fireEvent.change(interval, { target: { value: "120" } });
