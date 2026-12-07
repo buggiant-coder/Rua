@@ -129,6 +129,9 @@ pub enum LlmError {
         identity: CallIdentity,
         retry_after: Option<Duration>,
         message: String,
+        /// HTTP status the provider actually returned, when one was observed
+        /// (429 or 529). Locally synthesized rate limits have no status.
+        status: Option<u16>,
     },
 
     #[error("provider server error for {identity}{status_suffix}: {message}", status_suffix = status.map(|value| format!(" (HTTP {value})")).unwrap_or_default())]
@@ -279,7 +282,16 @@ impl LlmError {
                         .insert("status".into(), serde_json::Value::from(*status));
                 }
             }
-            LlmError::RateLimit { retry_after, .. } => {
+            LlmError::RateLimit {
+                retry_after,
+                status,
+                ..
+            } => {
+                if let Some(status) = status {
+                    metadata
+                        .extra
+                        .insert("status".into(), serde_json::Value::from(*status));
+                }
                 if let Some(retry_after) = retry_after {
                     metadata.extra.insert(
                         "retry_after_ms".into(),
@@ -370,6 +382,7 @@ impl LlmError {
                     identity: identity.clone(),
                     retry_after,
                     message: Self::safe_error_message(body),
+                    status: Some(429),
                 }
             }
             408 => LlmError::ProviderTimeout {
@@ -384,6 +397,7 @@ impl LlmError {
                     identity: identity.clone(),
                     retry_after,
                     message: Self::safe_error_message(body),
+                    status: Some(529),
                 }
             }
             s if (500..600).contains(&s) => LlmError::Server {

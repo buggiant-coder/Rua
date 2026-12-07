@@ -93,7 +93,8 @@ keys. No code is renamed by this decision.
 values live in `extra`:
 
 - `Auth` / `Server`: `status` when known.
-- `RateLimit`: `retry_after_ms` when known.
+- `RateLimit`: the observed HTTP `status` (`429` for throttling, `529` for
+  provider overload) and `retry_after_ms` when known.
 - `ModelNotFound`: no extra fields.
 - `Config` / `Cancelled`: empty metadata, serialised as `Null` on the event so
   their previous wire shape is preserved.

@@ -1239,6 +1239,7 @@ impl ChatModel for RateLimitErrorModel {
             identity: self.identity.clone(),
             retry_after: Some(Duration::from_secs(5)),
             message: "too many requests".into(),
+            status: Some(429),
         })]))
     }
 
@@ -1286,6 +1287,7 @@ async fn rate_limit_for_a_model_call_carries_flat_identity_metadata() {
     assert_eq!(metadata["provider_id"], "dashscope");
     assert_eq!(metadata["model_id"], "qwen-max");
     assert_eq!(metadata["display_name"], "DashScope");
+    assert_eq!(metadata["status"], 429);
     assert_eq!(metadata["retry_after_ms"], 5_000);
     assert!(
         metadata.get("identity").is_none(),

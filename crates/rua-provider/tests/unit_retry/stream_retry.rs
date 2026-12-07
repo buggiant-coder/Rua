@@ -127,10 +127,12 @@ impl ChatModel for MockStreamModel {
                     identity,
                     retry_after,
                     message,
+                    status,
                 } => LlmError::RateLimit {
                     identity: identity.clone(),
                     retry_after: *retry_after,
                     message: message.clone(),
+                    status: *status,
                 },
                 LlmError::Server {
                     identity,
@@ -181,6 +183,7 @@ fn make_request() -> ChatRequest {
 #[tokio::test]
 async fn stream_retry_429_with_retry_after() {
     let model = MockStreamModel::new(LlmError::RateLimit {
+        status: None,
         identity: test_identity(),
         retry_after: Some(Duration::from_millis(100)),
         message: "rate limited".into(),
@@ -206,6 +209,7 @@ async fn stream_retry_429_with_retry_after() {
 #[tokio::test]
 async fn stream_retry_429_without_retry_after() {
     let model = MockStreamModel::new(LlmError::RateLimit {
+        status: None,
         identity: test_identity(),
         retry_after: None,
         message: "rate limited".into(),
@@ -315,6 +319,7 @@ async fn stream_retry_exhausted() {
 async fn stream_retry_multi_with_retry_after() {
     let model = MockStreamModel::with_fail_count(
         LlmError::RateLimit {
+            status: None,
             identity: test_identity(),
             retry_after: Some(Duration::from_millis(50)),
             message: "rate limited".into(),
@@ -358,6 +363,7 @@ async fn stream_retry_529_overload_triggers_retry() {
 
     let model = MockStreamModel::with_fail_count(
         LlmError::RateLimit {
+            status: None,
             identity: CallIdentity {
                 provider_id: "anthropic".into(),
                 model_id: Some("unit-retry-stream".into()),

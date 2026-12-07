@@ -54,6 +54,7 @@ fn llm_errors_classify_into_provider_retry_kinds() {
         ),
         (
             LlmError::RateLimit {
+                status: None,
                 identity: CallIdentity {
                     provider_id: "dashscope".into(),
                     model_id: None,

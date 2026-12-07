@@ -95,6 +95,7 @@ fn rate_limit_uses_retry_after_header_before_body() {
             identity,
             retry_after,
             message,
+            ..
         } => {
             assert_eq!(identity, &provider_identity("openai-compatible"));
             assert_eq!(*retry_after, Some(Duration::from_secs(5)));
@@ -200,6 +201,7 @@ fn anthropic_overload_status_is_retryable_rate_limit() {
             identity,
             retry_after,
             message,
+            ..
         } => {
             assert_eq!(identity, &provider_identity("anthropic"));
             assert_eq!(*retry_after, Some(Duration::from_secs(30)));
@@ -208,6 +210,21 @@ fn anthropic_overload_status_is_retryable_rate_limit() {
         _ => panic!("expected RateLimit for 529, got {err:?}"),
     }
     assert!(err.is_retryable());
+    assert_eq!(err.details_json()["status"], 529);
+}
+
+#[test]
+fn rate_limit_metadata_distinguishes_429_from_529() {
+    let identity = provider_identity("anthropic");
+    let rate_limited = LlmError::from_http_status(&identity, 429, "", None);
+    let overloaded = LlmError::from_http_status(&identity, 529, "", None);
+
+    let rate_limited_metadata = rate_limited.details_json();
+    let overloaded_metadata = overloaded.details_json();
+
+    assert_eq!(rate_limited_metadata["status"], 429);
+    assert_eq!(overloaded_metadata["status"], 529);
+    assert_ne!(rate_limited_metadata, overloaded_metadata);
 }
 
 #[test]
@@ -576,6 +593,7 @@ fn rate_limit_metadata_is_flat_and_carries_retry_after() {
     assert_eq!(details["provider_id"], "dashscope");
     assert_eq!(details["model_id"], "qwen-max");
     assert_eq!(details["display_name"], "DashScope");
+    assert_eq!(details["status"], 429);
     assert_eq!(details["retry_after_ms"], 5_000);
     assert!(details.get("identity").is_none());
 

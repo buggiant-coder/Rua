@@ -84,10 +84,12 @@ fn clone_error(error: &LlmError) -> LlmError {
             identity,
             retry_after,
             message,
+            status,
         } => LlmError::RateLimit {
             identity: identity.clone(),
             retry_after: *retry_after,
             message: message.clone(),
+            status: *status,
         },
         LlmError::Server {
             identity,
@@ -202,6 +204,7 @@ async fn non_stream_exhausts_retry_budget() {
 async fn non_stream_retries_rate_limit_with_bounded_retry_after_then_succeeds() {
     let model = MockChatModel::new(
         LlmError::RateLimit {
+            status: None,
             identity: test_identity(),
             retry_after: Some(Duration::from_millis(1)),
             message: "slow down".into(),
@@ -229,6 +232,7 @@ async fn non_stream_retries_rate_limit_with_bounded_retry_after_then_succeeds() 
 async fn non_stream_does_not_retry_oversized_retry_after() {
     let model = MockChatModel::new(
         LlmError::RateLimit {
+            status: None,
             identity: test_identity(),
             retry_after: Some(Duration::from_secs(61)),
             message: "retry much later".into(),
