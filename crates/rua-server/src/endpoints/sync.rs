@@ -1739,6 +1739,9 @@ async fn reset_sync_network(state: axum::extract::State<AppState>, body: Bytes) 
             "local Device identity is unavailable".to_string(),
         );
     };
+    // Bind only after the new epoch chain and Content Key ring are on disk so
+    // the reborn SyncNode (and its payload-GC replica log) carries the root
+    // epoch's SyncKey instead of a stale pre-reset key.
     match rua_sync::endpoint::SyncNode::bind_with_command_handler(
         &sync_dir,
         ns.namespace_secret(),

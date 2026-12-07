@@ -301,9 +301,9 @@ async fn remove_device(
     if let Err(error) = store.write_content_key_ring(&rotation.ring) {
         return ApiError::Internal(format!("write content key ring: {error}")).into_response();
     }
-    if let Some(sync_key) = rotation.active_sync_key() {
-        *state.sync_key_cell.write().unwrap() = Some(sync_key);
-    }
+    // `sync_key_cell` and the payload-GC replica log both follow the node's
+    // bound key, so they are refreshed by the rebind below rather than by
+    // writing the new key into the existing node's state.
 
     if let Err(error) = store.write_device_list(&device_list) {
         return ApiError::Internal(format!("write device list: {error}")).into_response();
@@ -344,6 +344,18 @@ async fn remove_device(
                 .into_response()
         }
     };
+
+    // The rotation only rewrote the epoch chain and Content Key ring on disk.
+    // Rebuild the local SyncNode so its OpaqueReplicaLog holds the new epoch's
+    // SyncKey; otherwise payload GC aborts every round until a restart.
+    if let Err(error) = state
+        .rebind_sync_node_after_key_rotation("device_removal")
+        .await
+    {
+        tracing::warn!(%error, "[sync] failed to rebind SyncNode after Content Key rotation");
+        return ApiError::Internal(format!("rebind SyncNode after rotation: {error}"))
+            .into_response();
+    }
 
     let resp = serde_json::json!({
         "removed": true,
@@ -502,7 +514,9 @@ async fn leave_device(
     }
 
     // Drop the old namespace, secret, chain, and Content Keys. Domain data and
-    // the local Device row stay.
+    // the local Device row stay. The teardown clears the local SyncNode, so
+    // there is nothing left to rebind: payload GC stops with the node instead
+    // of running against a stale envelope key.
     if let Err(error) = crate::endpoints::sync::disable_sync_without_self_removal(&state).await {
         return ApiError::Internal(format!("tear down local sync state: {error}")).into_response();
     }
