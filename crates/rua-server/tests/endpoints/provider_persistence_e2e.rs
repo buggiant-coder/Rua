@@ -116,6 +116,33 @@ fn list_model_ids_for_provider(list_body: &Value, provider_id: &str) -> Vec<Stri
         .collect()
 }
 
+/// Deleting a provider leaves an intentional on-disk tombstone: the record kind
+/// plus its revision, and nothing else. Live config (notably `api_key`) must be
+/// gone — asserting "file absent" would contradict the sync contract.
+fn assert_provider_tombstone_on_disk(tmp: &TempDir, provider_id: &str, canary_key: &str) {
+    let path = tmp
+        .path()
+        .join("secret/providers/providers")
+        .join(format!("{provider_id}.json"));
+    let text = std::fs::read_to_string(&path)
+        .unwrap_or_else(|err| panic!("expected delete tombstone at {}: {err}", path.display()));
+    let value: Value = serde_json::from_str(&text).expect("tombstone JSON parses");
+    assert_eq!(
+        value["_rua_record"]["kind"], "delete",
+        "provider JSON must be a delete tombstone, got: {text}"
+    );
+    assert!(
+        !text.contains(canary_key),
+        "deleted provider JSON must not retain the api_key, got: {text}"
+    );
+    for field in ["base_url", "models", "chat_model"] {
+        assert!(
+            !text.contains(&format!("\"{field}\"")),
+            "deleted provider JSON must not retain provider field {field}, got: {text}"
+        );
+    }
+}
+
 fn list_provider_ids(list_body: &Value) -> Vec<String> {
     list_body
         .as_array()
@@ -226,7 +253,9 @@ async fn create_provider_appears_in_list_immediately() {
 async fn delete_provider_disappears_from_list_immediately() {
     let tmp = TempDir::new().expect("tempdir");
     seed_default_agent(&tmp);
-    seed_provider(&tmp, provider_seed("openai", vec!["gpt-4o"]));
+    let mut seed = provider_seed("openai", vec!["gpt-4o"]);
+    seed["api_key"] = json!("sk-CANARY-provider-delete");
+    seed_provider(&tmp, seed);
     let app = build_app(&tmp);
 
     let resp = app
@@ -247,12 +276,7 @@ async fn delete_provider_disappears_from_list_immediately() {
         "expected openai absent after DELETE, got {ids:?}"
     );
 
-    let path = tmp.path().join("secret/providers/providers/openai.json");
-    assert!(
-        !path.exists(),
-        "provider JSON must be deleted from disk, but {} still exists",
-        path.display()
-    );
+    assert_provider_tombstone_on_disk(&tmp, "openai", "sk-CANARY-provider-delete");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -265,7 +289,7 @@ async fn delete_provider_removes_disk_config_even_when_runtime_provider_is_not_r
             "id": "broken-sync-provider",
             "name": "Broken synced provider",
             "base_url": "",
-            "api_key": "",
+            "api_key": "sk-CANARY-provider-delete",
             "chat_model": "OpenAIChatModel",
             "models": [],
             "extra_models": [],
@@ -306,14 +330,7 @@ async fn delete_provider_removes_disk_config_even_when_runtime_provider_is_not_r
         "provider must disappear from list after delete, got {body:?}"
     );
 
-    let path = tmp
-        .path()
-        .join("secret/providers/providers/broken-sync-provider.json");
-    assert!(
-        !path.exists(),
-        "provider JSON must be deleted from disk, but {} still exists",
-        path.display()
-    );
+    assert_provider_tombstone_on_disk(&tmp, "broken-sync-provider", "sk-CANARY-provider-delete");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
