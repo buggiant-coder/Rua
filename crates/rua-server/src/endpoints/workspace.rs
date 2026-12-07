@@ -83,7 +83,7 @@ async fn upload(
 ) -> Response {
     let bytes = match extract_file_field(&mut multipart).await {
         Ok(b) => b,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     match driver_for(&state, Some(&ctx.agent_id)).import(&bytes) {
         Ok(result) => (StatusCode::OK, Json(import_summary_to_dto(result))).into_response(),
@@ -117,7 +117,7 @@ async fn agent_upload(
 ) -> Response {
     let bytes = match extract_file_field(&mut multipart).await {
         Ok(b) => b,
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     };
     match driver_for(&state, Some(&agent_id)).import(&bytes) {
         Ok(result) => (StatusCode::OK, Json(import_summary_to_dto(result))).into_response(),
@@ -125,13 +125,18 @@ async fn agent_upload(
     }
 }
 
-async fn extract_file_field(multipart: &mut Multipart) -> Result<bytes::Bytes, Response> {
+async fn extract_file_field(multipart: &mut Multipart) -> Result<bytes::Bytes, Box<Response>> {
     while let Ok(Some(field)) = multipart.next_field().await {
         if field.name() == Some("file") {
             return field.bytes().await.map_err(|e| {
-                ApiError::BadRequest(format!("Failed to read file field: {e}")).into_response()
+                Box::new(
+                    ApiError::BadRequest(format!("Failed to read file field: {e}"))
+                        .into_response(),
+                )
             });
         }
     }
-    Err(ApiError::BadRequest("Missing 'file' field in multipart form".to_string()).into_response())
+    Err(Box::new(
+        ApiError::BadRequest("Missing 'file' field in multipart form".to_string()).into_response(),
+    ))
 }

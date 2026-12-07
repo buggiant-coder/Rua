@@ -113,7 +113,7 @@ async fn permission_snapshot(
             (StatusCode::OK, Json(snapshot)).into_response()
         }
         Ok(_) => ApiError::Internal("unexpected ACP device response".into()).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -141,7 +141,7 @@ async fn decide_permission(
             (StatusCode::OK, Json(request)).into_response()
         }
         Ok(_) => ApiError::Internal("unexpected ACP device response".into()).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -165,15 +165,18 @@ async fn dispatch_acp(
     chat_id: &str,
     requested_device: Option<&str>,
     action: AcpChatDeviceAction,
-) -> Result<AcpChatDeviceResponse, Response> {
+) -> Result<AcpChatDeviceResponse, Box<Response>> {
     let source_device_id = current_sync_device_id(state).ok_or_else(|| {
-        ApiError::Unavailable("source sync device identity is unavailable".into()).into_response()
+        Box::new(
+            ApiError::Unavailable("source sync device identity is unavailable".into())
+                .into_response(),
+        )
     })?;
     let workspace = state.chat_workspace();
     let (target_device_id, authority_epoch) =
         if chat_is_unmaterialized(workspace.as_path(), chat_id)
             .await
-            .map_err(IntoResponse::into_response)?
+            .map_err(|error| Box::new(IntoResponse::into_response(error)))?
         {
             let device = requested_device
                 .map(str::trim)
@@ -191,7 +194,7 @@ async fn dispatch_acp(
                 Some(&source_device_id),
             )
             .await
-            .map_err(|error| ApiError::BadRequest(error).into_response())?
+            .map_err(|error| Box::new(ApiError::BadRequest(error).into_response()))?
             {
                 RemotePlacementRoute::Local {
                     authority_device_id,
@@ -203,10 +206,12 @@ async fn dispatch_acp(
                     ..
                 } => (target_device_id, authority_epoch),
                 RemotePlacementRoute::MissingSourceDevice { .. } => {
-                    return Err(ApiError::Unavailable(
-                        "source sync device identity is unavailable".into(),
-                    )
-                    .into_response())
+                    return Err(Box::new(
+                        ApiError::Unavailable(
+                            "source sync device identity is unavailable".into(),
+                        )
+                        .into_response(),
+                    ))
                 }
             }
         };
@@ -225,17 +230,20 @@ async fn dispatch_acp(
         command,
     )
     .await
-    .map_err(|error| match error {
-        DeviceCommandDeliveryError::Rejected { reason, detail }
-            if local && reason == "acp_list_sessions_failed" =>
-        {
-            (
-                StatusCode::BAD_GATEWAY,
-                Json(serde_json::json!({"detail": detail})),
-            )
-                .into_response()
-        }
-        other => acp_delivery_error(other).into_response(),
+    .map_err(|error| {
+        let response = match error {
+            DeviceCommandDeliveryError::Rejected { reason, detail }
+                if local && reason == "acp_list_sessions_failed" =>
+            {
+                (
+                    StatusCode::BAD_GATEWAY,
+                    Json(serde_json::json!({"detail": detail})),
+                )
+                    .into_response()
+            }
+            other => acp_delivery_error(other).into_response(),
+        };
+        Box::new(response)
     })
 }
 
@@ -309,7 +317,7 @@ async fn list_sessions(
     {
         Ok(AcpChatDeviceResponse::Sessions { sessions }) => Json(sessions).into_response(),
         Ok(_) => ApiError::Internal("unexpected ACP device response".into()).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -342,7 +350,7 @@ async fn list_runners(
             (StatusCode::OK, Json(runners)).into_response()
         }
         Ok(_) => ApiError::Internal("unexpected ACP device response".into()).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -387,7 +395,7 @@ async fn enter_acp(
         )
             .into_response(),
         Ok(_) => ApiError::Internal("unexpected ACP device response".into()).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -409,7 +417,7 @@ async fn exit_acp(
             (StatusCode::OK, Json(ExitResponse { ok, message })).into_response()
         }
         Ok(_) => ApiError::Internal("unexpected ACP device response".into()).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -431,6 +439,6 @@ async fn status(
             (StatusCode::OK, Json(status)).into_response()
         }
         Ok(_) => ApiError::Internal("unexpected ACP device response".into()).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }

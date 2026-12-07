@@ -96,12 +96,14 @@ async fn list_tools_via_manager(
     state: &AppState,
     agent_id: &str,
     client_key: &str,
-) -> Result<Vec<dto::McpToolInfo>, Response> {
+) -> Result<Vec<dto::McpToolInfo>, Box<Response>> {
     let manager = state.mcp_manager_for(agent_id).await.ok_or_else(|| {
-        ApiError::Unavailable(format!(
-            "MCP manager not initialized for agent '{agent_id}'"
-        ))
-        .into_response()
+        Box::new(
+            ApiError::Unavailable(format!(
+                "MCP manager not initialized for agent '{agent_id}'"
+            ))
+            .into_response(),
+        )
     })?;
     let filter = ToolFilter {
         server_id: Some(McpServerId::new(client_key)),
@@ -111,7 +113,7 @@ async fn list_tools_via_manager(
     let tools = manager
         .list_tools(filter)
         .await
-        .map_err(|e| ApiError::Unavailable(e.to_string()).into_response())?;
+        .map_err(|e| Box::new(ApiError::Unavailable(e.to_string()).into_response()))?;
 
     Ok(tools
         .into_iter()
@@ -130,17 +132,17 @@ async fn mcp_tool_selection(
     state: &AppState,
     agent_id: &str,
     client_key: &str,
-) -> Result<(ToolSelectionPolicy, Option<String>), Response> {
+) -> Result<(ToolSelectionPolicy, Option<String>), Box<Response>> {
     let policy = state
         .tool_config_store
         .selection_policy(Some(agent_id))
         .await
-        .map_err(|error| super::tools::map_policy_error(error).into_response())?;
+        .map_err(|error| Box::new(super::tools::map_policy_error(error).into_response()))?;
     let capability = if let Some(manager) = state.mcp_manager_for(agent_id).await {
         let statuses = manager
             .list_servers()
             .await
-            .map_err(|error| ApiError::Unavailable(error.to_string()).into_response())?;
+            .map_err(|error| Box::new(ApiError::Unavailable(error.to_string()).into_response()))?;
         rua_agent::toolkit::product_mcp_sources(&statuses).remove(client_key)
     } else {
         None
@@ -152,7 +154,7 @@ async fn configured_mcp_tools(
     state: &AppState,
     agent_id: &str,
     client_key: &str,
-) -> Result<Vec<dto::McpToolInfo>, Response> {
+) -> Result<Vec<dto::McpToolInfo>, Box<Response>> {
     // Cache device schemas, then project the current saved policy on every read.
     let (policy, capability) = mcp_tool_selection(state, agent_id, client_key).await?;
     let mut tools = match state.mcp_tools_cache.get(agent_id, client_key).await {
@@ -232,17 +234,17 @@ async fn client_enabled_or_response(
     state: &AppState,
     agent_id: &str,
     client_key: &str,
-) -> Result<bool, Response> {
+) -> Result<bool, Box<Response>> {
     let store = match build_store(state).await {
         Ok(s) => s,
-        Err(e) => return Err(e.into_response()),
+        Err(e) => return Err(Box::new(e.into_response())),
     };
     match store.get_client(Some(agent_id), client_key).await {
         Ok(Some(client)) => Ok(client.server.enabled),
-        Ok(None) => {
-            Err(ApiError::NotFound(format!("MCP client '{client_key}' not found")).into_response())
-        }
-        Err(e) => Err(ApiError::from(e).into_response()),
+        Ok(None) => Err(Box::new(
+            ApiError::NotFound(format!("MCP client '{client_key}' not found")).into_response(),
+        )),
+        Err(e) => Err(Box::new(ApiError::from(e).into_response())),
     }
 }
 
@@ -252,22 +254,26 @@ async fn call_tool_via_manager(
     client_key: &str,
     tool_name: &str,
     tool_args: serde_json::Value,
-) -> Result<serde_json::Value, Response> {
+) -> Result<serde_json::Value, Box<Response>> {
     let (policy, capability) = mcp_tool_selection(state, agent_id, client_key).await?;
     if !policy.selects(
         &ToolIdentity::mcp(client_key, tool_name),
         capability.as_deref(),
     ) {
-        return Err(ApiError::Forbidden(format!(
-            "MCP tool '{client_key}/{tool_name}' is excluded by the Agent tool selection policy"
-        ))
-        .into_response());
+        return Err(Box::new(
+            ApiError::Forbidden(format!(
+                "MCP tool '{client_key}/{tool_name}' is excluded by the Agent tool selection policy"
+            ))
+            .into_response(),
+        ));
     }
     let manager = state.mcp_manager_for(agent_id).await.ok_or_else(|| {
-        ApiError::Unavailable(format!(
-            "MCP manager not initialized for agent '{agent_id}'"
-        ))
-        .into_response()
+        Box::new(
+            ApiError::Unavailable(format!(
+                "MCP manager not initialized for agent '{agent_id}'"
+            ))
+            .into_response(),
+        )
     })?;
     let server_id = McpServerId::new(client_key);
     let context = McpCallContext {
@@ -281,9 +287,12 @@ async fn call_tool_via_manager(
     let result = manager
         .call_tool(&server_id, tool_name, tool_args, context)
         .await
-        .map_err(|e| ApiError::Unavailable(e.to_string()).into_response())?;
+        .map_err(|e| Box::new(ApiError::Unavailable(e.to_string()).into_response()))?;
     serde_json::to_value(&result).map_err(|e| {
-        ApiError::Internal(format!("failed to serialize MCP call result: {e}")).into_response()
+        Box::new(
+            ApiError::Internal(format!("failed to serialize MCP call result: {e}"))
+                .into_response(),
+        )
     })
 }
 
@@ -333,12 +342,12 @@ async fn get_client_tools_agent(
     match client_enabled_or_response(&state, &agent_id, &client_key).await {
         Ok(false) => return (StatusCode::OK, Json(Vec::<dto::McpToolInfo>::new())).into_response(),
         Ok(true) => {}
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     }
 
     match configured_mcp_tools(&state, &agent_id, &client_key).await {
         Ok(tools) => (StatusCode::OK, Json(tools)).into_response(),
-        Err(response) => response,
+        Err(response) => *response,
     }
 }
 
@@ -353,12 +362,12 @@ async fn call_client_tool_agent(
                 .into_response();
         }
         Ok(true) => {}
-        Err(resp) => return resp,
+        Err(resp) => return *resp,
     }
 
     match call_tool_via_manager(&state, &agent_id, &client_key, &body.tool, body.arguments).await {
         Ok(result) => (StatusCode::OK, Json(result)).into_response(),
-        Err(resp) => resp,
+        Err(resp) => *resp,
     }
 }
 

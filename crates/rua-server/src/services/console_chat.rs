@@ -4030,10 +4030,9 @@ impl ConsoleChatService {
                 "host_profile".into(),
                 serde_json::json!(host_profile.clone()),
             );
-            for key in [rua_agent::runtime::HOOK_CONTINUATION_CONTEXT_METADATA_KEY] {
-                if let Some(value) = turn_input.extra.get(key) {
-                    metadata.insert(key.into(), value.clone());
-                }
+            let key = rua_agent::runtime::HOOK_CONTINUATION_CONTEXT_METADATA_KEY;
+            if let Some(value) = turn_input.extra.get(key) {
+                metadata.insert(key.into(), value.clone());
             }
             if let Some(ref prompt) = agent_prompt_files {
                 metadata.insert(

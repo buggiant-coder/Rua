@@ -273,7 +273,7 @@ impl CollaborationService {
             version_hasher.update(turn.last_sequence.to_le_bytes());
             version_hasher.update([0]);
             version_hasher.update(turn.lifecycle.status.as_bytes());
-            version_hasher.update([b'\n']);
+            version_hasher.update(b"\n");
         }
         let version = format!("{:x}", version_hasher.finalize());
         let mut items = Vec::new();
