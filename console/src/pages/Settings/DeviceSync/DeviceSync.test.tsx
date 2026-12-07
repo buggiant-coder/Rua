@@ -49,6 +49,10 @@ const mockWatchDeviceChanges = vi.fn();
 const mockRemoveDevice = vi.fn();
 const mockRenameDevice = vi.fn();
 const mockGetRecent = vi.fn();
+const mockGetPending = vi.fn();
+const mockResolveConflict = vi.fn();
+const mockTriggerSyncCycle = vi.fn();
+const mockRetryFailedInbox = vi.fn();
 const mockExportNetworkSecretBackup = vi.fn();
 const mockPairingInitiate = vi.fn();
 const mockPairingCancel = vi.fn();
@@ -72,6 +76,8 @@ vi.mock("../../../api/modules/sync", () => ({
     disable: () => mockDisable(),
     getPowerPolicy: () => mockGetPowerPolicy(),
     updatePowerPolicy: (policy: unknown) => mockUpdatePowerPolicy(policy),
+    triggerSyncCycle: () => mockTriggerSyncCycle(),
+    retryFailedInbox: () => mockRetryFailedInbox(),
   },
   devicesApi: {
     listDevices: () => mockListDevices(),
@@ -86,6 +92,8 @@ vi.mock("../../../api/modules/sync", () => ({
   releasePresenceLease: (leaseId: string) => mockReleasePresenceLease(leaseId),
   conflictsApi: {
     getRecent: () => mockGetRecent(),
+    getPending: () => mockGetPending(),
+    resolve: (id: string, chosen: string) => mockResolveConflict(id, chosen),
   },
   conflictPolicyApi: {
     get: () => mockGetConflictPolicy(),
@@ -241,6 +249,24 @@ function makeDiagnostics(
   };
 }
 
+function makePendingConflicts() {
+  const now = Date.now();
+  return [0, 1, 2].map((i) => ({
+    id: `conflict-${i}`,
+    live_path: `chats/demo/title-${i}`,
+    record_id: `record-${i}`,
+    winner_text: `remote version ${i}`,
+    loser_text: `local version ${i}`,
+    created_at_ms: now - i * 1000,
+    domain: "chats",
+    winner_hlc: {
+      wall_ms: now - i * 1000,
+      counter: 0,
+      device_id: [0, 0, 0, 0, 0, 1, 2, i],
+    },
+  }));
+}
+
 describe("DeviceSyncPage", () => {
   beforeEach(() => {
     mockGetStatus.mockReset();
@@ -258,6 +284,10 @@ describe("DeviceSyncPage", () => {
     mockRemoveDevice.mockReset();
     mockRenameDevice.mockReset();
     mockGetRecent.mockReset();
+    mockGetPending.mockReset();
+    mockResolveConflict.mockReset();
+    mockTriggerSyncCycle.mockReset();
+    mockRetryFailedInbox.mockReset();
     mockExportNetworkSecretBackup.mockReset();
     mockPairingInitiate.mockReset();
     mockPairingCancel.mockReset();
@@ -321,43 +351,59 @@ describe("DeviceSyncPage", () => {
     ]);
     mockWatchDeviceChanges.mockReturnValue(() => {});
     mockGetRecent.mockResolvedValue({ conflicts: [], count: 0 });
+    mockGetPending.mockResolvedValue({ conflicts: [], count: 0 });
+    mockResolveConflict.mockResolvedValue(undefined);
+    mockTriggerSyncCycle.mockResolvedValue({
+      events_received: 0,
+      events_sent: 0,
+      peer_node_id: "peer-1",
+      duration_ms: 10,
+      transport_duration_ms: 10,
+      local_apply_duration_ms: 0,
+      conflicts_detected: 0,
+    });
+    mockRetryFailedInbox.mockResolvedValue({ retried: 0 });
     mockGetConflictPolicy.mockResolvedValue({ policy: "silent" });
   });
 
-  it("renders all 5 sections when sync enabled", async () => {
+  it("renders the device group card and two collapsed sections", async () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByRole("switch")).toBeInTheDocument();
+      expect(screen.getByText("Home devices")).toBeInTheDocument();
     });
 
-    await waitFor(() => {
-      expect(screen.getByText("Sync Power Policy")).toBeInTheDocument();
-      expect(screen.getByText("Devices")).toBeInTheDocument();
-      expect(screen.getByText("Conflict Policy")).toBeInTheDocument();
-      expect(screen.getByText("Sync Conflicts")).toBeInTheDocument();
-    });
+    expect(
+      screen.getByRole("button", { name: "Sync now" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: /Sync & conflicts/ }),
+    ).toHaveAttribute("aria-expanded", "false");
+    expect(
+      screen.getByRole("button", { name: "Advanced settings" }),
+    ).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("renders sync progress while using Device Session route stats for each Device", async () => {
+  it("shows a one-line diagnostics summary and reveals details on demand", async () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Up to date")).toBeInTheDocument();
-      expect(screen.getByText("本设备当前已补全")).toBeInTheDocument();
-      expect(screen.queryByText("所有设备已同步完成")).not.toBeInTheDocument();
-      expect(screen.getAllByText("Direct").length).toBeGreaterThan(0);
-      expect(screen.getByText("Relay")).toBeInTheDocument();
-      expect(screen.getByText("Direct ratio")).toBeInTheDocument();
-      expect(screen.getByText(/3 received \/ 1 sent/)).toBeInTheDocument();
       expect(
-        screen.getByText(/3.0 KB direct \/ 3.0 KB total/),
+        screen.getByText(/Last sync .* · 0 pending · 0 failed/),
       ).toBeInTheDocument();
-      expect(screen.getByText(/77 ms RTT/)).toBeInTheDocument();
     });
+
+    expect(screen.queryByText("Cumulative exchange")).not.toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: /details/i }));
+
+    expect(await screen.findByText("Cumulative exchange")).toBeVisible();
+    expect(screen.getByText("Apply queue")).toBeVisible();
+    expect(screen.getByText(/3 received \/ 1 sent/)).toBeInTheDocument();
+    expect(screen.getByText("Direct ratio")).toBeInTheDocument();
   });
 
-  it("renders applying changes when transfer finished but inbound apply is pending", async () => {
+  it("reflects pending apply work in the diagnostics summary", async () => {
     mockGetDiagnostics.mockResolvedValue(
       makeDiagnostics({
         inbox: {
@@ -384,14 +430,13 @@ describe("DeviceSyncPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Applying changes")).toBeInTheDocument();
-      expect(screen.getByText(/3 pending/)).toBeInTheDocument();
-      expect(screen.getByText(/0 waiting for content/)).toBeInTheDocument();
-      expect(screen.getByText(/0 failed, 0 conflicts/)).toBeInTheDocument();
+      expect(
+        screen.getByText(/Last sync .* · 3 pending · 0 failed/),
+      ).toBeInTheDocument();
     });
   });
 
-  it("renders waiting for content separately from pending apply work", async () => {
+  it("keeps dormant content out of the pending summary", async () => {
     mockGetDiagnostics.mockResolvedValue(
       makeDiagnostics({
         inbox: {
@@ -418,13 +463,18 @@ describe("DeviceSyncPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Waiting for content")).toBeInTheDocument();
       expect(screen.getByText(/0 pending/)).toBeInTheDocument();
-      expect(screen.getByText(/328 waiting for content/)).toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByRole("button", { name: /details/i }));
+    expect(screen.getByText(/328 waiting for content/)).toBeInTheDocument();
   });
 
-  it("renders needs attention for failed inbound work and conflicts", async () => {
+  it("shows needs attention with failed and conflicting work", async () => {
+    mockGetPending.mockResolvedValue({
+      conflicts: makePendingConflicts(),
+      count: 3,
+    });
     mockGetDiagnostics.mockResolvedValue(
       makeDiagnostics({
         inbox: {
@@ -446,37 +496,25 @@ describe("DeviceSyncPage", () => {
           pending_conflicts: 2,
           last_cycle_status: "failure",
         },
-        transport: {
-          last_cycle: {
-            completed_at_ms: Date.now(),
-            peer_node_id: "peer-1",
-            status: "failure",
-            error: "peer unreachable",
-            events_received: 0,
-            events_sent: 0,
-            connect_ms: 0,
-            process_ms: 0,
-            duration_ms: 30000,
-            route: "unknown",
-            direct_tx_bytes: 0,
-            direct_rx_bytes: 0,
-            relay_tx_bytes: 0,
-            relay_rx_bytes: 0,
-          },
-        },
       }),
     );
 
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Needs attention")).toBeInTheDocument();
-      expect(screen.getByText(/1 failed, 2 conflicts/)).toBeInTheDocument();
-      expect(screen.getByText("Not measured")).toBeInTheDocument();
+      expect(screen.getAllByText("Needs attention").length).toBeGreaterThan(0);
+    });
+    expect(
+      screen.getByText(/Last sync .* · 0 pending · 1 failed/),
+    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(
+        screen.getByRole("button", { name: /Sync & conflicts/ }),
+      ).toHaveTextContent("3");
     });
   });
 
-  it("renders peer unavailability as waiting while the local device is caught up", async () => {
+  it("treats peer unavailability as waiting when the local device is caught up", async () => {
     mockGetDiagnostics.mockResolvedValue(
       makeDiagnostics({
         progress: {
@@ -489,25 +527,6 @@ describe("DeviceSyncPage", () => {
           pending_conflicts: 0,
           last_cycle_status: "failure",
         },
-        transport: {
-          last_cycle: {
-            completed_at_ms: Date.now(),
-            peer_node_id: "peer-1",
-            status: "failure",
-            error: "peer unreachable: connection refused",
-            failure_kind: "peer_unavailable",
-            events_received: 0,
-            events_sent: 0,
-            connect_ms: 0,
-            process_ms: 0,
-            duration_ms: 30000,
-            route: "unknown",
-            direct_tx_bytes: 0,
-            direct_rx_bytes: 0,
-            relay_tx_bytes: 0,
-            relay_rx_bytes: 0,
-          },
-        },
       }),
     );
 
@@ -515,13 +534,10 @@ describe("DeviceSyncPage", () => {
 
     await waitFor(() => {
       expect(
-        screen.getByText("Waiting for another device"),
-      ).toBeInTheDocument();
-      expect(screen.queryByText("Needs attention")).not.toBeInTheDocument();
-      expect(
-        screen.getByText(/本设备当前已补全，正在等待其他设备上线/),
-      ).toBeInTheDocument();
+        screen.getAllByText("Waiting for another device").length,
+      ).toBeGreaterThan(0);
     });
+    expect(screen.queryByText("Needs attention")).not.toBeInTheDocument();
   });
 
   it("renders not paired as a neutral setup state", async () => {
@@ -548,7 +564,7 @@ describe("DeviceSyncPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText("Not paired")).toBeInTheDocument();
+      expect(screen.getAllByText("Not paired").length).toBeGreaterThan(0);
       expect(screen.queryByText("Needs attention")).not.toBeInTheDocument();
     });
   });
@@ -619,7 +635,7 @@ describe("DeviceSyncPage", () => {
     });
   });
 
-  it("renders never-synced devices as not measured", async () => {
+  it("shows never-synced devices with their connectivity state", async () => {
     mockListDevices.mockResolvedValue([
       {
         device_id: "dev-1",
@@ -636,19 +652,6 @@ describe("DeviceSyncPage", () => {
     ]);
     mockGetDiagnostics.mockResolvedValue(
       makeDiagnostics({
-        transport: {
-          rolling: {
-            cycles: 0,
-            failures: 0,
-            events_received: 0,
-            events_sent: 0,
-            direct_tx_bytes: 0,
-            direct_rx_bytes: 0,
-            relay_tx_bytes: 0,
-            relay_rx_bytes: 0,
-          },
-          last_cycle: undefined,
-        },
         peers: {
           total_peers: 0,
           selectable_peers: 0,
@@ -660,13 +663,8 @@ describe("DeviceSyncPage", () => {
 
     renderPage();
 
-    await waitFor(() => {
-      expect(screen.getAllByText("Not measured").length).toBeGreaterThan(0);
-      expect(screen.getByText("Never synced")).toBeInTheDocument();
-      expect(
-        screen.getByText("actual path not measured yet"),
-      ).toBeInTheDocument();
-    });
+    expect(await screen.findByText("Never synced")).toBeInTheDocument();
+    expect(screen.getByText("Not connected")).toBeInTheDocument();
   });
 
   it("shows sync enabled from config while runtime status is still loading", async () => {
@@ -744,22 +742,17 @@ describe("DeviceSyncPage", () => {
     expect(screen.queryByTestId("disabled-overlay")).not.toBeInTheDocument();
   });
 
-  it("renders cached enabled page content without blocking loading masks", () => {
+  it("renders cached enabled content without blocking loading masks", () => {
     window.localStorage.setItem("rua.deviceSync.enabled", "true");
     mockGetConfig.mockReturnValue(new Promise(() => {}));
-    mockGetStatus.mockReturnValue(new Promise(() => {}));
     mockGetPowerPolicy.mockReturnValue(new Promise(() => {}));
-    mockListDevices.mockReturnValue(new Promise(() => {}));
-    mockGetRecent.mockReturnValue(new Promise(() => {}));
     mockGetConflictPolicy.mockReturnValue(new Promise(() => {}));
+    mockGetPending.mockReturnValue(new Promise(() => {}));
 
     const { container } = renderPage();
 
     expect(screen.getByRole("switch")).toBeChecked();
-    expect(screen.getByText("Sync Power Policy")).toBeInTheDocument();
-    expect(screen.getByText("Devices")).toBeInTheDocument();
-    expect(screen.getByText("Conflict Policy")).toBeInTheDocument();
-    expect(screen.getByText("Sync Conflicts")).toBeInTheDocument();
+    expect(screen.getByText("No device group yet")).toBeInTheDocument();
     expect(container.querySelector(".rua-loading-mask")).toBeNull();
   });
 
@@ -927,19 +920,38 @@ describe("DeviceSyncPage", () => {
     expect(mockReleasePresenceLease).toHaveBeenCalledWith(leaseId);
   });
 
-  it("refresh only reloads devices without touching the sync_page lease", async () => {
-    renderPage();
-
-    await waitFor(() =>
-      expect(mockUpsertPresenceLease).toHaveBeenCalledTimes(1),
+  it("shows syncing while a manual sync runs and refreshes diagnostics and devices in place", async () => {
+    let resolveSync!: (value: unknown) => void;
+    mockTriggerSyncCycle.mockReturnValue(
+      new Promise((resolve) => {
+        resolveSync = resolve;
+      }),
     );
-    fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
 
-    await waitFor(() => expect(mockListDevices).toHaveBeenCalledTimes(2));
+    renderPage();
+    await screen.findByText("Phone");
+    const diagnosticsBefore = mockGetDiagnostics.mock.calls.length;
+
+    fireEvent.click(screen.getByRole("button", { name: "Sync now" }));
+
+    expect(
+      await screen.findByRole("button", { name: "Syncing" }),
+    ).toBeDisabled();
+
     await act(async () => {
+      resolveSync({});
       await Promise.resolve();
     });
-    expect(mockUpsertPresenceLease).toHaveBeenCalledTimes(1);
+
+    await waitFor(() => {
+      expect(mockGetDiagnostics.mock.calls.length).toBeGreaterThan(
+        diagnosticsBefore,
+      );
+    });
+    expect(mockListDevices.mock.calls.length).toBeGreaterThan(1);
+    expect(
+      await screen.findByRole("button", { name: "Sync now" }),
+    ).toBeInTheDocument();
   });
 
   it("keeps the existing three-state connectivity projection", async () => {
@@ -1087,14 +1099,115 @@ describe("DeviceSyncPage", () => {
     });
   });
 
-  it("conflicts table shows 24h hint", async () => {
+  it("keeps sync & conflicts collapsed even when conflicts exist", async () => {
+    mockGetPending.mockResolvedValue({
+      conflicts: makePendingConflicts(),
+      count: 3,
+    });
+    mockGetDiagnostics.mockResolvedValue(
+      makeDiagnostics({
+        progress: {
+          state: "needs_attention",
+          is_caught_up: false,
+          pending_inbound: 0,
+          retryable_inbound: 0,
+          dormant_inbound: 0,
+          failed_inbound: 0,
+          pending_conflicts: 3,
+        },
+      }),
+    );
+
     renderPage();
 
-    await waitFor(() => {
-      expect(
-        screen.getByText("Showing conflicts from the last 24 hours."),
-      ).toBeInTheDocument();
+    const section = await screen.findByRole("button", {
+      name: /Sync & conflicts/,
     });
+    await waitFor(() => expect(section).toHaveTextContent("3"));
+    expect(section).toHaveAttribute("aria-expanded", "false");
+    expect(await screen.findByText("Keep all newer")).not.toBeVisible();
+  });
+
+  it("navigates conflicts one at a time and always offers batch actions", async () => {
+    mockGetPending.mockResolvedValue({
+      conflicts: makePendingConflicts(),
+      count: 3,
+    });
+
+    renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Sync & conflicts/ }),
+    );
+
+    expect((await screen.findAllByText("1 / 3")).length).toBeGreaterThan(0);
+    expect(
+      screen.getByRole("button", { name: "Keep all newer" }),
+    ).toBeVisible();
+    expect(
+      screen.getByRole("button", { name: "Keep all local" }),
+    ).toBeVisible();
+
+    fireEvent.click(screen.getByRole("button", { name: "Next ›" }));
+    expect(screen.getAllByText("2 / 3").length).toBeGreaterThan(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "‹ Previous" }));
+    expect(screen.getAllByText("1 / 3").length).toBeGreaterThan(0);
+  });
+
+  it("keeps the selected version for a single conflict", async () => {
+    mockGetPending.mockResolvedValue({
+      conflicts: makePendingConflicts(),
+      count: 3,
+    });
+
+    renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Sync & conflicts/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep this version" }),
+    );
+
+    await waitFor(() => {
+      expect(mockResolveConflict).toHaveBeenCalledWith(
+        "conflict-0",
+        "remote version 0",
+      );
+    });
+  });
+
+  it("resolves every conflict with the newer version in one batch", async () => {
+    mockGetPending.mockResolvedValue({
+      conflicts: makePendingConflicts(),
+      count: 3,
+    });
+
+    renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Sync & conflicts/ }),
+    );
+    fireEvent.click(
+      await screen.findByRole("button", { name: "Keep all newer" }),
+    );
+
+    await waitFor(() => {
+      expect(mockResolveConflict).toHaveBeenCalledTimes(3);
+    });
+    expect(mockResolveConflict).toHaveBeenCalledWith(
+      "conflict-0",
+      "remote version 0",
+    );
+    expect(mockResolveConflict).toHaveBeenCalledWith(
+      "conflict-1",
+      "remote version 1",
+    );
+    expect(mockResolveConflict).toHaveBeenCalledWith(
+      "conflict-2",
+      "remote version 2",
+    );
   });
 
   it("keeps editing and shows an error when renaming fails", async () => {
@@ -1312,7 +1425,7 @@ describe("DeviceSyncPage", () => {
 
       fireEvent.click(w.getByRole("button", { name: "Done" }));
       await waitFor(() => {
-        expect(screen.getByText(/7f3a2c · 1 device/)).toBeInTheDocument();
+        expect(screen.getByText("7f3a2c")).toBeInTheDocument();
       });
     });
 
@@ -1320,7 +1433,7 @@ describe("DeviceSyncPage", () => {
       renderPage();
 
       expect(await screen.findByText("Home devices")).toBeInTheDocument();
-      expect(screen.getByText(/7f3a2c · 1 device/)).toBeInTheDocument();
+      expect(screen.getByText("7f3a2c")).toBeInTheDocument();
       expect(screen.queryByText(/epoch/i)).not.toBeInTheDocument();
       expect(screen.queryByLabelText("Group name")).not.toBeInTheDocument();
       expect(document.querySelectorAll('input[type="password"]')).toHaveLength(
@@ -1388,7 +1501,7 @@ describe("DeviceSyncPage", () => {
         });
       });
       expect(await screen.findByText("New home")).toBeInTheDocument();
-      expect(screen.getByText(/aa11bb · /)).toBeInTheDocument();
+      expect(screen.getByText("aa11bb")).toBeInTheDocument();
 
       const acknowledge = screen.getByTestId("reset-acknowledge");
       expect(acknowledge).toBeDisabled();
