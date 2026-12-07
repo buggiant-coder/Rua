@@ -11704,7 +11704,7 @@ async fn target_only_file_confirmation_waits_in_the_original_chat() {
             )),
         }
     }
-    for (pair, second_allowed) in calls[6..].chunks_exact(2).zip([false, true]) {
+    for (pair, second_allowed) in calls[6..].as_chunks::<2>().0.iter().zip([false, true]) {
         for call in pair {
             owner
                 .conversation_authority

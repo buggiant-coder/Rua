@@ -20,9 +20,6 @@ pub enum RepairError {
         diagnostics: Vec<RepairDiagnostic>,
     },
 
-    #[error("parse error after repair: {source}")]
-    Parse {
-        #[from]
-        source: serde_json::Error,
-    },
+    #[error("parse error after repair: {0}")]
+    Parse(#[from] serde_json::Error),
 }

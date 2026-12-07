@@ -536,7 +536,7 @@ async fn model_switch_preflight_response(
                 )
                 .await;
                 if let Err(response) = checkpoint_result {
-                    return Some(response);
+                    return Some(*response);
                 }
 
                 let projection = match store
@@ -620,18 +620,22 @@ async fn publish_confirmed_model_switch_checkpoint(
     target_model: &CheckpointModelIdentity,
     frontier: Option<ProjectionFoldFrontier>,
     running: &rua_config::AgentsRunningConfig,
-) -> Result<(), Response> {
+) -> Result<(), Box<Response>> {
     let Some(frontier) = frontier else {
-        return Err(ApiError::Conflict(
-            "context checkpoint required but no fold frontier was available".to_string(),
-        )
-        .into_response());
+        return Err(Box::new(
+            ApiError::Conflict(
+                "context checkpoint required but no fold frontier was available".to_string(),
+            )
+            .into_response(),
+        ));
     };
     let Some(context_manager) = ctx.runtime.context_manager().await else {
-        return Err(ApiError::Conflict(
-            "context checkpoint confirmation requires a context manager".to_string(),
-        )
-        .into_response());
+        return Err(Box::new(
+            ApiError::Conflict(
+                "context checkpoint confirmation requires a context manager".to_string(),
+            )
+            .into_response(),
+        ));
     };
 
     let workspace_dir = ctx.runtime.chat_workspace_dir();
@@ -647,10 +651,12 @@ async fn publish_confirmed_model_switch_checkpoint(
     )
     .await
     .map_err(|error| {
-        ApiError::Conflict(format!(
-            "context checkpoint projection preparation failed: {error}"
-        ))
-        .into_response()
+        Box::new(
+            ApiError::Conflict(format!(
+                "context checkpoint projection preparation failed: {error}"
+            ))
+            .into_response(),
+        )
     })?;
     let publisher = rua_agent::summary_checkpoint::SummaryCheckpointPublisher::new(
         rua_agent::summary_checkpoint::SummaryCheckpointPublisherInput {
@@ -672,14 +678,18 @@ async fn publish_confirmed_model_switch_checkpoint(
     );
     match publisher.publish(&frontier, summary_source, || true).await {
         Ok(Some(_)) => Ok(()),
-        Ok(None) => Err(ApiError::Conflict(
-            "context checkpoint confirmation made no projection progress".to_string(),
-        )
-        .into_response()),
-        Err(error) => Err(ApiError::Conflict(format!(
-            "context checkpoint confirmation failed: {error}"
-        ))
-        .into_response()),
+        Ok(None) => Err(Box::new(
+            ApiError::Conflict(
+                "context checkpoint confirmation made no projection progress".to_string(),
+            )
+            .into_response(),
+        )),
+        Err(error) => Err(Box::new(
+            ApiError::Conflict(format!(
+                "context checkpoint confirmation failed: {error}"
+            ))
+            .into_response(),
+        )),
     }
 }
 

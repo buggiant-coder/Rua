@@ -179,8 +179,10 @@ impl VecStore {
                 let metadata: serde_json::Value = serde_json::from_str(&metadata_str)
                     .unwrap_or(serde_json::Value::Object(Default::default()));
                 let embedding = embedding_blob.map(|blob| {
-                    blob.chunks_exact(4)
-                        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    blob.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|chunk| f32::from_le_bytes(*chunk))
                         .collect()
                 });
                 Ok(Some(Document {
@@ -342,8 +344,10 @@ impl VecStore {
             .filter_map(|r| r.ok())
             .filter_map(|(id, content, metadata_str, blob)| {
                 let embedding: Vec<f32> = blob
-                    .chunks_exact(4)
-                    .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .map(|chunk| f32::from_le_bytes(*chunk))
                     .collect();
 
                 if embedding.len() != query_embedding.len() {
@@ -412,8 +416,10 @@ impl VecStore {
                 let metadata: serde_json::Value = serde_json::from_str(&metadata_str)
                     .unwrap_or(serde_json::Value::Object(Default::default()));
                 let embedding = embedding_blob.map(|blob| {
-                    blob.chunks_exact(4)
-                        .map(|chunk| f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]))
+                    blob.as_chunks::<4>()
+                        .0
+                        .iter()
+                        .map(|chunk| f32::from_le_bytes(*chunk))
                         .collect()
                 });
                 Document {
