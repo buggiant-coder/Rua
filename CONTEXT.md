@@ -120,6 +120,16 @@ A model request attempt is bounded first by **Connect Deadline** and **First-Res
 
 Avoid calling all of these "request timeout" or "model timeout"; name the specific deadline and its owner.
 
+## Model call error identity
+
+Details: a unified error-identity ADR is pending.
+
+| Term | Meaning and boundary |
+|---|---|
+| **Call Identity** | The stable `provider_id` plus an optional `model_id` attached to a model-call error; `display_name` is presentation data. Some provider operations have no model, so `model_id` is absent rather than fabricated. |
+
+The unified identity currently stops at `LlmError`; `RuaError` and persisted history remain message-only.
+
 ## Chat identity, storage, and navigation
 
 [ADR 0059](docs/adr/0059-unified-chat-and-device-resources.md) records the
