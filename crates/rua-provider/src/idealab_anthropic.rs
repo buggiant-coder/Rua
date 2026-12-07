@@ -33,7 +33,6 @@ impl IdealabAnthropicProvider {
             tc = tc.with_header("Authorization", &format!("Bearer {key}"));
         }
         tc = tc
-            .with_timeout(std::time::Duration::from_secs(config.timeout_secs))
             .with_header("anthropic-version", &config.api_version)
             .with_headers_from_map(&config.headers);
         let transport = Arc::new(HttpTransport::new(tc)?);

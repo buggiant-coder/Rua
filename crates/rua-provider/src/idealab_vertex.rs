@@ -33,9 +33,7 @@ impl IdealabVertexProvider {
                 tc = tc.with_api_key(key.clone());
             }
         }
-        tc = tc
-            .with_timeout(std::time::Duration::from_secs(config.timeout_secs))
-            .with_headers_from_map(&config.headers);
+        tc = tc.with_headers_from_map(&config.headers);
         let transport = Arc::new(HttpTransport::new(tc)?);
 
         let gemini = GeminiProvider::new(config.clone())?;

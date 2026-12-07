@@ -20,7 +20,6 @@ fn make_provider() -> GeminiProvider {
             probe_source: None,
             generate_kwargs: serde_json::Map::new(),
         }],
-        timeout_secs: 30,
         generate_kwargs: serde_json::Map::new(),
     })
     .unwrap()

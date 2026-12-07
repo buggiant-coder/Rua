@@ -31,7 +31,6 @@ fn config(provider: &str, model: &str) -> ProviderConfig {
     let mut config = template.to_config();
     config.models = vec![template.preset_model_entry(model)];
     config.api_key = "test-provider-key".into();
-    config.timeout = Some(2);
     config
 }
 

@@ -38,7 +38,6 @@ fn provider_config(id: &str, name: &str, models: Vec<&str>) -> ProviderConfig {
         chat_model: Some("OpenAIChatModel".into()),
         models: models.into_iter().map(model).collect(),
         extra_models: Vec::new(),
-        timeout: Some(1),
         generate_kwargs: serde_json::Map::new(),
         support_model_discovery: false,
         support_connection_check: false,

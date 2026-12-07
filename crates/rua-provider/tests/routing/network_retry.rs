@@ -108,7 +108,6 @@ fn provider_config(base_url: String) -> OpenAiCompatibleConfig {
             probe_source: None,
             generate_kwargs: serde_json::Map::new(),
         }],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
         support_model_discovery: false,
         support_connection_check: false,

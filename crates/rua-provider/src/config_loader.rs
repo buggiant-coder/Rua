@@ -93,8 +93,6 @@ pub struct ProviderConfig {
     pub models: Vec<ProviderModelEntry>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub extra_models: Vec<ProviderModelEntry>,
-    #[serde(default)]
-    pub timeout: Option<u64>,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub generate_kwargs: serde_json::Map<String, serde_json::Value>,
     #[serde(default, deserialize_with = "deserialize_null_default")]

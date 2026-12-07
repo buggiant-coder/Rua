@@ -10,6 +10,7 @@ fn probe_result_roundtrip_full() {
         stage1_passed: true,
         stage2_passed: true,
         error: None,
+        error_code: None,
     };
 
     let json = serde_json::to_string(&result).unwrap();
@@ -34,6 +35,7 @@ fn probe_result_roundtrip_unsupported() {
         stage1_passed: false,
         stage2_passed: false,
         error: Some("timeout".into()),
+        error_code: None,
     };
 
     let json = serde_json::to_string(&result).unwrap();
@@ -71,6 +73,7 @@ fn probe_result_serialization_schema_keys() {
         stage1_passed: true,
         stage2_passed: true,
         error: None,
+        error_code: None,
     };
 
     let json = serde_json::to_value(&result).unwrap();

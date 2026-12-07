@@ -37,8 +37,6 @@ pub struct AnthropicConfig {
 
     pub models: Vec<ModelInfo>,
 
-    pub timeout_secs: u64,
-
     pub generate_kwargs: serde_json::Map<String, serde_json::Value>,
 
     pub support_connection_check: bool,
@@ -57,7 +55,6 @@ impl Default for AnthropicConfig {
             api_key: None,
             headers: serde_json::Map::new(),
             models: vec![],
-            timeout_secs: 120,
             generate_kwargs: serde_json::Map::new(),
             support_connection_check: true,
             api_version: "2023-06-01".into(),
@@ -80,7 +77,6 @@ impl AnthropicConfig {
             }
         }
         tc = tc
-            .with_timeout(std::time::Duration::from_secs(self.timeout_secs))
             .with_header("anthropic-version", &self.api_version)
             .with_headers_from_map(&self.headers);
         tc

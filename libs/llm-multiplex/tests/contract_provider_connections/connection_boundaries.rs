@@ -310,7 +310,6 @@ fn openai_config(
         api_keys: Vec::new(),
         headers: serde_json::Map::new(),
         models: vec![model("configured-model")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
         support_model_discovery: discovery,
         support_connection_check: connection_check,
@@ -327,7 +326,6 @@ fn siliconflow_config(base_url: String) -> OpenAiCompatibleConfig {
         api_keys: Vec::new(),
         headers: serde_json::Map::new(),
         models: vec![],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
         support_model_discovery: false,
         support_connection_check: true,
@@ -341,7 +339,6 @@ fn ollama_config(base_url: String) -> OllamaConfig {
         provider_name: "Ollama".into(),
         base_url,
         models: vec![model("qwen2.5")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
     }
 }
@@ -941,7 +938,6 @@ async fn gemini_check_connection_uses_models_endpoint() {
         api_key: Some("gemini-key".into()),
         headers: serde_json::Map::new(),
         models: vec![model("gemini-test")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
     })
     .expect("provider");
@@ -972,7 +968,6 @@ async fn gemini_auth_failure_is_connection_status_not_thrown_error() {
         api_key: Some("gemini-key".into()),
         headers: serde_json::Map::new(),
         models: vec![model("gemini-test")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
     })
     .expect("provider");
@@ -1012,7 +1007,6 @@ async fn gemini_fetch_models_normalizes_discovered_models() {
         api_key: Some("gemini-key".into()),
         headers: serde_json::Map::new(),
         models: vec![],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
     })
     .expect("provider");
@@ -1055,7 +1049,6 @@ async fn gemini_fetch_models_follows_pages_despite_presets_and_filters_non_chat_
         api_key: Some("gemini-key".into()),
         headers: serde_json::Map::new(),
         models: vec![model("old-preset")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
     })
     .unwrap();
@@ -1095,7 +1088,6 @@ async fn anthropic_fetch_models_follows_pages_and_uses_configured_auth_mode() {
             base_url,
             api_key: Some("anthropic-key".into()),
             models: vec![model("old-preset")],
-            timeout_secs: 1,
             auth_mode,
             ..Default::default()
         })
@@ -1141,7 +1133,6 @@ async fn native_model_discovery_rejects_repeated_pagination_cursors() {
     .await;
     let anthropic = AnthropicProvider::new(AnthropicConfig {
         base_url,
-        timeout_secs: 1,
         ..Default::default()
     })
     .unwrap();
@@ -1161,7 +1152,6 @@ async fn native_model_discovery_rejects_repeated_pagination_cursors() {
         api_key: None,
         headers: serde_json::Map::new(),
         models: vec![],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
     })
     .unwrap();
@@ -1181,7 +1171,6 @@ async fn anthropic_check_connection_posts_minimal_ping() {
         api_key: Some("anthropic-key".into()),
         headers: serde_json::Map::new(),
         models: vec![model("claude-test")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
         support_connection_check: true,
         api_version: "2023-06-01".into(),
@@ -1228,7 +1217,6 @@ async fn anthropic_auth_failure_is_connection_status_not_thrown_error() {
         api_key: Some("anthropic-key".into()),
         headers: serde_json::Map::new(),
         models: vec![model("claude-test")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
         support_connection_check: true,
         api_version: "2023-06-01".into(),
@@ -1298,7 +1286,6 @@ async fn anthropic_message_stop_terminates_stream_and_emits_one_tool_call_repres
         api_key: Some("anthropic-key".into()),
         headers: serde_json::Map::new(),
         models: vec![model("claude-test")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
         support_connection_check: true,
         api_version: "2023-06-01".into(),
@@ -1365,7 +1352,6 @@ async fn anthropic_error_event_terminates_stream_without_http_eof() {
         api_key: Some("anthropic-key".into()),
         headers: serde_json::Map::new(),
         models: vec![model("claude-test")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
         support_connection_check: true,
         api_version: "2023-06-01".into(),
@@ -1415,7 +1401,6 @@ async fn gemini_finish_reason_terminates_stream_without_http_eof() {
         api_key: Some("gemini-key".into()),
         headers: serde_json::Map::new(),
         models: vec![model("gemini-test")],
-        timeout_secs: 1,
         generate_kwargs: serde_json::Map::new(),
     })
     .expect("provider");

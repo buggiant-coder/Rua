@@ -46,7 +46,6 @@ fn make_provider_config(provider_id: &str, models: Vec<ProviderModelEntry>) -> P
         chat_model: Some("OpenAIChatModel".into()),
         models,
         extra_models: vec![],
-        timeout: None,
         generate_kwargs: Default::default(),
         support_model_discovery: false,
         support_connection_check: false,

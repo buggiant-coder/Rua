@@ -17,7 +17,6 @@ fn provider_with_kwargs(
         api_key: Some("gem-test".into()),
         headers: serde_json::Map::new(),
         models: Vec::new(),
-        timeout_secs: 30,
         generate_kwargs,
     })
     .expect("gemini provider")

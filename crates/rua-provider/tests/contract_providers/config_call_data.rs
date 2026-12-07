@@ -44,7 +44,6 @@ fn config(provider_id: &str, base_url: String, api_key: &str, model: &str) -> Pr
             extra: serde_json::Map::new(),
         }],
         extra_models: Vec::new(),
-        timeout: Some(2),
         generate_kwargs: serde_json::Map::new(),
         support_model_discovery: false,
         support_connection_check: false,

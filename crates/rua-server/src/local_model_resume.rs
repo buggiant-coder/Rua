@@ -90,7 +90,6 @@ pub async fn sync_local_provider_url(
                         chat_model: None,
                         models: Vec::new(),
                         extra_models: Vec::new(),
-                        timeout: None,
                         generate_kwargs: serde_json::Map::new(),
                         support_model_discovery: false,
                         support_connection_check: false,

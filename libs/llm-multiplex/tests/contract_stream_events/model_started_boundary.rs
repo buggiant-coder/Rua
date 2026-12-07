@@ -46,7 +46,6 @@ fn openai_compatible_config(base_url: &str) -> OpenAiCompatibleConfig {
         api_keys: vec!["test-key".into()],
         headers: serde_json::Map::new(),
         models: vec![model_info("test-model")],
-        timeout_secs: 30,
         generate_kwargs: serde_json::Map::new(),
         support_model_discovery: false,
         support_connection_check: false,
@@ -110,7 +109,6 @@ fn streaming_providers() -> Vec<StreamingProvider> {
                     api_key: Some("test-key".into()),
                     headers: serde_json::Map::new(),
                     models: vec![model_info("test-model")],
-                    timeout_secs: 30,
                     generate_kwargs: serde_json::Map::new(),
                 };
                 GeminiProvider::new(config)

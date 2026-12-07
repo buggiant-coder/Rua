@@ -54,7 +54,6 @@ pub fn create_openrouter_provider(config: &ProviderConfig) -> Result<Arc<dyn Pro
         api_keys,
         headers,
         models: config.to_model_infos(),
-        timeout_secs: config.timeout.unwrap_or(60),
         generate_kwargs: config.generate_kwargs.clone(),
         support_model_discovery: config.support_model_discovery,
         support_connection_check: config.support_connection_check,

@@ -25,7 +25,6 @@ fn provider_with_kwargs(
             probe_source: None,
             generate_kwargs: serde_json::Map::new(),
         }],
-        timeout_secs: 30,
         generate_kwargs,
         support_connection_check: true,
         api_version: "2023-06-01".into(),

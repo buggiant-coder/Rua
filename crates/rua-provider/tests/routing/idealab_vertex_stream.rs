@@ -85,7 +85,6 @@ async fn finish_reason_terminates_stream_without_waiting_for_http_eof() {
         base_url,
         api_key: Some("test-key".into()),
         models: Vec::new(),
-        timeout_secs: 5,
         headers: Default::default(),
         generate_kwargs: Default::default(),
     })

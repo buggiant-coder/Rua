@@ -14,7 +14,6 @@ fn make_openrouter_config() -> ProviderConfig {
         chat_model: Some("OpenRouterChatModel".into()),
         models: vec![],
         extra_models: vec![],
-        timeout: None,
         generate_kwargs: Default::default(),
         support_model_discovery: true,
         support_connection_check: true,

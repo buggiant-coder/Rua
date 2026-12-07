@@ -97,7 +97,6 @@ async fn provider_http_408_is_provider_timeout_with_model_identity() {
         api_keys: Vec::new(),
         headers: serde_json::Map::new(),
         models: Vec::new(),
-        timeout_secs: 30,
         generate_kwargs: serde_json::Map::new(),
         support_model_discovery: false,
         support_connection_check: false,
