@@ -2465,6 +2465,186 @@ async fn removed_device_disables_sync_but_keeps_domain_data() {
     owner.clear_sync_node().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn inbound_epoch_adoption_rebinds_the_sync_node_to_the_rotated_epoch_key() {
+    use rua_sync::network_epoch::publish_epoch_manifest;
+
+    // Build the device group on the "owner" Device. The adopter stays in the
+    // group; `removed` is dropped by the rotation, so the adopter's next sync
+    // sees a newer verified epoch that still lists it.
+    let (app, tmp, owner) = build_sync_enabled_app();
+    let removed = DeviceIdentity::generate();
+    let adopter = DeviceIdentity::generate();
+    seed_credentialed_group(&owner, &[&removed, &adopter], TEST_GROUP_PASSWORD);
+    let network = owner
+        .sync_network_secret
+        .read()
+        .unwrap()
+        .as_ref()
+        .expect("network secret")
+        .to_bytes();
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"));
+    let old_chain = store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+    let old_ring = store
+        .read_content_key_ring()
+        .expect("read ring")
+        .expect("ring");
+
+    // Give the adopter its own AppState on the same network, seeded with the
+    // pre-rotation epoch state: it is a Device that has not synced the removal
+    // yet, not the Device that performed it.
+    let adopter_tmp = TempDir::new().expect("adopter tempdir");
+    std::fs::create_dir_all(adopter_tmp.path().join("agents/default")).expect("seed dir");
+    let adopter_sync_dir = adopter_tmp.path().join("sync");
+    std::fs::create_dir_all(&adopter_sync_dir).expect("adopter sync dir");
+    std::fs::write(adopter_sync_dir.join("enabled"), "true").expect("enabled");
+    rua_sync::identity::NetworkSecret::from_bytes(&network)
+        .save(&adopter_sync_dir)
+        .expect("save network secret");
+    std::fs::write(
+        adopter_tmp.path().join("device_identity.json"),
+        serde_json::to_vec_pretty(&adopter).expect("serialize adopter identity"),
+    )
+    .expect("write adopter identity");
+    let adopter_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&adopter_sync_dir);
+    adopter_store
+        .write_device_group(
+            &store
+                .read_device_group()
+                .expect("read group")
+                .expect("group"),
+        )
+        .expect("write adopter group");
+    adopter_store
+        .write_epoch_chain(&old_chain)
+        .expect("write adopter chain");
+    adopter_store
+        .write_content_key_ring(&old_ring)
+        .expect("write adopter ring");
+    let mut adopter_list = DeviceList::new();
+    adopter_list.add_device(device_entry_for(&adopter));
+    adopter_store
+        .write_device_list(&adopter_list)
+        .expect("write adopter list");
+
+    let adopter_state = AppState::from_tempdir(
+        adopter_tmp.path().to_path_buf(),
+        rua_server::ServerProfile::Test,
+    );
+    adopter_state
+        .ensure_device_network_runtime()
+        .await
+        .expect("start adopter Device Network Runtime");
+    adopter_state
+        .ensure_sync_runtime_active()
+        .await
+        .expect("start adopter Sync Runtime");
+
+    let before_node_key = adopter_state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .expect("adopter SyncNode bound before adoption")
+        .sync_key()
+        .clone();
+    assert_eq!(
+        before_node_key.as_bytes(),
+        old_ring
+            .active_sync_key()
+            .expect("pre-rotation active key")
+            .as_bytes(),
+        "adopter starts on the pre-rotation epoch"
+    );
+
+    // Rotate on the owner and publish the new manifest into the adopter's doc,
+    // mimicking replication of the rotated epoch into the adopter's namespace.
+    let resp = remove_device_request(
+        &app,
+        &hex::encode(removed.device_id_short()),
+        TEST_GROUP_PASSWORD,
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::OK);
+    let rotated_chain = store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+    assert_eq!(rotated_chain.active_epoch().expect("epoch"), 4);
+    let rotated_manifest = rotated_chain.active().expect("manifest").clone();
+    let adopter_namespace = *rua_sync::identity::NetworkSecret::load(&adopter_sync_dir)
+        .expect("load adopter secret")
+        .expect("adopter secret")
+        .namespace_id()
+        .as_bytes();
+    let (adopter_doc, adopter_blobs) = {
+        let guard = adopter_state.sync_node.lock().await;
+        let node = guard.as_ref().expect("adopter sync node");
+        (node.doc().clone(), node.blobs_store().clone())
+    };
+    for manifest in old_chain
+        .manifests
+        .iter()
+        .chain(std::iter::once(&rotated_manifest))
+    {
+        let log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
+            adopter_doc.clone(),
+            adopter.to_iroh_author(),
+            before_node_key.clone(),
+            adopter_blobs.clone(),
+        );
+        publish_epoch_manifest(&log, &adopter_namespace, manifest)
+            .await
+            .expect("publish manifest into adopter doc");
+    }
+
+    // Adopting the newer epoch must rebuild the adopter's SyncNode so its bound
+    // key follows the active epoch; the rebuild runs in the background.
+    adopter_state
+        .repair_scan_and_drain_sync_inbox()
+        .await
+        .expect("adopter drains the rotated epoch");
+
+    let active_key = adopter_store
+        .read_active_sync_key()
+        .expect("read active key")
+        .expect("active key after adoption");
+    let mut rebound = None;
+    for _ in 0..200 {
+        let node_key = adopter_state
+            .sync_node
+            .lock()
+            .await
+            .as_ref()
+            .map(|node| node.sync_key().clone());
+        if node_key
+            .as_ref()
+            .is_some_and(|key| key.as_bytes() == active_key.as_bytes())
+        {
+            rebound = node_key;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let node_key = rebound.expect("adopter must rebind its SyncNode after adopting the epoch");
+    assert_eq!(
+        node_key.as_bytes(),
+        active_key.as_bytes(),
+        "payload GC aborts unless the adopting node holds the active epoch's SyncKey"
+    );
+    assert_ne!(
+        node_key.as_bytes(),
+        before_node_key.as_bytes(),
+        "adoption must rebuild the node instead of reusing the pre-rotation key"
+    );
+
+    adopter_state.clear_sync_node().await;
+    owner.clear_sync_node().await;
+}
+
 // ---------------------------------------------------------------------------
 // feat-80 — reset the device group and voluntarily leave it
 // ---------------------------------------------------------------------------
