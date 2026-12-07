@@ -15,7 +15,7 @@ use tracing::{debug, warn};
 
 use agent_types::{AgentEvent, ChatRequest, ChatResponse};
 
-use crate::error::LlmError;
+use crate::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
 use crate::traits::{ChatModel, EventStream, ModelInfo};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -98,18 +98,34 @@ impl LlmRateLimiter {
     }
 
     pub async fn acquire(&self) -> Result<(), LlmError> {
+        self.acquire_for_model("").await
+    }
+
+    /// Wait for an execution slot, reporting timeout as an owned Acquire
+    /// deadline rather than a configuration error.
+    pub async fn acquire_for_model(&self, model_id: &str) -> Result<(), LlmError> {
         tokio::time::timeout(self.acquire_timeout, self.acquire_inner())
             .await
-            .map_err(|_| LlmError::Config {
-                message: format!(
-                    "rate limiter: timed out waiting {:.0}s for an execution slot",
-                    self.acquire_timeout.as_secs_f64()
-                ),
+            .map_err(|_| {
+                LlmError::Deadline(DeadlineExceeded {
+                    model: ModelIdentity {
+                        provider_id: String::new(),
+                        model_id: model_id.to_string(),
+                    },
+                    kind: DeadlineKind::Acquire,
+                    limit: self.acquire_timeout,
+                    elapsed: self.acquire_timeout,
+                    attempt: None,
+                    request_id: None,
+                })
             })
     }
 
-    async fn acquire_permit(self: &Arc<Self>) -> Result<LlmRateLimitPermit, LlmError> {
-        self.acquire().await?;
+    async fn acquire_permit(
+        self: &Arc<Self>,
+        model_id: &str,
+    ) -> Result<LlmRateLimitPermit, LlmError> {
+        self.acquire_for_model(model_id).await?;
         Ok(LlmRateLimitPermit {
             limiter: Arc::clone(self),
         })
@@ -315,7 +331,10 @@ impl ChatModel for RateLimitChatModel {
         let mut trace = crate::debug_capture::CaptureTrace::new(&request.metadata, "rate-limit");
         let acquired_at = Instant::now();
         trace.checkpoint("acquire_started");
-        let permit = self.limiter.acquire_permit().await;
+        let permit = self
+            .limiter
+            .acquire_permit(&self.inner.model_info().id)
+            .await;
         if permit.is_err() {
             trace.finish("error");
         }
@@ -346,10 +365,16 @@ impl ChatModel for RateLimitChatModel {
     ) -> EventStream {
         let trace = crate::debug_capture::CaptureTrace::new(&request.metadata, "rate-limit");
         let limiter = self.limiter.clone();
+        let model_id = self.inner.model_info().id.clone();
         let inner_stream = self
             .inner
             .chat_stream_with_idle_timeout(request, idle_timeout);
-        Box::pin(RateLimitedStream::new(limiter, inner_stream, trace))
+        Box::pin(RateLimitedStream::new(
+            limiter,
+            inner_stream,
+            trace,
+            model_id,
+        ))
     }
 
     fn model_info(&self) -> &ModelInfo {
@@ -372,6 +397,7 @@ struct RateLimitedStream {
     inner: EventStream,
     state: RlStreamState,
     trace: crate::debug_capture::CaptureTrace,
+    model_id: String,
 }
 
 impl RateLimitedStream {
@@ -379,12 +405,14 @@ impl RateLimitedStream {
         limiter: Arc<LlmRateLimiter>,
         inner: EventStream,
         trace: crate::debug_capture::CaptureTrace,
+        model_id: String,
     ) -> Self {
         Self {
             limiter,
             inner,
             state: RlStreamState::Init,
             trace,
+            model_id,
         }
     }
 }
@@ -400,7 +428,10 @@ impl Stream for RateLimitedStream {
                 RlStreamState::Init => {
                     this.trace.mark("acquire_started");
                     let limiter = this.limiter.clone();
-                    let fut = Box::pin(async move { limiter.acquire().await });
+                    let model_id = this.model_id.clone();
+                    let fut = Box::pin(async move {
+                        limiter.acquire_for_model(&model_id).await
+                    });
                     this.state = RlStreamState::Acquiring(fut);
                 }
                 RlStreamState::Acquiring(ref mut fut) => match fut.as_mut().poll(cx) {

@@ -1796,7 +1796,8 @@ impl ReactAgentRuntime {
             initial_delay: Duration::from_secs_f64(cfg.llm_backoff_base.max(0.1)),
             max_delay: Duration::from_secs_f64(cfg.llm_backoff_cap),
             backoff_factor: 2.0,
-            max_total_time: None,
+            max_total_time: (cfg.llm_retry_budget_secs > 0)
+                .then(|| Duration::from_secs(cfg.llm_retry_budget_secs)),
         };
         let mut factory = ModelFactory::new()
             .with_rate_limit_config(rate_cfg)
@@ -2538,7 +2539,9 @@ impl AgentRuntime for ReactAgentRuntime {
                         ),
                         max_delay: std::time::Duration::from_secs_f64(config.llm_backoff_cap),
                         backoff_factor: 2.0,
-                        max_total_time: None,
+                        max_total_time: (config.llm_retry_budget_secs > 0).then(|| {
+                            std::time::Duration::from_secs(config.llm_retry_budget_secs)
+                        }),
                     })
             }
             None => self.model_factory.clone(),

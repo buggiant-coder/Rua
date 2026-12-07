@@ -15,7 +15,23 @@ use llm_multiplex::{
     ChatModel, DeadlineExceeded, DeadlineKind, EventStream, LlmError, ModelIdentity, ModelInfo,
 };
 
-use crate::error::ErrorKind;
+/// How much of the model response the caller has already observed.
+///
+/// Provider-level retries are only safe while no output has been forwarded.
+/// Once any content event reaches the caller, a retry would duplicate output;
+/// recovery becomes the ReAct layer's responsibility instead.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StreamProgress {
+    NoOutput,
+    PartialOutput,
+}
+
+/// The explicit decision produced by the retry classifier.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RetryAction {
+    Retry,
+    Surface,
+}
 
 fn jitter_nanos() -> u64 {
     std::time::SystemTime::now()
@@ -40,7 +56,8 @@ pub struct RetryPolicy {
 
     pub backoff_factor: f64,
 
-    /// Optional overall retry limit. Streaming enforces it across attempts and backoff.
+    /// Per-Agent retry budget. It spans every provider attempt, retry backoff,
+    /// and rate-limit acquire wait; `None` means unlimited.
     pub max_total_time: Option<Duration>,
 }
 
@@ -57,16 +74,6 @@ impl Default for RetryPolicy {
 }
 
 impl RetryPolicy {
-    pub fn mobile() -> Self {
-        Self {
-            max_retries: 2,
-            initial_delay: Duration::from_millis(500),
-            max_delay: Duration::from_secs(10),
-            backoff_factor: 2.0,
-            max_total_time: Some(Duration::from_secs(20)),
-        }
-    }
-
     pub fn delay_for_attempt(&self, attempt: u32, retry_after: Option<Duration>) -> Duration {
         if let Some(ra) = retry_after {
             return add_jitter(ra.min(self.max_delay));
@@ -94,17 +101,56 @@ impl RetryChatModel {
     pub fn with_defaults(inner: Box<dyn ChatModel>) -> Self {
         Self::new(inner, RetryPolicy::default())
     }
+
+    fn retry_budget_error(&self, limit: Duration, elapsed: Duration, attempt: u32) -> LlmError {
+        LlmError::Deadline(DeadlineExceeded {
+            model: ModelIdentity {
+                provider_id: String::new(),
+                model_id: self.inner.model_info().id.clone(),
+            },
+            kind: DeadlineKind::RetryBudget,
+            limit,
+            elapsed,
+            attempt: Some(attempt),
+            request_id: None,
+        })
+    }
 }
 
+/// Whether the error is transient for one provider attempt.
+///
+/// Typed deadlines are only retryable for the per-attempt transport phases
+/// (connect, first response, stream idle). Request/retry-budget/acquire/probe
+/// deadlines are owned limits and must never be retried by the provider layer.
 pub fn is_stream_retryable(err: &LlmError) -> bool {
-    matches!(
-        err,
+    match err {
         LlmError::RateLimit { .. }
-            | LlmError::Server { .. }
-            | LlmError::Connection { .. }
-            | LlmError::Deadline(_)
-            | LlmError::ProviderTimeout { .. }
-    )
+        | LlmError::Server { .. }
+        | LlmError::Connection { .. }
+        | LlmError::ProviderTimeout { .. } => true,
+        LlmError::Deadline(deadline) => matches!(
+            deadline.kind,
+            DeadlineKind::Connect | DeadlineKind::FirstResponse | DeadlineKind::StreamIdle
+        ),
+        LlmError::Auth { .. }
+        | LlmError::InvalidResponse { .. }
+        | LlmError::ModelNotFound { .. }
+        | LlmError::Cancelled
+        | LlmError::Config { .. }
+        | LlmError::Unknown { .. } => false,
+    }
+}
+
+/// Classify one failed attempt against the observed stream progress.
+///
+/// `PartialOutput` always surfaces the failure: the provider retry wrapper must
+/// never restart a call whose output was already delivered to the caller.
+pub fn retry_action(error: &LlmError, progress: StreamProgress) -> RetryAction {
+    match progress {
+        StreamProgress::PartialOutput => RetryAction::Surface,
+        StreamProgress::NoOutput if is_stream_retryable(error) => RetryAction::Retry,
+        StreamProgress::NoOutput => RetryAction::Surface,
+    }
 }
 
 fn extract_retry_after(err: &LlmError) -> Option<Duration> {
@@ -118,11 +164,8 @@ fn retry_after_exceeds_max_pause(err: &LlmError) -> bool {
     extract_retry_after(err).is_some_and(|d| d.as_secs_f64() > LlmRateLimiter::MAX_PAUSE_SECONDS)
 }
 
-fn retry_budget_remaining(policy: &RetryPolicy, started_at: Instant) -> bool {
-    match policy.max_total_time {
-        Some(max_total) => started_at.elapsed() < max_total,
-        None => true,
-    }
+fn retry_budget_remaining(budget: Option<Duration>, elapsed: Duration) -> bool {
+    budget.is_none_or(|limit| elapsed < limit)
 }
 
 pub fn is_content_event(event: &AgentEvent) -> bool {
@@ -157,12 +200,17 @@ pub enum RetryStreamState {
 
 pub struct RetryStream {
     pub state: RetryStreamState,
-    pub saw_content: bool,
+    pub progress: StreamProgress,
     pub saw_start: bool,
     pub saw_model_started: bool,
-    pub started_at: Instant,
+    /// Set on the first poll. Creation and any delay before the consumer's
+    /// first poll must not consume the per-Agent retry budget.
+    pub started_at: Option<Instant>,
     pub idle_timeout: Duration,
+    /// Lazily created on the first poll because `Sleep` starts counting at
+    /// construction.
     pub deadline: Option<Pin<Box<Sleep>>>,
+    pub budget: Option<Duration>,
 }
 
 impl Stream for RetryStream {
@@ -170,25 +218,33 @@ impl Stream for RetryStream {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
+
+        if this.started_at.is_none() {
+            this.started_at = Some(Instant::now());
+            this.deadline = this.budget.map(|limit| Box::pin(tokio::time::sleep(limit)));
+        }
+
         loop {
             if let Some(deadline) = &mut this.deadline {
                 if deadline.as_mut().poll(cx).is_ready() {
                     let state = std::mem::replace(&mut this.state, RetryStreamState::Done);
                     return Poll::Ready(match state {
+                        // Budget exhausted during backoff: surface the last
+                        // concrete provider failure instead of a synthetic
+                        // deadline.
                         RetryStreamState::Sleeping { last_error, .. } => Some(*last_error),
-                        RetryStreamState::Streaming { inner, policy, .. } => {
-                            // Mechanical adaptation: this used to be
-                            // the legacy retry-deadline error. feat-10 owns the typed
-                            // Retry Budget policy; keep the same terminal
-                            // position and classification for now.
+                        RetryStreamState::Streaming { inner, .. } => {
                             Some(Err(LlmError::Deadline(DeadlineExceeded {
                                 model: ModelIdentity {
                                     provider_id: String::new(),
                                     model_id: inner.model_info().id.clone(),
                                 },
                                 kind: DeadlineKind::RetryBudget,
-                                limit: policy.max_total_time.expect("retry deadline duration"),
-                                elapsed: this.started_at.elapsed(),
+                                limit: this.budget.unwrap_or_default(),
+                                elapsed: this
+                                    .started_at
+                                    .map(|started_at| started_at.elapsed())
+                                    .unwrap_or_default(),
                                 attempt: None,
                                 request_id: None,
                             })))
@@ -206,7 +262,7 @@ impl Stream for RetryStream {
                                 retryable: true,
                                 ..
                             }
-                        ) && !this.saw_content
+                        ) && this.progress == StreamProgress::NoOutput
                         {
                             let old = std::mem::replace(&mut this.state, RetryStreamState::Done);
                             if let RetryStreamState::Streaming {
@@ -218,7 +274,12 @@ impl Stream for RetryStream {
                             } = old
                             {
                                 if attempt < policy.max_retries
-                                    && retry_budget_remaining(&policy, this.started_at)
+                                    && retry_budget_remaining(
+                                        policy.max_total_time,
+                                        this.started_at
+                                            .map(|started_at| started_at.elapsed())
+                                            .unwrap_or_default(),
+                                    )
                                 {
                                     let delay = policy.delay_for_attempt(attempt, None);
                                     warn!(
@@ -235,7 +296,7 @@ impl Stream for RetryStream {
                                         policy,
                                         attempt,
                                     };
-                                    this.saw_content = false;
+                                    this.progress = StreamProgress::NoOutput;
                                     continue;
                                 }
                             }
@@ -253,7 +314,7 @@ impl Stream for RetryStream {
                             this.saw_model_started = true;
                         }
                         if event.is_content() {
-                            this.saw_content = true;
+                            this.progress = StreamProgress::PartialOutput;
                         }
                         if event.is_terminal() {
                             this.state = RetryStreamState::Done;
@@ -270,11 +331,15 @@ impl Stream for RetryStream {
                             ..
                         } = old
                         {
-                            if is_stream_retryable(&e)
-                                && !this.saw_content
+                            if retry_action(&e, this.progress) == RetryAction::Retry
                                 && !retry_after_exceeds_max_pause(&e)
                                 && attempt < policy.max_retries
-                                && retry_budget_remaining(&policy, this.started_at)
+                                && retry_budget_remaining(
+                                    policy.max_total_time,
+                                    this.started_at
+                                        .map(|started_at| started_at.elapsed())
+                                        .unwrap_or_default(),
+                                )
                             {
                                 let retry_after = extract_retry_after(&e);
                                 let delay = policy.delay_for_attempt(attempt, retry_after);
@@ -293,7 +358,7 @@ impl Stream for RetryStream {
                                     policy,
                                     attempt,
                                 };
-                                this.saw_content = false;
+                                this.progress = StreamProgress::NoOutput;
                                 continue;
                             }
                         }
@@ -314,9 +379,14 @@ impl Stream for RetryStream {
                                 message: "stream closed before terminal End/Error event"
                                     .to_string(),
                             };
-                            if !this.saw_content
+                            if this.progress == StreamProgress::NoOutput
                                 && attempt < policy.max_retries
-                                && retry_budget_remaining(&policy, this.started_at)
+                                && retry_budget_remaining(
+                                    policy.max_total_time,
+                                    this.started_at
+                                        .map(|started_at| started_at.elapsed())
+                                        .unwrap_or_default(),
+                                )
                             {
                                 let delay = policy.delay_for_attempt(attempt, None);
                                 warn!(
@@ -334,7 +404,7 @@ impl Stream for RetryStream {
                                     policy,
                                     attempt,
                                 };
-                                this.saw_content = false;
+                                this.progress = StreamProgress::NoOutput;
                                 continue;
                             }
                             return Poll::Ready(Some(Err(error)));
@@ -365,7 +435,7 @@ impl Stream for RetryStream {
                                 policy,
                                 attempt: attempt + 1,
                             };
-                            this.saw_content = false;
+                            this.progress = StreamProgress::NoOutput;
                             continue;
                         }
                     }
@@ -380,20 +450,19 @@ impl Stream for RetryStream {
 #[async_trait]
 impl ChatModel for RetryChatModel {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, LlmError> {
-        let start = std::time::Instant::now();
+        let budget = self.policy.max_total_time;
+        let started_at = std::time::Instant::now();
         let mut last_error = None;
 
         for attempt in 0..=self.policy.max_retries {
             if attempt > 0 {
-                if let Some(max_total) = self.policy.max_total_time {
-                    if start.elapsed() > max_total {
-                        debug!(
-                            attempt,
-                            elapsed_ms = start.elapsed().as_millis(),
-                            "retry budget exhausted"
-                        );
-                        break;
-                    }
+                if !retry_budget_remaining(budget, started_at.elapsed()) {
+                    debug!(
+                        attempt,
+                        elapsed_ms = started_at.elapsed().as_millis(),
+                        "retry budget exhausted during backoff"
+                    );
+                    break;
                 }
 
                 let retry_after = last_error.as_ref().and_then(|e: &LlmError| {
@@ -405,19 +474,47 @@ impl ChatModel for RetryChatModel {
                 });
 
                 let delay = self.policy.delay_for_attempt(attempt - 1, retry_after);
+                // Bound the backoff so it cannot outlive the per-Agent budget.
+                let sleep_for = budget.map_or(delay, |limit| {
+                    delay.min(limit.saturating_sub(started_at.elapsed()))
+                });
                 debug!(
                     attempt,
-                    delay_ms = delay.as_millis(),
+                    delay_ms = sleep_for.as_millis(),
                     "retrying non-stream request"
                 );
-                tokio::time::sleep(delay).await;
+                tokio::time::sleep(sleep_for).await;
+                if !retry_budget_remaining(budget, started_at.elapsed()) {
+                    debug!(
+                        attempt,
+                        elapsed_ms = started_at.elapsed().as_millis(),
+                        "retry budget exhausted during backoff"
+                    );
+                    break;
+                }
             }
 
-            match self.inner.chat(request.clone()).await {
+            let result = match budget {
+                Some(limit) => {
+                    let remaining = limit.saturating_sub(started_at.elapsed());
+                    match tokio::time::timeout(remaining, self.inner.chat(request.clone())).await {
+                        Ok(result) => result,
+                        Err(_) => {
+                            return Err(self.retry_budget_error(
+                                limit,
+                                started_at.elapsed(),
+                                attempt,
+                            ));
+                        }
+                    }
+                }
+                None => self.inner.chat(request.clone()).await,
+            };
+
+            match result {
                 Ok(response) => return Ok(response),
                 Err(e) => {
-                    let kind = ErrorKind::classify(&e);
-                    if !kind.is_retryable() {
+                    if retry_action(&e, StreamProgress::NoOutput) != RetryAction::Retry {
                         return Err(e);
                     }
 
@@ -425,12 +522,7 @@ impl ChatModel for RetryChatModel {
                         warn!(error = %e, "retry-after exceeds cap, not retrying");
                         return Err(e);
                     }
-                    warn!(
-                        attempt,
-                        error = %e,
-                        error_kind = %kind,
-                        "request failed, will retry"
-                    );
+                    warn!(attempt, error = %e, "request failed, will retry");
                     last_error = Some(e);
                 }
             }
@@ -462,15 +554,13 @@ impl ChatModel for RetryChatModel {
                 policy: self.policy.clone(),
                 attempt: 0,
             },
-            saw_content: false,
+            progress: StreamProgress::NoOutput,
             saw_start: false,
             saw_model_started: false,
-            started_at: Instant::now(),
+            started_at: None,
             idle_timeout,
-            deadline: self
-                .policy
-                .max_total_time
-                .map(|limit| Box::pin(tokio::time::sleep(limit))),
+            deadline: None,
+            budget: self.policy.max_total_time,
         })
     }
 
