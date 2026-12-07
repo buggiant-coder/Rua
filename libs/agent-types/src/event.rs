@@ -187,6 +187,20 @@ pub mod error_code {
     pub const MODEL_PROBE_TIMEOUT: &str = "model_probe_timeout";
     pub const PROVIDER_HTTP_TIMEOUT: &str = "provider_http_timeout";
     pub const AGENT_RUN_TIMEOUT: &str = "agent_run_timeout";
+
+    // Provider- and model-level failure families. These describe the *kind* of
+    // failure, never the presence or absence of a model id: a rate limit or an
+    // auth failure can happen either before a model is selected or during a
+    // specific model call.
+    pub const PROVIDER_AUTH: &str = "provider_auth";
+    pub const PROVIDER_RATE_LIMIT: &str = "provider_rate_limit";
+    pub const PROVIDER_SERVER_ERROR: &str = "provider_server_error";
+    pub const PROVIDER_CONNECTION: &str = "provider_connection";
+    pub const PROVIDER_INVALID_RESPONSE: &str = "provider_invalid_response";
+    pub const MODEL_NOT_FOUND: &str = "model_not_found";
+    pub const PROVIDER_UNKNOWN: &str = "provider_unknown";
+    pub const CONFIG_ERROR: &str = "config_error";
+    pub const CANCELLED: &str = "cancelled";
 }
 
 /// Structured metadata carried by `AgentEvent::Error` for model-call failures.
@@ -200,6 +214,11 @@ pub struct ModelCallErrorMetadata {
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_id: Option<String>,
+
+    /// Human-facing provider label, presentation data only. Never used to
+    /// compare, route, or identify a call.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
 
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deadline_kind: Option<String>,
@@ -221,6 +240,7 @@ impl ModelCallErrorMetadata {
     pub fn is_empty(&self) -> bool {
         self.provider_id.is_none()
             && self.model_id.is_none()
+            && self.display_name.is_none()
             && self.deadline_kind.is_none()
             && self.limit.is_none()
             && self.elapsed.is_none()

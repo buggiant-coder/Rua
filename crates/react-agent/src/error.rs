@@ -1,5 +1,5 @@
-use agent_types::event::{error_code, ModelCallErrorMetadata};
-use llm_multiplex::{DeadlineKind, LlmError};
+use agent_types::event::error_code;
+use llm_multiplex::LlmError;
 
 #[derive(Debug, thiserror::Error)]
 pub enum AgentError {
@@ -73,14 +73,12 @@ impl AgentError {
 
     /// Stable wire-facing error code, if this error has one.
     ///
-    /// Deadline kinds map to fixed identifiers from `agent_types::event::error_code`;
-    /// model-reported errors keep whatever code the provider assigned.
+    /// Model errors delegate to [`LlmError::code`], the single source of the
+    /// model-call error taxonomy; model-reported errors keep whatever code the
+    /// provider assigned.
     pub fn code(&self) -> Option<&str> {
         match self {
-            AgentError::Model(LlmError::Deadline(deadline)) => Some(deadline_code(deadline.kind)),
-            AgentError::Model(LlmError::ProviderTimeout { .. }) => {
-                Some(error_code::PROVIDER_HTTP_TIMEOUT)
-            }
+            AgentError::Model(error) => Some(error.code()),
             AgentError::Timeout { .. } => Some(error_code::AGENT_RUN_TIMEOUT),
             AgentError::ModelEvent(event) => event.code.as_deref(),
             _ => None,
@@ -90,24 +88,7 @@ impl AgentError {
     /// Structured metadata for the matching `code`.
     pub fn metadata(&self) -> serde_json::Value {
         match self {
-            AgentError::Model(LlmError::Deadline(deadline)) => ModelCallErrorMetadata {
-                provider_id: non_empty(&deadline.identity.provider_id),
-                model_id: model_id_metadata(deadline.identity.model_id.as_deref()),
-                deadline_kind: Some(deadline.kind.as_str().to_string()),
-                limit: Some(duration_millis(deadline.limit)),
-                elapsed: Some(duration_millis(deadline.elapsed)),
-                attempt: deadline.attempt,
-                ..Default::default()
-            }
-            .into_value(),
-            AgentError::Model(LlmError::ProviderTimeout { identity, .. }) => {
-                ModelCallErrorMetadata {
-                    provider_id: non_empty(&identity.provider_id),
-                    model_id: model_id_metadata(identity.model_id.as_deref()),
-                    ..Default::default()
-                }
-                .into_value()
-            }
+            AgentError::Model(error) => error.details_json(),
             AgentError::ModelEvent(event) => event.metadata.clone(),
             _ => serde_json::Value::Null,
         }
@@ -126,32 +107,3 @@ impl AgentError {
     }
 }
 
-fn deadline_code(kind: DeadlineKind) -> &'static str {
-    match kind {
-        DeadlineKind::Connect => error_code::MODEL_CONNECT_TIMEOUT,
-        DeadlineKind::FirstResponse => error_code::MODEL_FIRST_RESPONSE_TIMEOUT,
-        DeadlineKind::StreamIdle => error_code::MODEL_STREAM_IDLE,
-        DeadlineKind::Request => error_code::MODEL_REQUEST_TIMEOUT,
-        DeadlineKind::RetryBudget => error_code::MODEL_RETRY_BUDGET_EXCEEDED,
-        DeadlineKind::Acquire => error_code::MODEL_ACQUIRE_TIMEOUT,
-        DeadlineKind::Probe => error_code::MODEL_PROBE_TIMEOUT,
-    }
-}
-
-/// Metadata keeps the pre-`CallIdentity` shape: a missing or empty model id
-/// serialises as `None` rather than an empty string.
-fn model_id_metadata(model_id: Option<&str>) -> Option<String> {
-    model_id.and_then(non_empty)
-}
-
-fn non_empty(value: &str) -> Option<String> {
-    if value.is_empty() {
-        None
-    } else {
-        Some(value.to_string())
-    }
-}
-
-fn duration_millis(duration: std::time::Duration) -> u64 {
-    duration.as_millis().min(u128::from(u64::MAX)) as u64
-}

@@ -417,6 +417,14 @@ impl CaptureTrace {
         // Error messages may contain URLs/credentials; retain only classification.
         self.set("error_kind", stage);
         self.set("error_category", category);
+        // Identity matches `AgentEvent::Error` metadata: `provider_id` plus an
+        // optional `model_id` that is absent for provider-level operations.
+        if let Some(identity) = error.identity() {
+            self.set("provider_id", identity.provider_id.as_str());
+            if let Some(model_id) = identity.model_id.as_deref() {
+                self.set("model_id", model_id);
+            }
+        }
         self.set("retryable", error.is_retryable());
         self.finish("error");
     }

@@ -75,9 +75,6 @@ fn auth_on_a_model_call_carries_the_model_id() {
     }
     assert_eq!(err.model_id(), Some("qwen-max"));
     assert_eq!(err.provider_id(), Some("dashscope"));
-    // `provider()` stays during the unification and must agree for every
-    // identity-bearing variant.
-    assert_eq!(err.provider(), err.provider_id());
     assert_eq!(
         err.to_string(),
         "auth failed for provider dashscope/qwen-max (HTTP 401): invalid api key"
@@ -400,9 +397,6 @@ fn identity_helpers_expose_provider_and_model_fields() {
     });
 
     assert_eq!(deadline.provider_id(), Some("deepseek"));
-    // `provider()` stays for the variants still using it; for deadline
-    // variants it must agree with `provider_id()`.
-    assert_eq!(deadline.provider(), deadline.provider_id());
     assert_eq!(deadline.model_id(), Some("deepseek-chat"));
     assert_eq!(deadline.display_name(), Some("DeepSeek"));
     assert_eq!(
@@ -473,4 +467,188 @@ fn provider_auth_errors_redact_short_prefixed_keys() {
         "auth failed for provider openai-compatible (HTTP 401): bad key ***"
     );
     assert!(!format!("{err:?}").contains("sk-test-secret"));
+}
+
+#[test]
+fn every_variant_has_a_stable_family_code() {
+    let model = model_identity("dashscope", "qwen-max");
+    let provider = provider_identity("dashscope");
+
+    let cases = [
+        (
+            LlmError::from_http_status(&model, 401, "", None),
+            "provider_auth",
+        ),
+        (
+            LlmError::from_http_status(&model, 429, "", None),
+            "provider_rate_limit",
+        ),
+        (
+            LlmError::from_http_status(&model, 500, "", None),
+            "provider_server_error",
+        ),
+        (
+            LlmError::Connection {
+                identity: model.clone(),
+                message: "reset".into(),
+            },
+            "provider_connection",
+        ),
+        (
+            LlmError::InvalidResponse {
+                identity: model.clone(),
+                message: "bad json".into(),
+            },
+            "provider_invalid_response",
+        ),
+        (LlmError::model_not_found("dashscope", "qwen-max", None), "model_not_found"),
+        (
+            LlmError::ProviderTimeout {
+                identity: provider.clone(),
+                message: "408".into(),
+            },
+            "provider_http_timeout",
+        ),
+        (
+            LlmError::Unknown {
+                identity: provider.clone(),
+                message: "400".into(),
+            },
+            "provider_unknown",
+        ),
+        (
+            LlmError::Config {
+                message: "bad".into(),
+            },
+            "config_error",
+        ),
+        (LlmError::Cancelled, "cancelled"),
+    ];
+
+    for (error, expected) in cases {
+        assert_eq!(error.code(), expected, "unexpected code for {error:?}");
+    }
+
+    for kind in [
+        DeadlineKind::Connect,
+        DeadlineKind::FirstResponse,
+        DeadlineKind::StreamIdle,
+        DeadlineKind::Request,
+        DeadlineKind::RetryBudget,
+        DeadlineKind::Acquire,
+        DeadlineKind::Probe,
+    ] {
+        let deadline = LlmError::Deadline(DeadlineExceeded {
+            identity: model.clone(),
+            kind,
+            limit: Duration::from_secs(1),
+            elapsed: Duration::from_millis(1),
+            attempt: None,
+            request_id: None,
+        });
+        let expected = match kind {
+            DeadlineKind::Connect => "model_connect_timeout",
+            DeadlineKind::FirstResponse => "model_first_response_timeout",
+            DeadlineKind::StreamIdle => "model_stream_idle",
+            DeadlineKind::Request => "model_request_timeout",
+            DeadlineKind::RetryBudget => "model_retry_budget_exceeded",
+            DeadlineKind::Acquire => "model_acquire_timeout",
+            DeadlineKind::Probe => "model_probe_timeout",
+        };
+        assert_eq!(deadline.code(), expected);
+    }
+}
+
+#[test]
+fn rate_limit_metadata_is_flat_and_carries_retry_after() {
+    let with_model = LlmError::from_http_status(
+        &CallIdentity::new(
+            "dashscope",
+            Some("qwen-max".into()),
+            Some("DashScope".into()),
+        ),
+        429,
+        r#"{"error":{"message":"too many requests"}}"#,
+        Some("5"),
+    );
+
+    let details = with_model.details_json();
+    assert_eq!(details["provider_id"], "dashscope");
+    assert_eq!(details["model_id"], "qwen-max");
+    assert_eq!(details["display_name"], "DashScope");
+    assert_eq!(details["retry_after_ms"], 5_000);
+    assert!(details.get("identity").is_none());
+
+    let provider_level = LlmError::from_http_status(
+        &CallIdentity::new("dashscope", None, Some("DashScope".into())),
+        429,
+        "",
+        None,
+    );
+    let details = provider_level.details_json();
+    assert_eq!(details["provider_id"], "dashscope");
+    assert_eq!(details["display_name"], "DashScope");
+    assert!(
+        details.get("model_id").is_none(),
+        "provider-level rate limits must not fabricate a model id: {details:?}"
+    );
+    assert!(details.get("retry_after_ms").is_none());
+}
+
+#[test]
+fn auth_and_server_metadata_carry_status() {
+    let auth = LlmError::from_http_status(
+        &model_identity("dashscope", "qwen-max"),
+        403,
+        r#"{"error":{"message":"forbidden"}}"#,
+        None,
+    );
+    assert_eq!(auth.code(), "provider_auth");
+    assert_eq!(auth.details_json()["status"], 403);
+
+    let server = LlmError::from_http_status(
+        &model_identity("dashscope", "qwen-max"),
+        502,
+        r#"{"error":{"message":"bad gateway"}}"#,
+        None,
+    );
+    assert_eq!(server.code(), "provider_server_error");
+    assert_eq!(server.details_json()["status"], 502);
+}
+
+#[test]
+fn config_and_cancelled_have_no_metadata() {
+    for error in [
+        LlmError::Config {
+            message: "bad config".into(),
+        },
+        LlmError::Cancelled,
+    ] {
+        assert_eq!(error.details_json(), serde_json::Value::Null);
+    }
+}
+
+#[test]
+fn deadline_metadata_keeps_its_adr_0064_shape() {
+    let error = LlmError::Deadline(DeadlineExceeded {
+        identity: CallIdentity::new(
+            "deepseek",
+            Some("deepseek-chat".into()),
+            Some("DeepSeek".into()),
+        ),
+        kind: DeadlineKind::Connect,
+        limit: Duration::from_secs(10),
+        elapsed: Duration::from_millis(10_250),
+        attempt: Some(2),
+        request_id: Some("req-1".into()),
+    });
+
+    let details = error.details_json();
+    assert_eq!(details["provider_id"], "deepseek");
+    assert_eq!(details["model_id"], "deepseek-chat");
+    assert_eq!(details["display_name"], "DeepSeek");
+    assert_eq!(details["deadline_kind"], "connect");
+    assert_eq!(details["limit"], 10_000);
+    assert_eq!(details["elapsed"], 10_250);
+    assert_eq!(details["attempt"], 2);
 }
