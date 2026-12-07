@@ -19,6 +19,10 @@ use rua_server::AppState;
 use rua_sync::device_list::{DeviceEntry, DeviceList};
 use rua_sync::identity::DeviceIdentity;
 
+#[allow(clippy::duplicate_mod)]
+#[path = "../support/sync_network.rs"]
+mod sync_network;
+
 #[derive(Debug)]
 struct EchoDeviceSessionHandler;
 
@@ -43,12 +47,7 @@ fn build_app() -> (Router, TempDir, AppState) {
 fn build_sync_enabled_app() -> (Router, TempDir, AppState) {
     let tmp = TempDir::new().expect("tempdir");
     std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed dir");
-    let sync_dir = tmp.path().join("sync");
-    std::fs::create_dir_all(&sync_dir).expect("sync dir");
-    std::fs::write(sync_dir.join("enabled"), "true").expect("write flag");
-    rua_sync::identity::NetworkSecret::generate()
-        .save(&sync_dir)
-        .expect("network secret");
+    sync_network::enable_sync(tmp.path());
 
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
     assert!(
@@ -162,40 +161,20 @@ async fn attach_remote_prompt_peer(
         .expect("local SyncNode");
 
     // The pairing flow in this feat still transfers only the namespace secret,
-    // so the fixture shares the host's paired state explicitly: the epoch chain
-    // and Device List that admit the host in both directions, the device group
-    // credential, and the Content Key ring (including the seat the new epoch
-    // sealed for the remote Device).
-    let local_store =
-        rua_sync::control_store::SyncControlStore::from_sync_dir(state.rua_root.join("sync"));
-    let remote_store = rua_sync::control_store::SyncControlStore::from_sync_dir(remote_dir.path());
-    remote_store
-        .write_content_key_ring(
-            &local_store
-                .ensure_content_key_ring()
-                .expect("local content key ring"),
-        )
-        .expect("share content key ring");
-    remote_store
-        .write_epoch_chain(
-            &local_store
-                .read_epoch_chain()
-                .expect("read chain")
-                .expect("chain"),
-        )
-        .expect("share epoch chain");
-    if let Some(group) = local_store.read_device_group().expect("read device group") {
-        remote_store
-            .write_device_group(&group)
-            .expect("share device group");
-    }
-    remote_store
-        .write_device_list(
-            &local_store
-                .read_device_list()
-                .expect("read paired Device List"),
-        )
-        .expect("share paired Device List");
+    // so the fixture shares the host's paired trust state explicitly: the
+    // epoch chain, Device Group, Content Key ring, and the full Device List
+    // that admits both Devices.
+    let paired_device_list = rua_sync::control_store::SyncControlStore::from_data_dir(
+        &state.rua_root,
+    )
+    .read_device_list()
+    .expect("read paired Device List");
+    sync_network::share_network_state_with_peer(
+        &state.rua_root,
+        remote_dir.path(),
+        &remote_device,
+        &paired_device_list,
+    );
     let remote_node = rua_sync::endpoint::SyncNode::bind(
         remote_dir.path(),
         network.namespace_secret(),
@@ -1252,16 +1231,6 @@ async fn remove_device_publishes_device_list_tombstone() {
 /// Give an already-seeded Device List a device group whose active epoch lists
 /// exactly those rows (plus the local Device).
 fn seed_group_from_device_list(state: &AppState, password: &str) -> ed25519_dalek::SigningKey {
-    use rua_sync::crypto::ContentKey;
-    use rua_sync::device_group_credential::validate_new_credential_with_salt;
-    use rua_sync::network_epoch::{
-        seal_content_key_for_member, ContentKeyRing, EpochChain, EpochMember, EpochSigner,
-        NetworkEpochManifest,
-    };
-
-    let sync_dir = state.rua_root.join("sync");
-    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
-    let device_list = store.read_device_list().expect("read seeded device list");
     let local_device = state
         .sync_device
         .read()
@@ -1269,72 +1238,12 @@ fn seed_group_from_device_list(state: &AppState, password: &str) -> ed25519_dale
         .as_ref()
         .expect("local device")
         .clone();
-    let local_id = local_device.device_id_short();
-    let mut members = vec![EpochMember::from_identity(&local_device)];
-    for entry in &device_list.devices {
-        if entry.device_id == local_id {
-            continue;
-        }
-        // The epoch only needs a non-empty X25519 key to seal a grant; the test
-        // never opens this Device's grant.
-        let mut x25519 = [0u8; 32];
-        x25519[..8].copy_from_slice(&entry.device_id);
-        x25519[8..].copy_from_slice(&entry.public_key[..24]);
-        if x25519 == [0u8; 32] {
-            x25519 = [1u8; 32];
-        }
-        members.push(EpochMember::new(entry.device_id, entry.public_key, x25519));
-    }
-
-    let validated =
-        validate_new_credential_with_salt("Test Group", password, password, cheap_kdf(), [4u8; 16])
-            .expect("valid credential");
-    let mut root = NetworkEpochManifest::root(
-        members[0].clone(),
-        validated.recovery_public_key(),
-        hex::encode(validated.salt),
-        validated.kdf,
-    );
-    root.sign(EpochSigner::Device(local_id), &local_device.signing_key())
-        .expect("sign root");
-    root.sign(EpochSigner::Recovery, &validated.recovery_signing_key)
-        .expect("sign root recovery");
-    let mut chain = EpochChain::new(root);
-    let mut ring = ContentKeyRing::generate_root();
-    if members.len() > 1 {
-        let mut next = chain
-            .active()
-            .expect("root")
-            .next(members)
-            .expect("epoch 2");
-        let key = ContentKey::generate();
-        let grants = next
-            .members
-            .clone()
-            .iter()
-            .map(|member| {
-                seal_content_key_for_member(&key, next.epoch, member, &local_device.x25519_secret())
-                    .expect("seal grant")
-            })
-            .collect();
-        next = next.with_grants(grants);
-        next.sign(EpochSigner::Device(local_id), &local_device.signing_key())
-            .expect("sign epoch");
-        next.sign(EpochSigner::Recovery, &validated.recovery_signing_key)
-            .expect("sign epoch recovery");
-        let epoch = next.epoch;
-        chain.push(next).expect("append epoch");
-        ring.advance(epoch, key).expect("advance ring");
-    }
-    store
-        .write_device_group(&validated.metadata(1))
-        .expect("write group");
-    store.write_epoch_chain(&chain).expect("write chain");
-    store.write_content_key_ring(&ring).expect("write ring");
-    if let Some(key) = ring.active_sync_key() {
+    let network =
+        sync_network::seed_sync_network_from_device_list(&state.rua_root, &local_device, password);
+    if let Some(key) = network.content_key_ring.active_sync_key() {
         *state.sync_key_cell.write().unwrap() = Some(key);
     }
-    validated.recovery_signing_key
+    network.recovery_signing_key
 }
 
 fn sample_device(id_byte: u8, friendly_name: &str) -> DeviceEntry {
@@ -1411,11 +1320,6 @@ fn seed_device_list(root: &std::path::Path, devices: Vec<DeviceEntry>) {
 ///
 /// Presence derives eligibility only from the active epoch member table.
 fn seed_epoch_members_from_device_list(state: &AppState) {
-    use rua_sync::network_epoch::{EpochChain, EpochMember, EpochSigner, NetworkEpochManifest};
-
-    let sync_dir = state.rua_root.join("sync");
-    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
-    let device_list = store.read_device_list().expect("read seeded device list");
     let local_device = state
         .sync_device
         .read()
@@ -1423,49 +1327,11 @@ fn seed_epoch_members_from_device_list(state: &AppState) {
         .as_ref()
         .expect("local device")
         .clone();
-    let local_id = local_device.device_id_short();
-    let mut members = vec![EpochMember::from_identity(&local_device)];
-    for entry in &device_list.devices {
-        if entry.device_id == local_id {
-            continue;
-        }
-        // Presence only needs a non-empty X25519 key; the tests never open a
-        // sealed Content Key grant.
-        let mut x25519 = [0u8; 32];
-        x25519[..8].copy_from_slice(&entry.device_id);
-        x25519[8..].copy_from_slice(&entry.public_key[..24]);
-        if x25519 == [0u8; 32] {
-            x25519 = [1u8; 32];
-        }
-        members.push(EpochMember::new(entry.device_id, entry.public_key, x25519));
-    }
-
-    let recovery = ed25519_dalek::SigningKey::from_bytes(&[9u8; 32]);
-    let mut root = NetworkEpochManifest::root(
-        members[0].clone(),
-        *recovery.verifying_key().as_bytes(),
-        hex::encode([7u8; 16]),
-        cheap_kdf(),
+    sync_network::seed_sync_network_from_device_list(
+        &state.rua_root,
+        &local_device,
+        TEST_GROUP_PASSWORD,
     );
-    root.sign(EpochSigner::Device(local_id), &local_device.signing_key())
-        .expect("sign root");
-    root.sign(EpochSigner::Recovery, &recovery)
-        .expect("sign root recovery");
-    let mut chain = EpochChain::new(root);
-    if members.len() > 1 {
-        let mut next = chain
-            .active()
-            .expect("root")
-            .next(members)
-            .expect("next epoch");
-        next.sign(EpochSigner::Device(local_id), &local_device.signing_key())
-            .expect("sign epoch");
-        next.sign(EpochSigner::Recovery, &recovery)
-            .expect("sign epoch recovery");
-        chain.push(next).expect("append epoch");
-    }
-    chain.verify().expect("valid root chain");
-    store.write_epoch_chain(&chain).expect("write chain");
 }
 
 fn read_device_list(root: &std::path::Path) -> DeviceList {
@@ -1856,26 +1722,6 @@ async fn member_removal_releases_presence_demand_and_status_drops_legacy_field()
 
 const TEST_GROUP_PASSWORD: &str = "correct horse battery staple removal";
 
-fn cheap_kdf() -> rua_sync::device_group_credential::Argon2KdfParams {
-    rua_sync::device_group_credential::Argon2KdfParams {
-        m_cost_kib: 8,
-        t_cost: 1,
-        p_cost: 1,
-    }
-}
-
-fn device_entry_for(identity: &DeviceIdentity) -> DeviceEntry {
-    DeviceEntry {
-        device_id: identity.device_id_short(),
-        public_key: *identity.public_key().as_bytes(),
-        label: "test".to_string(),
-        friendly_name: hex::encode(identity.device_id_short()),
-        added_at_ms: 1_000,
-        last_seen_ms: 1_000,
-        direct_addrs: Vec::new(),
-    }
-}
-
 /// Give the local Device a real device group credential plus one epoch per peer.
 ///
 /// Joining reuses `authorize_member_join`, so the fixture exercises the same
@@ -1885,17 +1731,6 @@ fn seed_credentialed_group(
     peers: &[&DeviceIdentity],
     password: &str,
 ) -> ed25519_dalek::SigningKey {
-    use rua_sync::device_group_credential::validate_new_credential_with_salt;
-    use rua_sync::network_epoch::{
-        ContentKeyRing, EpochChain, EpochMember, EpochSigner, NetworkEpochManifest,
-    };
-
-    let sync_dir = state.rua_root.join("sync");
-    std::fs::create_dir_all(&sync_dir).expect("sync dir");
-    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
-    let validated =
-        validate_new_credential_with_salt("Test Group", password, password, cheap_kdf(), [3u8; 16])
-            .expect("valid credential");
     let local_device = state
         .sync_device
         .read()
@@ -1903,54 +1738,16 @@ fn seed_credentialed_group(
         .as_ref()
         .expect("local device")
         .clone();
-
-    let mut manifest = NetworkEpochManifest::root(
-        EpochMember::from_identity(&local_device),
-        validated.recovery_public_key(),
-        hex::encode(validated.salt),
-        validated.kdf,
+    let network = sync_network::seed_sync_network_with_pairing(
+        &state.rua_root,
+        &local_device,
+        peers,
+        password,
     );
-    manifest
-        .sign(
-            EpochSigner::Device(local_device.device_id_short()),
-            &local_device.signing_key(),
-        )
-        .expect("sign root");
-    manifest
-        .sign(EpochSigner::Recovery, &validated.recovery_signing_key)
-        .expect("sign root recovery");
-    let chain = EpochChain::new(manifest);
-    chain.verify().expect("root chain verifies");
-    store.write_device_group(&validated.metadata(1)).ok();
-    store.write_epoch_chain(&chain).expect("write chain");
-    store
-        .write_content_key_ring(&ContentKeyRing::generate_root())
-        .expect("write ring");
-
-    let mut device_list = DeviceList::new();
-    device_list.add_device(device_entry_for(&local_device));
-    for peer in peers {
-        device_list.add_device(device_entry_for(peer));
-    }
-    store.write_device_list(&device_list).expect("write list");
-
-    for peer in peers {
-        let epoch_state = rua_sync::pairing_orchestrator::authorize_member_join(
-            &sync_dir,
-            &local_device,
-            password,
-            &device_entry_for(peer),
-            *peer.x25519_public_key().as_bytes(),
-        )
-        .expect("peer joins through a sealed grant");
-        rua_sync::pairing_orchestrator::persist_epoch_state(&sync_dir, &epoch_state)
-            .expect("persist joined epoch");
-    }
-
-    if let Some(key) = store.read_active_sync_key().expect("active sync key") {
+    if let Some(key) = network.content_key_ring.active_sync_key() {
         *state.sync_key_cell.write().unwrap() = Some(key);
     }
-    validated.recovery_signing_key
+    network.recovery_signing_key
 }
 
 async fn remove_device_request(
@@ -2292,24 +2089,14 @@ async fn removed_device_disables_sync_but_keeps_domain_data() {
     let (app, tmp, owner) = build_sync_enabled_app();
     let removed = DeviceIdentity::generate();
     seed_credentialed_group(&owner, &[&removed], TEST_GROUP_PASSWORD);
-    let network = owner
-        .sync_network_secret
-        .read()
-        .unwrap()
-        .as_ref()
-        .expect("network secret")
-        .to_bytes();
     let store = rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"));
     let old_chain = store
         .read_epoch_chain()
         .expect("read chain")
         .expect("chain");
-    let old_ring = store
-        .read_content_key_ring()
-        .expect("read ring")
-        .expect("ring");
 
-    // Give the removed Device its own AppState on the same network.
+    // Give the removed Device its own AppState on the same network, seeded
+    // with the pre-rotation trust state it has not yet replaced.
     let removed_tmp = TempDir::new().expect("removed tempdir");
     std::fs::create_dir_all(removed_tmp.path().join("agents/default")).expect("seed dir");
     std::fs::create_dir_all(removed_tmp.path().join("prompt_library")).expect("domain data dir");
@@ -2319,36 +2106,8 @@ async fn removed_device_disables_sync_but_keeps_domain_data() {
     )
     .expect("write domain data");
     let removed_sync_dir = removed_tmp.path().join("sync");
-    std::fs::create_dir_all(&removed_sync_dir).expect("removed sync dir");
-    std::fs::write(removed_sync_dir.join("enabled"), "true").expect("enabled");
-    rua_sync::identity::NetworkSecret::from_bytes(&network)
-        .save(&removed_sync_dir)
-        .expect("save network secret");
-    std::fs::write(
-        removed_tmp.path().join("device_identity.json"),
-        serde_json::to_vec_pretty(&removed).expect("serialize removed identity"),
-    )
-    .expect("write removed identity");
+    sync_network::copy_network_state(tmp.path(), removed_tmp.path(), &removed);
     let removed_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&removed_sync_dir);
-    removed_store
-        .write_device_group(
-            &store
-                .read_device_group()
-                .expect("read group")
-                .expect("group"),
-        )
-        .expect("write removed group");
-    removed_store
-        .write_epoch_chain(&old_chain)
-        .expect("write removed chain");
-    removed_store
-        .write_content_key_ring(&old_ring)
-        .expect("write removed ring");
-    let mut removed_list = DeviceList::new();
-    removed_list.add_device(device_entry_for(&removed));
-    removed_store
-        .write_device_list(&removed_list)
-        .expect("write removed list");
 
     // Rotate on the owner and publish the new manifest.
     let resp = remove_device_request(
@@ -2476,13 +2235,6 @@ async fn inbound_epoch_adoption_rebinds_the_sync_node_to_the_rotated_epoch_key()
     let removed = DeviceIdentity::generate();
     let adopter = DeviceIdentity::generate();
     seed_credentialed_group(&owner, &[&removed, &adopter], TEST_GROUP_PASSWORD);
-    let network = owner
-        .sync_network_secret
-        .read()
-        .unwrap()
-        .as_ref()
-        .expect("network secret")
-        .to_bytes();
     let store = rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"));
     let old_chain = store
         .read_epoch_chain()
@@ -2499,36 +2251,8 @@ async fn inbound_epoch_adoption_rebinds_the_sync_node_to_the_rotated_epoch_key()
     let adopter_tmp = TempDir::new().expect("adopter tempdir");
     std::fs::create_dir_all(adopter_tmp.path().join("agents/default")).expect("seed dir");
     let adopter_sync_dir = adopter_tmp.path().join("sync");
-    std::fs::create_dir_all(&adopter_sync_dir).expect("adopter sync dir");
-    std::fs::write(adopter_sync_dir.join("enabled"), "true").expect("enabled");
-    rua_sync::identity::NetworkSecret::from_bytes(&network)
-        .save(&adopter_sync_dir)
-        .expect("save network secret");
-    std::fs::write(
-        adopter_tmp.path().join("device_identity.json"),
-        serde_json::to_vec_pretty(&adopter).expect("serialize adopter identity"),
-    )
-    .expect("write adopter identity");
+    sync_network::copy_network_state(tmp.path(), adopter_tmp.path(), &adopter);
     let adopter_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&adopter_sync_dir);
-    adopter_store
-        .write_device_group(
-            &store
-                .read_device_group()
-                .expect("read group")
-                .expect("group"),
-        )
-        .expect("write adopter group");
-    adopter_store
-        .write_epoch_chain(&old_chain)
-        .expect("write adopter chain");
-    adopter_store
-        .write_content_key_ring(&old_ring)
-        .expect("write adopter ring");
-    let mut adopter_list = DeviceList::new();
-    adopter_list.add_device(device_entry_for(&adopter));
-    adopter_store
-        .write_device_list(&adopter_list)
-        .expect("write adopter list");
 
     let adopter_state = AppState::from_tempdir(
         adopter_tmp.path().to_path_buf(),

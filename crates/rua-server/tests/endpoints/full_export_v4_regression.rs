@@ -14,9 +14,13 @@ use rua_server::sync_publication::{publish_sync_fact, PublicationStatus, SyncPub
 use rua_server::AppState;
 use rua_sync::device_list::{DeviceEntry, DeviceList};
 
+#[allow(clippy::duplicate_mod)]
+#[path = "../support/sync_network.rs"]
+mod sync_network;
+
 async fn build_sync_enabled_state() -> (AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
-    seed_sync_identity(&tmp);
+    sync_network::seed_sync_network(&[tmp.path()], sync_network::TEST_PASSWORD);
     seed_portable_state(&tmp).await;
 
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
@@ -26,34 +30,6 @@ async fn build_sync_enabled_state() -> (AppState, TempDir) {
     );
     seed_encrypted_secret_state(&state).await;
     (state, tmp)
-}
-
-fn seed_sync_identity(tmp: &TempDir) {
-    let network = rua_sync::identity::NetworkSecret::generate();
-    seed_sync_identity_with_network(tmp, &network);
-}
-
-fn seed_sync_identity_with_network(tmp: &TempDir, network: &rua_sync::identity::NetworkSecret) {
-    let sync_dir = tmp.path().join("sync");
-    std::fs::create_dir_all(&sync_dir).expect("sync dir");
-    std::fs::write(sync_dir.join("enabled"), "true").expect("sync enabled flag");
-    rua_sync::identity::NetworkSecret::from_bytes(&network.to_bytes())
-        .save(&sync_dir)
-        .expect("network secret");
-    // Pairing in production hands the epoch key to the joining Device through a
-    // sealed grant. The fixture seeds that shared ring directly so two Devices
-    // on the same network derive the same SyncKey instead of each generating a
-    // random root Content Key at bind time.
-    rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir)
-        .write_content_key_ring(&fixture_content_key_ring())
-        .expect("shared content key ring");
-}
-
-fn fixture_content_key_ring() -> rua_sync::network_epoch::ContentKeyRing {
-    rua_sync::network_epoch::ContentKeyRing::single(
-        rua_sync::network_epoch::ROOT_EPOCH,
-        rua_sync::crypto::ContentKey::from_bytes([0x82; 32]),
-    )
 }
 
 async fn seed_portable_state(tmp: &TempDir) {
@@ -740,9 +716,14 @@ struct OrdinarySyncAcceptanceReport {
 async fn ordinary_prompt_sync_acceptance_reports_canonical_visibility_latency() {
     const ITERATIONS: usize = 8;
 
-    let network = rua_sync::identity::NetworkSecret::generate();
-    let (state_a, tmp_a) = build_first_sync_state(&network, "acceptance-a").await;
-    let (state_b, tmp_b) = build_first_sync_state(&network, "acceptance-b").await;
+    let tmp_a = TempDir::new().expect("Device A tempdir");
+    let tmp_b = TempDir::new().expect("Device B tempdir");
+    let _network = sync_network::seed_sync_network(
+        &[tmp_a.path(), tmp_b.path()],
+        sync_network::TEST_PASSWORD,
+    );
+    let (state_a, tmp_a) = build_first_sync_state(tmp_a, "acceptance-a").await;
+    let (state_b, tmp_b) = build_first_sync_state(tmp_b, "acceptance-b").await;
     state_a
         .ensure_device_network_runtime()
         .await
@@ -892,9 +873,14 @@ async fn ordinary_prompt_sync_acceptance_reports_canonical_visibility_latency() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn first_sync_merges_both_frozen_views_without_republishing_remote_records() {
-    let network = rua_sync::identity::NetworkSecret::generate();
-    let (state_a, tmp_a) = build_first_sync_state(&network, "a").await;
-    let (state_b, tmp_b) = build_first_sync_state(&network, "b").await;
+    let tmp_a = TempDir::new().expect("Device A tempdir");
+    let tmp_b = TempDir::new().expect("Device B tempdir");
+    let _network = sync_network::seed_sync_network(
+        &[tmp_a.path(), tmp_b.path()],
+        sync_network::TEST_PASSWORD,
+    );
+    let (state_a, tmp_a) = build_first_sync_state(tmp_a, "a").await;
+    let (state_b, tmp_b) = build_first_sync_state(tmp_b, "b").await;
 
     state_a
         .ensure_device_network_runtime()
@@ -1006,9 +992,14 @@ async fn first_sync_merges_both_frozen_views_without_republishing_remote_records
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn first_sync_retries_until_late_peer_runtime_is_addressable() {
-    let network = rua_sync::identity::NetworkSecret::generate();
-    let (state_a, _tmp_a) = build_first_sync_state(&network, "late-a").await;
-    let (state_b, tmp_b) = build_first_sync_state(&network, "late-b").await;
+    let tmp_a = TempDir::new().expect("late Device A tempdir");
+    let tmp_b = TempDir::new().expect("late Device B tempdir");
+    let _network = sync_network::seed_sync_network(
+        &[tmp_a.path(), tmp_b.path()],
+        sync_network::TEST_PASSWORD,
+    );
+    let (state_a, _tmp_a) = build_first_sync_state(tmp_a, "late-a").await;
+    let (state_b, tmp_b) = build_first_sync_state(tmp_b, "late-b").await;
 
     state_a
         .ensure_device_network_runtime()
@@ -1101,10 +1092,19 @@ async fn first_sync_retries_until_late_peer_runtime_is_addressable() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn network_merge_exports_loser_state_captured_before_namespace_switch() {
-    let winner_network = rua_sync::identity::NetworkSecret::generate();
-    let loser_network = rua_sync::identity::NetworkSecret::generate();
-    let (winner, winner_tmp) = build_first_sync_state(&winner_network, "winner").await;
-    let (loser, loser_tmp) = build_first_sync_state(&loser_network, "loser").await;
+    let winner_tmp = TempDir::new().expect("winner tempdir");
+    let loser_tmp = TempDir::new().expect("loser tempdir");
+    // The winner network is the merge target, so it already contains both
+    // Device identities. The loser is then seeded as its own separate network
+    // and adopts the winner's trust artifacts only after the capture below.
+    let winner_network = sync_network::seed_sync_network(
+        &[winner_tmp.path(), loser_tmp.path()],
+        sync_network::TEST_PASSWORD,
+    );
+    let loser_network =
+        sync_network::seed_sync_network(&[loser_tmp.path()], sync_network::TEST_PASSWORD);
+    let (winner, winner_tmp) = build_first_sync_state(winner_tmp, "winner").await;
+    let (loser, loser_tmp) = build_first_sync_state(loser_tmp, "loser").await;
 
     winner
         .ensure_device_network_runtime()
@@ -1135,7 +1135,7 @@ async fn network_merge_exports_loser_state_captured_before_namespace_switch() {
     let frozen_loser = sync_ops::capture_full_export_v4_bootstrap_for_network(
         &loser,
         loser_node.blobs_store().clone(),
-        &winner_network,
+        &winner_network.network_secret,
     )
     .await
     .expect("capture loser state for winner network");
@@ -1144,14 +1144,24 @@ async fn network_merge_exports_loser_state_captured_before_namespace_switch() {
         .expect("loser network exists");
     assert_eq!(
         before_switch.namespace_id(),
-        loser_network.namespace_id(),
+        loser_network.network_secret.namespace_id(),
         "capturing pre-merge state must not expose a partially switched namespace"
     );
 
     loser.clear_sync_node().await;
-    rua_sync::identity::NetworkSecret::from_bytes(&winner_network.to_bytes())
-        .save(&loser.rua_root.join("sync"))
-        .expect("switch loser to winner namespace");
+    let loser_device = loser
+        .sync_device
+        .read()
+        .unwrap()
+        .as_ref()
+        .cloned()
+        .expect("loser Device");
+    sync_network::copy_network_state_with_list(
+        &winner.rua_root,
+        &loser.rua_root,
+        &loser_device,
+        &winner_network.device_list,
+    );
     loser
         .ensure_device_network_runtime()
         .await
@@ -1230,12 +1240,7 @@ async fn network_merge_exports_loser_state_captured_before_namespace_switch() {
     }
 }
 
-async fn build_first_sync_state(
-    network: &rua_sync::identity::NetworkSecret,
-    label: &str,
-) -> (AppState, TempDir) {
-    let tmp = TempDir::new().expect("First Sync tempdir");
-    seed_sync_identity_with_network(&tmp, network);
+async fn build_first_sync_state(tmp: TempDir, label: &str) -> (AppState, TempDir) {
     seed_portable_state(&tmp).await;
     let state = AppState::from_tempdir(tmp.path().to_path_buf(), rua_server::ServerProfile::Test);
 
