@@ -807,6 +807,7 @@ impl ChatModel for OpenAiResponsesChatModel {
         if request.model.is_none() {
             request.model = Some(self.model_info.id.clone());
         }
+        let model_id = request.model.clone().unwrap_or_default();
 
         let provider = self.provider();
         let (body, request_input_sha256) = provider.prepare_request(&request);
@@ -819,7 +820,9 @@ impl ChatModel for OpenAiResponsesChatModel {
         );
         let key_idx = self.key_selector.acquire();
         let transport = &self.transports[key_idx];
-        let mut result = transport.post("/responses", &body).await;
+        let mut result = transport
+            .post_with_model("/responses", &body, Some(&model_id))
+            .await;
         if has_previous_response_id {
             for delay in RESPONSES_SESSION_RETRY_DELAYS {
                 let Err(error) = &result else {
@@ -829,7 +832,9 @@ impl ChatModel for OpenAiResponsesChatModel {
                     break;
                 }
                 tokio::time::sleep(delay).await;
-                result = transport.post("/responses", &body).await;
+                result = transport
+                    .post_with_model("/responses", &body, Some(&model_id))
+                    .await;
             }
         }
         self.key_selector.release(key_idx);
@@ -845,7 +850,7 @@ impl ChatModel for OpenAiResponsesChatModel {
                 );
                 let key_idx = self.key_selector.acquire();
                 let result = self.transports[key_idx]
-                    .post("/responses", &fallback_body)
+                    .post_with_model("/responses", &fallback_body, Some(&model_id))
                     .await;
                 self.key_selector.release(key_idx);
                 result?

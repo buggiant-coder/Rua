@@ -651,6 +651,7 @@ impl ChatModel for AnthropicChatModel {
         if request.model.is_none() {
             request.model = Some(self.model_info.id.clone());
         }
+        let model_id = request.model.clone().unwrap_or_default();
 
         let provider = AnthropicProvider {
             config: self.config.clone(),
@@ -672,7 +673,10 @@ impl ChatModel for AnthropicChatModel {
             "/v1/messages",
             &body,
         );
-        let response_text = self.transport.post("/v1/messages", &body).await?;
+        let response_text = self
+            .transport
+            .post_with_model("/v1/messages", &body, Some(&model_id))
+            .await?;
 
         let value: serde_json::Value =
             serde_json::from_str(&response_text).map_err(|e| LlmError::InvalidResponse {

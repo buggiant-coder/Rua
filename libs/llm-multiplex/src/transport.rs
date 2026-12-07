@@ -53,6 +53,11 @@ fn map_request_error(
     }
 }
 
+/// Default bound for one non-stream request, from sending through reading the
+/// complete response body. Mirrors
+/// `RootConfig.llm_transport.non_stream_timeout_secs` (`0` disables).
+pub const DEFAULT_NON_STREAM_TIMEOUT_SECS: u64 = 120;
+
 #[derive(Debug, Clone)]
 pub struct TransportConfig {
     pub base_url: String,
@@ -70,6 +75,13 @@ pub struct TransportConfig {
     /// the connect deadline explicitly.
     pub connect_timeout: Option<Duration>,
 
+    /// Bound for one non-stream request: send plus complete body read.
+    ///
+    /// `None` disables the deadline. This mirrors
+    /// `RootConfig.llm_transport.non_stream_timeout_secs` where `0` disables
+    /// it; streaming calls must never read this field.
+    pub non_stream_timeout: Option<Duration>,
+
     /// Identity reported on typed transport deadlines.
     pub model: ModelIdentity,
 
@@ -85,6 +97,7 @@ impl TransportConfig {
             headers: HeaderMap::new(),
             timeout: Duration::from_secs(60),
             connect_timeout: Some(Duration::from_secs(10)),
+            non_stream_timeout: Some(Duration::from_secs(DEFAULT_NON_STREAM_TIMEOUT_SECS)),
             model: ModelIdentity {
                 provider_id: provider_id.clone(),
                 model_id: String::new(),
@@ -101,6 +114,24 @@ impl TransportConfig {
     /// Explicitly disable the connect deadline (`connect_timeout_secs = 0`).
     pub fn without_connect_timeout(mut self) -> Self {
         self.connect_timeout = None;
+        self
+    }
+
+    pub fn with_non_stream_timeout(mut self, timeout: Duration) -> Self {
+        self.non_stream_timeout = Some(timeout);
+        self
+    }
+
+    /// Configure from `RootConfig.llm_transport.non_stream_timeout_secs`.
+    /// Zero explicitly disables the request deadline.
+    pub fn with_non_stream_timeout_secs(mut self, secs: u64) -> Self {
+        self.non_stream_timeout = (secs > 0).then(|| Duration::from_secs(secs));
+        self
+    }
+
+    /// Explicitly disable the non-stream request deadline.
+    pub fn without_non_stream_timeout(mut self) -> Self {
+        self.non_stream_timeout = None;
         self
     }
 
@@ -281,6 +312,56 @@ impl HttpTransport {
     }
 
     pub async fn post(&self, path: &str, body: &serde_json::Value) -> Result<String, LlmError> {
+        self.post_with_model(path, body, None).await
+    }
+
+    /// Non-stream request that knows the concrete model being called.
+    ///
+    /// The non-stream request deadline covers the whole exchange: sending the
+    /// request and reading the complete response body. Streaming calls never
+    /// pass through here; they are bounded by First-Response and Stream Idle.
+    pub async fn post_with_model(
+        &self,
+        path: &str,
+        body: &serde_json::Value,
+        model_id: Option<&str>,
+    ) -> Result<String, LlmError> {
+        let started_at = tokio::time::Instant::now();
+        let result = match self.config.non_stream_timeout {
+            Some(limit) => match tokio::time::timeout(limit, self.post_once(path, body)).await {
+                Ok(result) => result,
+                Err(_) => {
+                    let mut model = self.config.model.clone();
+                    if let Some(model_id) = model_id {
+                        model.model_id = model_id.to_string();
+                    }
+                    Err(LlmError::Deadline(DeadlineExceeded {
+                        model,
+                        kind: DeadlineKind::Request,
+                        limit,
+                        elapsed: started_at.elapsed(),
+                        attempt: None,
+                        request_id: None,
+                    }))
+                }
+            },
+            None => self.post_once(path, body).await,
+        };
+
+        result.map_err(|error| match error {
+            // HTTP 408 is an observation about the remote provider. Give it the
+            // concrete request model instead of a synthesized local deadline.
+            LlmError::ProviderTimeout { mut model, message } => {
+                if let Some(model_id) = model_id {
+                    model.model_id = model_id.to_string();
+                }
+                LlmError::ProviderTimeout { model, message }
+            }
+            other => other,
+        })
+    }
+
+    async fn post_once(&self, path: &str, body: &serde_json::Value) -> Result<String, LlmError> {
         let url = format!("{}{}", self.config.base_url, path);
         debug!(provider = %self.config.provider_name, path, "POST request");
 

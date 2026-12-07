@@ -276,6 +276,7 @@ struct OllamaChatModel {
 impl ChatModel for OllamaChatModel {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, LlmError> {
         let model = request.model.as_deref().unwrap_or(&self.model_info.id);
+        let model_id = model.to_string();
         let provider = OllamaProvider {
             config: self.config.clone(),
             transport: self.transport.clone(),
@@ -296,7 +297,10 @@ impl ChatModel for OllamaChatModel {
             "/api/chat",
             &body,
         );
-        let response_text = self.transport.post("/api/chat", &body).await?;
+        let response_text = self
+            .transport
+            .post_with_model("/api/chat", &body, Some(&model_id))
+            .await?;
 
         let value: serde_json::Value =
             serde_json::from_str(&response_text).map_err(|e| LlmError::InvalidResponse {
