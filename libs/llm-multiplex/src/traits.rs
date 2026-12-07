@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use agent_types::{AgentEvent, ChatRequest, ChatResponse};
 
-use crate::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
+use crate::error::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 
 pub type EventStream = Pin<Box<dyn Stream<Item = Result<AgentEvent, LlmError>> + Send>>;
 
@@ -102,12 +102,14 @@ pub trait ChatModel: Send + Sync {
                         Err(_) => {
                             drop(stream);
                             yield Err(LlmError::Deadline(DeadlineExceeded {
-                                model: ModelIdentity {
+                                identity: CallIdentity {
                                     // The trait has model-local info only; the
-                                    // provider-scoped owner fills this in when
-                                    // the stream-idle deadline is enforced there.
+                                    // provider-scoped owner fills the provider
+                                    // in when the stream-idle deadline is
+                                    // enforced there. The model is known here.
                                     provider_id: String::new(),
-                                    model_id: model,
+                                    model_id: Some(model),
+                                    display_name: None,
                                 },
                                 kind: DeadlineKind::StreamIdle,
                                 limit: idle_timeout,

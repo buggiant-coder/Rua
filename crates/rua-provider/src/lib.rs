@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+// `llm_multiplex::LlmError` is returned by value across this crate's public
+// provider API; its size is set by the ADR-0064 call-identity payload, and
+// boxing it here would change those signatures without changing behaviour.
+#![allow(clippy::result_large_err)]
 
 mod catalog;
 pub mod cells;

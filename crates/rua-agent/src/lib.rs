@@ -1,4 +1,8 @@
 #![forbid(unsafe_code)]
+// `AgentError` carries `llm_multiplex::LlmError` (and therefore the ADR-0064
+// call identity) by value; boxing it here would change the public agent error
+// surface, so the `result_large_err` size heuristic is not actionable.
+#![allow(clippy::result_large_err)]
 
 pub mod cells;
 pub mod collaboration_mode;

@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use agent_types::{ChatRequest, ModelDialogueItem, Role};
 use llm_multiplex::{
-    DeadlineKind, HttpTransport, LlmError, ModelIdentity, OpenAiCompatibleConfig,
+    CallIdentity, DeadlineKind, HttpTransport, LlmError, OpenAiCompatibleConfig,
     OpenAiCompatibleProvider, Provider, TransportConfig,
 };
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -32,10 +32,11 @@ async fn non_stream_request_deadline_covers_response_body() {
             assert_eq!(deadline.kind, DeadlineKind::Request);
             assert_eq!(deadline.limit, limit);
             assert_eq!(
-                deadline.model,
-                ModelIdentity {
+                deadline.identity,
+                CallIdentity {
                     provider_id: "fake-provider".into(),
-                    model_id: "fake-model".into(),
+                    model_id: Some("fake-model".into()),
+                    display_name: None,
                 }
             );
             assert!(
@@ -114,12 +115,13 @@ async fn provider_http_408_is_provider_timeout_with_model_identity() {
         .expect_err("HTTP 408 must be an error");
 
     match error {
-        LlmError::ProviderTimeout { model, message } => {
+        LlmError::ProviderTimeout { identity, message } => {
             assert_eq!(
-                model,
-                ModelIdentity {
+                identity,
+                CallIdentity {
                     provider_id: "fake-openai".into(),
-                    model_id: "gpt-test".into(),
+                    model_id: Some("gpt-test".into()),
+                    display_name: None,
                 }
             );
             assert_eq!(message, "upstream timed out");

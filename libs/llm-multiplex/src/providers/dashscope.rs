@@ -10,7 +10,7 @@ use agent_types::{
     TokenUsage, ToolCall, ToolChoice,
 };
 
-use crate::error::{LlmError, ModelIdentity};
+use crate::error::{CallIdentity, LlmError};
 use crate::providers::openai_compatible::{OpenAiCompatibleConfig, OpenAiCompatibleProvider};
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
 
@@ -162,10 +162,11 @@ impl ChatModel for DashScopeChatModel {
 /// provider timeout is never model-less.
 fn provider_timeout_with_model(error: LlmError, model_id: &str) -> LlmError {
     match error {
-        LlmError::ProviderTimeout { model, message } => LlmError::ProviderTimeout {
-            model: ModelIdentity {
-                provider_id: model.provider_id,
-                model_id: model_id.to_string(),
+        LlmError::ProviderTimeout { identity, message } => LlmError::ProviderTimeout {
+            identity: CallIdentity {
+                provider_id: identity.provider_id,
+                model_id: Some(model_id.to_string()),
+                display_name: identity.display_name,
             },
             message,
         },

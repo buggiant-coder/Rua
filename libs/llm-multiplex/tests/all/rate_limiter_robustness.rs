@@ -166,9 +166,38 @@ async fn acquire_timeout_reports_acquire_deadline() {
     match err {
         LlmError::Deadline(deadline) => {
             assert_eq!(deadline.kind, DeadlineKind::Acquire);
-            assert_eq!(deadline.model.model_id, "gpt-test");
+            assert_eq!(deadline.identity.model_id.as_deref(), Some("gpt-test"));
             assert_eq!(deadline.limit, Duration::from_secs(2));
             assert_eq!(deadline.elapsed, Duration::from_secs(2));
+        }
+        other => panic!("expected Acquire deadline, got {other:?}"),
+    }
+
+    limiter.release();
+}
+
+#[tokio::test(start_paused = true)]
+async fn acquire_without_model_reports_provider_level_identity() {
+    let limiter = LlmRateLimiter::new(&RateLimitConfig {
+        max_concurrent: 1,
+        max_qpm: 0,
+        pause_seconds: 0.0,
+        jitter_range: 0.0,
+        acquire_timeout: 2.0,
+    });
+    limiter.acquire().await.expect("first slot");
+
+    let err = limiter
+        .acquire()
+        .await
+        .expect_err("second acquire must time out");
+
+    match err {
+        LlmError::Deadline(deadline) => {
+            assert_eq!(deadline.kind, DeadlineKind::Acquire);
+            // `acquire()` has no model: the identity must stay model-less
+            // instead of carrying an empty placeholder id.
+            assert_eq!(deadline.identity.model_id, None);
         }
         other => panic!("expected Acquire deadline, got {other:?}"),
     }

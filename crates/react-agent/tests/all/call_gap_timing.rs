@@ -154,6 +154,7 @@ fn context(capture: &Capture, calls: Vec<ToolCall>, hook: Arc<dyn AgentHook>) ->
     )
 }
 
+#[allow(clippy::result_large_err)] // AgentError carries LlmError's call identity by value.
 async fn run(ctx: &AgentContext) -> Result<(), AgentError> {
     let (tx, mut rx) = tokio::sync::mpsc::channel(64);
     let result = run_react_loop(

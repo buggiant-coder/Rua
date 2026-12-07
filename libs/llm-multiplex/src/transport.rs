@@ -8,7 +8,7 @@ use futures::{FutureExt, Stream};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use tracing::{debug, warn};
 
-use crate::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
+use crate::error::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 
 pub(crate) mod timing;
 
@@ -19,14 +19,14 @@ pub(crate) mod timing;
 /// attempt; the configured limit is reported separately and is never used as
 /// the elapsed value.
 fn map_request_error(
-    model: &ModelIdentity,
+    identity: &CallIdentity,
     connect_timeout: Option<Duration>,
     started_at: tokio::time::Instant,
     error: reqwest::Error,
 ) -> LlmError {
     if error.is_timeout() && error.is_connect() {
         return LlmError::Deadline(DeadlineExceeded {
-            model: model.clone(),
+            identity: identity.clone(),
             kind: DeadlineKind::Connect,
             limit: connect_timeout.unwrap_or(Duration::ZERO),
             elapsed: started_at.elapsed(),
@@ -43,12 +43,12 @@ fn map_request_error(
     // mislabelling it with a configuration value.
     if error.is_timeout() || error.is_connect() || error.is_body() || transient_request_failure {
         return LlmError::Connection {
-            provider: model.provider_id.clone(),
+            provider: identity.provider_id.clone(),
             message: error.to_string(),
         };
     }
     LlmError::Unknown {
-        provider: model.provider_id.clone(),
+        provider: identity.provider_id.clone(),
         message: error.to_string(),
     }
 }
@@ -77,8 +77,8 @@ pub struct TransportConfig {
     /// it; streaming calls must never read this field.
     pub non_stream_timeout: Option<Duration>,
 
-    /// Identity reported on typed transport deadlines.
-    pub model: ModelIdentity,
+    /// Identity reported on typed transport deadlines and provider timeouts.
+    pub identity: CallIdentity,
 
     pub provider_name: String,
 }
@@ -92,10 +92,10 @@ impl TransportConfig {
             headers: HeaderMap::new(),
             connect_timeout: Some(Duration::from_secs(10)),
             non_stream_timeout: Some(Duration::from_secs(DEFAULT_NON_STREAM_TIMEOUT_SECS)),
-            model: ModelIdentity {
-                provider_id: provider_id.clone(),
-                model_id: String::new(),
-            },
+            // A transport is built before any model is selected, so the
+            // identity starts provider-level. Request-scoped callers attach the
+            // concrete model through `post_with_model`.
+            identity: CallIdentity::new(provider_id.clone(), None, None),
             provider_name: provider_id,
         }
     }
@@ -134,9 +134,10 @@ impl TransportConfig {
         provider_id: impl Into<String>,
         model_id: impl Into<String>,
     ) -> Self {
-        self.model = ModelIdentity {
+        self.identity = CallIdentity {
             provider_id: provider_id.into(),
-            model_id: model_id.into(),
+            model_id: Some(model_id.into()),
+            display_name: None,
         };
         self
     }
@@ -320,12 +321,12 @@ impl HttpTransport {
             Some(limit) => match tokio::time::timeout(limit, self.post_once(path, body)).await {
                 Ok(result) => result,
                 Err(_) => {
-                    let mut model = self.config.model.clone();
+                    let mut identity = self.config.identity.clone();
                     if let Some(model_id) = model_id {
-                        model.model_id = model_id.to_string();
+                        identity.model_id = Some(model_id.to_string());
                     }
                     Err(LlmError::Deadline(DeadlineExceeded {
-                        model,
+                        identity,
                         kind: DeadlineKind::Request,
                         limit,
                         elapsed: started_at.elapsed(),
@@ -340,11 +341,14 @@ impl HttpTransport {
         result.map_err(|error| match error {
             // HTTP 408 is an observation about the remote provider. Give it the
             // concrete request model instead of a synthesized local deadline.
-            LlmError::ProviderTimeout { mut model, message } => {
+            LlmError::ProviderTimeout {
+                mut identity,
+                message,
+            } => {
                 if let Some(model_id) = model_id {
-                    model.model_id = model_id.to_string();
+                    identity.model_id = Some(model_id.to_string());
                 }
-                LlmError::ProviderTimeout { model, message }
+                LlmError::ProviderTimeout { identity, message }
             }
             other => other,
         })
@@ -364,7 +368,7 @@ impl HttpTransport {
             .await
             .map_err(|error| {
                 map_request_error(
-                    &self.config.model,
+                    &self.config.identity,
                     self.config.connect_timeout,
                     started_at,
                     error,
@@ -424,7 +428,12 @@ impl HttpTransport {
             .json(body)
             .build()
             .map_err(|error| {
-                map_request_error(&self.config.model, None, tokio::time::Instant::now(), error)
+                map_request_error(
+                    &self.config.identity,
+                    None,
+                    tokio::time::Instant::now(),
+                    error,
+                )
             })?;
         self.send_stream_request_traced(path, request, trace).await
     }
@@ -445,7 +454,12 @@ impl HttpTransport {
             .body(body)
             .build()
             .map_err(|error| {
-                map_request_error(&self.config.model, None, tokio::time::Instant::now(), error)
+                map_request_error(
+                    &self.config.identity,
+                    None,
+                    tokio::time::Instant::now(),
+                    error,
+                )
             })?;
         trace.set("request_body_pre_serialized", true);
         self.send_stream_request_traced(path, request, trace).await
@@ -475,7 +489,7 @@ impl HttpTransport {
         let started_at = tokio::time::Instant::now();
         let response = self.execute_traced(request, trace).await.map_err(|error| {
             map_request_error(
-                &self.config.model,
+                &self.config.identity,
                 self.config.connect_timeout,
                 started_at,
                 error,
@@ -607,7 +621,7 @@ impl HttpTransport {
             .await
             .map_err(|error| {
                 map_request_error(
-                    &self.config.model,
+                    &self.config.identity,
                     self.config.connect_timeout,
                     started_at,
                     error,

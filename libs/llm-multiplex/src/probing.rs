@@ -4,7 +4,7 @@ use tracing::{debug, warn};
 
 use agent_types::{ChatRequest, ContentPart, ModelDialogueItem, Role};
 
-use crate::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
+use crate::error::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 use crate::traits::{ChatModel, ModelInfo};
 
 /// Stable wire error code reported when a multimodal probe exhausts its own
@@ -217,9 +217,10 @@ impl MultimodalProber {
             Err(_elapsed) => {
                 warn!(timeout = ?self.config.timeout, "probe timed out");
                 Err(LlmError::Deadline(DeadlineExceeded {
-                    model: ModelIdentity {
+                    identity: CallIdentity {
                         provider_id: "probe".into(),
-                        model_id: model.model_info().id.clone(),
+                        model_id: Some(model.model_info().id.clone()),
+                        display_name: None,
                     },
                     kind: DeadlineKind::Probe,
                     limit: self.config.timeout,

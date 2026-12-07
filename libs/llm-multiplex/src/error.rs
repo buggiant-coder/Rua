@@ -39,19 +39,43 @@ impl fmt::Display for DeadlineKind {
     }
 }
 
-/// Stable identity of the model call that hit a deadline.
+/// Identity of a model call, or of a provider-level operation when no model is
+/// involved.
+///
+/// `model_id: None` marks a provider-level operation — model discovery,
+/// connection checks, or a failure during connection establishment — where the
+/// call never reached a model and no model id may be fabricated.
+///
+/// `display_name` is the human-facing provider label (from
+/// [`ProviderInfo::name`](crate::ProviderInfo)); it never participates in
+/// comparison or routing. See ADR-0064 and `CONTEXT.md`
+/// ("Model call error identity").
 #[derive(Debug, Clone, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct ModelIdentity {
+pub struct CallIdentity {
     pub provider_id: String,
-    pub model_id: String,
+    pub model_id: Option<String>,
+    pub display_name: Option<String>,
 }
 
-impl fmt::Display for ModelIdentity {
+impl CallIdentity {
+    pub fn new(
+        provider_id: impl Into<String>,
+        model_id: Option<String>,
+        display_name: Option<String>,
+    ) -> Self {
+        Self {
+            provider_id: provider_id.into(),
+            model_id,
+            display_name,
+        }
+    }
+}
+
+impl fmt::Display for CallIdentity {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        if self.model_id.is_empty() {
-            f.write_str(&self.provider_id)
-        } else {
-            write!(f, "{}/{}", self.provider_id, self.model_id)
+        match &self.model_id {
+            Some(model_id) => write!(f, "{}/{}", self.provider_id, model_id),
+            None => f.write_str(&self.provider_id),
         }
     }
 }
@@ -59,7 +83,7 @@ impl fmt::Display for ModelIdentity {
 /// An explicitly owned model-call limit was reached.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct DeadlineExceeded {
-    pub model: ModelIdentity,
+    pub identity: CallIdentity,
     pub kind: DeadlineKind,
     pub limit: Duration,
     pub elapsed: Duration,
@@ -72,7 +96,7 @@ impl fmt::Display for DeadlineExceeded {
         write!(
             f,
             "model {} deadline exceeded for {} after {:?} (limit {:?})",
-            self.kind, self.model, self.elapsed, self.limit
+            self.kind, self.identity, self.elapsed, self.limit
         )
     }
 }
@@ -105,9 +129,9 @@ pub enum LlmError {
 
     /// The remote provider reported that it timed out (for example HTTP 408).
     /// This is an observation, never a synthesized local limit.
-    #[error("provider timeout for {model}: {message}")]
+    #[error("provider timeout for {identity}: {message}")]
     ProviderTimeout {
-        model: ModelIdentity,
+        identity: CallIdentity,
         message: String,
     },
 
@@ -147,8 +171,22 @@ impl LlmError {
         }
     }
 
-    pub fn provider(&self) -> Option<&str> {
+    /// Call identity carried by this error, when the error is about a specific
+    /// call. Provider-level operations that never reached a model still carry
+    /// an identity, with `model_id: None`.
+    pub fn identity(&self) -> Option<&CallIdentity> {
         match self {
+            LlmError::Deadline(deadline) => Some(&deadline.identity),
+            LlmError::ProviderTimeout { identity, .. } => Some(identity),
+            _ => None,
+        }
+    }
+
+    /// Stable provider id, when the error is attributed to one.
+    pub fn provider_id(&self) -> Option<&str> {
+        match self {
+            LlmError::Deadline(deadline) => Some(deadline.identity.provider_id.as_str()),
+            LlmError::ProviderTimeout { identity, .. } => Some(identity.provider_id.as_str()),
             LlmError::Auth { provider, .. }
             | LlmError::RateLimit { provider, .. }
             | LlmError::Server { provider, .. }
@@ -156,10 +194,26 @@ impl LlmError {
             | LlmError::InvalidResponse { provider, .. }
             | LlmError::ModelNotFound { provider, .. }
             | LlmError::Unknown { provider, .. } => Some(provider),
-            LlmError::Deadline(deadline) => Some(&deadline.model.provider_id),
-            LlmError::ProviderTimeout { model, .. } => Some(&model.provider_id),
             LlmError::Cancelled | LlmError::Config { .. } => None,
         }
+    }
+
+    /// Concrete model id, or `None` for provider-level operations.
+    pub fn model_id(&self) -> Option<&str> {
+        self.identity()
+            .and_then(|identity| identity.model_id.as_deref())
+    }
+
+    /// Human-facing provider label, when the producer knew one.
+    pub fn display_name(&self) -> Option<&str> {
+        self.identity()
+            .and_then(|identity| identity.display_name.as_deref())
+    }
+
+    /// Retained for the variants that still carry a bare `provider` string;
+    /// identical to [`LlmError::provider_id`] and removed once they migrate.
+    pub fn provider(&self) -> Option<&str> {
+        self.provider_id()
     }
 
     pub fn parse_retry_after_header(value: &str) -> Option<Duration> {
@@ -203,13 +257,12 @@ impl LlmError {
                 }
             }
             408 => LlmError::ProviderTimeout {
-                // The model id is filled in by the request-scoped caller once
-                // the HTTP status is observed (feat-9). Status classification
-                // must not fabricate a local deadline or elapsed time.
-                model: ModelIdentity {
-                    provider_id: provider.to_string(),
-                    model_id: String::new(),
-                },
+                // The model id is attached by the request-scoped caller once the
+                // HTTP status is observed (feat-9); at classification time this
+                // is a provider-level observation, so `model_id` stays `None`.
+                // Status classification must not fabricate a local deadline or
+                // elapsed time.
+                identity: CallIdentity::new(provider, None, None),
                 message: Self::safe_error_message(body),
             },
             529 => {

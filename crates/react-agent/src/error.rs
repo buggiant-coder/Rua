@@ -91,8 +91,8 @@ impl AgentError {
     pub fn metadata(&self) -> serde_json::Value {
         match self {
             AgentError::Model(LlmError::Deadline(deadline)) => ModelCallErrorMetadata {
-                provider_id: non_empty(&deadline.model.provider_id),
-                model_id: non_empty(&deadline.model.model_id),
+                provider_id: non_empty(&deadline.identity.provider_id),
+                model_id: model_id_metadata(deadline.identity.model_id.as_deref()),
                 deadline_kind: Some(deadline.kind.as_str().to_string()),
                 limit: Some(duration_millis(deadline.limit)),
                 elapsed: Some(duration_millis(deadline.elapsed)),
@@ -100,12 +100,14 @@ impl AgentError {
                 ..Default::default()
             }
             .into_value(),
-            AgentError::Model(LlmError::ProviderTimeout { model, .. }) => ModelCallErrorMetadata {
-                provider_id: non_empty(&model.provider_id),
-                model_id: non_empty(&model.model_id),
-                ..Default::default()
+            AgentError::Model(LlmError::ProviderTimeout { identity, .. }) => {
+                ModelCallErrorMetadata {
+                    provider_id: non_empty(&identity.provider_id),
+                    model_id: model_id_metadata(identity.model_id.as_deref()),
+                    ..Default::default()
+                }
+                .into_value()
             }
-            .into_value(),
             AgentError::ModelEvent(event) => event.metadata.clone(),
             _ => serde_json::Value::Null,
         }
@@ -134,6 +136,12 @@ fn deadline_code(kind: DeadlineKind) -> &'static str {
         DeadlineKind::Acquire => error_code::MODEL_ACQUIRE_TIMEOUT,
         DeadlineKind::Probe => error_code::MODEL_PROBE_TIMEOUT,
     }
+}
+
+/// Metadata keeps the pre-`CallIdentity` shape: a missing or empty model id
+/// serialises as `None` rather than an empty string.
+fn model_id_metadata(model_id: Option<&str>) -> Option<String> {
+    model_id.and_then(non_empty)
 }
 
 fn non_empty(value: &str) -> Option<String> {

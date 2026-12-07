@@ -58,9 +58,10 @@ fn llm_errors_classify_into_provider_retry_kinds() {
         ),
         (
             LlmError::Deadline(llm_multiplex::DeadlineExceeded {
-                model: llm_multiplex::ModelIdentity {
+                identity: llm_multiplex::CallIdentity {
                     provider_id: "gemini".into(),
-                    model_id: "gemini-pro".into(),
+                    model_id: Some("gemini-pro".into()),
+                    display_name: None,
                 },
                 kind: llm_multiplex::DeadlineKind::Request,
                 limit: Duration::from_secs(30),

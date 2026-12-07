@@ -7,7 +7,7 @@ use agent_types::{AgentEvent, ChatRequest, ChatResponse, FinishReason, ModelDial
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use llm_multiplex::traits::{ChatModel, EventStream, ModelInfo};
-use llm_multiplex::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
+use llm_multiplex::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 use react_agent::hooks::{NoopHook, RecordingHook};
 use react_agent::toolkit::AgentToolkit;
 use react_agent::{
@@ -189,9 +189,10 @@ impl ChatModel for DeadlineErrorModel {
     fn chat_stream(&self, _request: ChatRequest) -> EventStream {
         Box::pin(futures::stream::iter(vec![Err(LlmError::Deadline(
             DeadlineExceeded {
-                model: ModelIdentity {
+                identity: CallIdentity {
                     provider_id: "provider-x".into(),
-                    model_id: "model-y".into(),
+                    model_id: Some("model-y".into()),
+                    display_name: None,
                 },
                 kind: self.kind,
                 limit: Duration::from_secs(10),
@@ -1165,9 +1166,10 @@ async fn provider_timeout_error_uses_the_provider_http_timeout_code() {
         fn chat_stream(&self, _request: ChatRequest) -> EventStream {
             Box::pin(futures::stream::iter(vec![Err(
                 LlmError::ProviderTimeout {
-                    model: ModelIdentity {
+                    identity: CallIdentity {
                         provider_id: "provider-x".into(),
-                        model_id: "model-y".into(),
+                        model_id: Some("model-y".into()),
+                        display_name: None,
                     },
                     message: "gateway timeout".into(),
                 },
@@ -1240,7 +1242,7 @@ async fn stream_idle_deadline_bounds_the_gap_after_model_started() {
         Err(AgentError::Model(LlmError::Deadline(deadline)))
             if deadline.kind == DeadlineKind::StreamIdle
                 && deadline.limit == Duration::from_secs(1)
-                && deadline.model.model_id == "model-started-then-quiet"
+                && deadline.identity.model_id.as_deref() == Some("model-started-then-quiet")
     ));
     assert_eq!(started.elapsed(), Duration::from_secs(1));
 }

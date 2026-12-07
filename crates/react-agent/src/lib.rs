@@ -1,4 +1,9 @@
 #![forbid(unsafe_code)]
+// `AgentError::Model` wraps `llm_multiplex::LlmError` by value, and that error
+// carries the ADR-0064 call identity. Box either one here would change the
+// public agent error surface, so the `result_large_err` size heuristic is not
+// actionable in this crate.
+#![allow(clippy::result_large_err)]
 
 pub mod agent;
 pub mod config;

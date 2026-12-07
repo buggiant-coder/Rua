@@ -208,6 +208,9 @@ async fn get_transcription_providers(State(state): State<AppState>) -> Response 
     (StatusCode::OK, Json(body)).into_response()
 }
 
+// `llm_multiplex::LlmError` carries the ADR-0064 call identity by value at the
+// provider boundary; boxing it here would change the provider API surface.
+#[allow(clippy::result_large_err)]
 async fn list_voice_capable_providers(
     state: &AppState,
 ) -> Result<Vec<serde_json::Value>, llm_multiplex::LlmError> {

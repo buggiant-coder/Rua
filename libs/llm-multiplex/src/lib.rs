@@ -1,4 +1,10 @@
 #![forbid(unsafe_code)]
+// `LlmError` is the workspace-wide public model-call error: providers, the retry
+// wrappers and the HTTP boundary all return it by value. Its size is set by the
+// ADR-0064 identity payload (`CallIdentity`), and boxing it would ripple through
+// those public signatures without changing behaviour, so the `result_large_err`
+// size heuristic is not actionable here.
+#![allow(clippy::result_large_err)]
 
 pub mod capability_baseline;
 pub mod debug_capture;
@@ -15,7 +21,7 @@ pub mod traits;
 pub mod transport;
 
 pub use capability_baseline::CapabilityBaseline;
-pub use error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
+pub use error::{CallIdentity, DeadlineExceeded, DeadlineKind, LlmError};
 pub use key_selector::KeySelector;
 pub use probing::{MultimodalProber, ProbeConfig, ProbeResult};
 pub use rate_limiter::{LlmRateLimiter, RateLimitChatModel, RateLimitConfig, RateLimiterStats};
