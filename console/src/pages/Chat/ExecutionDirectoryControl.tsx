@@ -235,29 +235,39 @@ export default function ExecutionDirectoryControl({
             disabled:
               saving || Boolean(blockedReason) || editing.path?.trim() === "",
           }}
-          width={520}
+          width={460}
         >
-          <ExecutionDirectoryFields
-            devices={devices}
-            position={editing}
-            lockDevice={
-              !draft && (!onSwitchDevice || Boolean(deviceSwitchDisabled))
-            }
-            disabled={saving}
-            onChange={(next) => {
-              if (next) setEditing(next);
-              setError("");
-            }}
-            onError={(cause) => setError(extractFriendlyMessage(cause))}
-          />
-          {blockedReason ? (
-            <p role="status">{blockedReason}</p>
-          ) : (
-            deviceSwitchBlockedReason && (
-              <p role="status">{deviceSwitchBlockedReason}</p>
-            )
-          )}
-          {error && <p role="alert">{error}</p>}
+          <div className="rua-execution-location-form">
+            <ExecutionDirectoryFields
+              devices={devices}
+              position={editing}
+              lockDevice={
+                !draft && (!onSwitchDevice || Boolean(deviceSwitchDisabled))
+              }
+              disabled={saving}
+              onChange={(next) => {
+                if (next) setEditing(next);
+                setError("");
+              }}
+              onError={(cause) => setError(extractFriendlyMessage(cause))}
+            />
+            {blockedReason ? (
+              <p className="rua-execution-location-note" role="status">
+                {blockedReason}
+              </p>
+            ) : (
+              deviceSwitchBlockedReason && (
+                <p className="rua-execution-location-note" role="status">
+                  {deviceSwitchBlockedReason}
+                </p>
+              )
+            )}
+            {error && (
+              <p className="rua-execution-location-error" role="alert">
+                {error}
+              </p>
+            )}
+          </div>
         </Modal>
       )}
     </>

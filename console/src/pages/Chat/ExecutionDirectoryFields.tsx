@@ -77,35 +77,37 @@ export default function ExecutionDirectoryFields({
             </Select>
           </FormField>
           {position.path !== undefined && (
-            <DirectoryPicker
-              key={position.device_id}
-              ariaLabel={t("executionLocation.path")}
-              value={position.path}
-              disabled={disabled}
-              onChange={(path) => onChange({ ...position, path })}
-              onError={onError}
-              openLabel={t("projects.browse")}
-              closeLabel={t("projects.closeBrowser")}
-              emptyLabel={t("projects.noDirectories")}
-              placeholder="~"
-              browse={async (path) => {
-                const result = await executionDirectoryApi.browse(
-                  position.device_id,
-                  path,
-                );
-                return {
-                  path: result.path,
-                  parent: result.parent_path,
-                  roots: result.roots.map((root) => ({
-                    ...root,
-                    name: directoryRootLabel(root.name, t),
-                  })),
-                  directories: result.entries.filter(
-                    (e) => e.kind === "directory",
-                  ),
-                };
-              }}
-            />
+            <FormField label={t("executionLocation.path")}>
+              <DirectoryPicker
+                key={position.device_id}
+                ariaLabel={t("executionLocation.path")}
+                value={position.path}
+                disabled={disabled}
+                onChange={(path) => onChange({ ...position, path })}
+                onError={onError}
+                openLabel={t("projects.browse")}
+                closeLabel={t("projects.closeBrowser")}
+                emptyLabel={t("projects.noDirectories")}
+                placeholder="~"
+                browse={async (path) => {
+                  const result = await executionDirectoryApi.browse(
+                    position.device_id,
+                    path,
+                  );
+                  return {
+                    path: result.path,
+                    parent: result.parent_path,
+                    roots: result.roots.map((root) => ({
+                      ...root,
+                      name: directoryRootLabel(root.name, t),
+                    })),
+                    directories: result.entries.filter(
+                      (e) => e.kind === "directory",
+                    ),
+                  };
+                }}
+              />
+            </FormField>
           )}
         </>
       )}
