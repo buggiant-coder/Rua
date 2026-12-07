@@ -1210,6 +1210,61 @@ describe("DeviceSyncPage", () => {
     );
   });
 
+  it("shows device names instead of ids on conflict cards", async () => {
+    const now = Date.now();
+    mockListDevices.mockResolvedValue([
+      {
+        device_id: "0000000000000001",
+        public_key: "self-key",
+        friendly_name: "MacBook Pro",
+        label: "desktop",
+        added_at_ms: now,
+        last_seen_ms: now,
+        is_self: true,
+        connectivity_state: "connected",
+      },
+      {
+        device_id: "0000000000000042",
+        public_key: "phone-key",
+        friendly_name: "iPhone 15",
+        label: "android",
+        added_at_ms: now,
+        last_seen_ms: now,
+        is_self: false,
+        connectivity_state: "connected",
+      },
+    ]);
+    mockGetPending.mockResolvedValue({
+      conflicts: [
+        {
+          id: "conflict-named",
+          live_path: "chats/demo/title",
+          record_id: "record-named",
+          winner_text: "remote version",
+          loser_text: "local version",
+          created_at_ms: now,
+          domain: "chats",
+          winner_hlc: {
+            wall_ms: now,
+            counter: 0,
+            device_id: [0, 0, 0, 0, 0, 0, 0, 0x42],
+          },
+        },
+      ],
+      count: 1,
+    });
+
+    renderPage();
+
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Sync & conflicts/ }),
+    );
+
+    expect((await screen.findAllByText("iPhone 15")).length).toBeGreaterThan(0);
+    expect(await screen.findByText("MacBook Pro · 本机")).toBeInTheDocument();
+    expect(screen.queryByText(/未知设备/)).not.toBeInTheDocument();
+  });
+
   it("keeps editing and shows an error when renaming fails", async () => {
     mockListDevices.mockResolvedValue([
       {
@@ -1252,10 +1307,12 @@ describe("DeviceSyncPage", () => {
       is_self: true,
       connectivity_state: "connected",
     });
-    mockListDevices
-      .mockResolvedValueOnce([selfDevice("This Mac")])
-      .mockResolvedValueOnce([selfDevice("Renamed Mac")]);
-    mockRenameDevice.mockResolvedValue({ renamed: true });
+    let storedName = "This Mac";
+    mockListDevices.mockImplementation(async () => [selfDevice(storedName)]);
+    mockRenameDevice.mockImplementation(async (_id: string, name: string) => {
+      storedName = name;
+      return { renamed: true };
+    });
 
     renderPage();
 
@@ -1268,7 +1325,6 @@ describe("DeviceSyncPage", () => {
     expect(await screen.findByText("Renamed Mac")).toBeInTheDocument();
     expect(mockRenameDevice).toHaveBeenCalledWith("self", "Renamed Mac");
     expect(mockToast.success).toHaveBeenCalledWith("Device renamed");
-    expect(mockListDevices).toHaveBeenCalledTimes(2);
   });
 
   describe("Device group onboarding wizard", () => {

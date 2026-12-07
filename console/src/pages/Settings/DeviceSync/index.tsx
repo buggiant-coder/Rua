@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { ChevronDown, ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
@@ -6,10 +6,9 @@ import type { ReactNode } from "react";
 import {
   syncApi,
   conflictPolicyApi,
+  devicesApi,
+  type DeviceDto,
   type DeviceGroupInfo,
-  type SyncPowerPolicyConfig,
-  type SyncPowerPolicyMode,
-  type SyncPowerPolicyResponse,
   type SyncDiagnosticsResponse,
   type ConflictPolicy,
 } from "../../../api/modules/sync";
@@ -17,13 +16,13 @@ import { notifyMultiDeviceFeaturesChanged } from "../../../hooks/useMultiDeviceF
 import DeviceGroupWizard from "./DeviceGroupWizard";
 import DeviceSyncStatusCard from "./DeviceSyncStatusCard";
 import SyncConflictReview from "./SyncConflictReview";
+import SyncPowerPolicySection from "./SyncPowerPolicySection";
 import { PageHeader } from "@/components/PageHeader";
 import { Page, PageBody } from "@/components/Page";
 import {
   Btn,
   Loading,
   Modal,
-  NumberInput,
   Radio,
   RadioGroup,
   Tag,
@@ -50,354 +49,6 @@ function writeCachedSyncEnabled(enabled: boolean) {
   } catch {
     // ignore unavailable localStorage
   }
-}
-
-type PowerPolicyForm = Required<SyncPowerPolicyConfig>;
-
-const DEFAULT_CUSTOM_POLICY: PowerPolicyForm = {
-  mode: "custom",
-  periodic_interval_secs: 600,
-  background_flush_grace_secs: 60,
-  allow_background_runtime: false,
-  allow_background_scheduled_sync: false,
-};
-
-function policyResponseToForm(
-  response: SyncPowerPolicyResponse,
-): PowerPolicyForm {
-  const source = response.stored_policy ?? response.effective_policy;
-  return {
-    mode: source.mode,
-    periodic_interval_secs:
-      source.periodic_interval_secs ??
-      response.effective_policy.periodic_interval_secs,
-    background_flush_grace_secs:
-      source.background_flush_grace_secs ??
-      response.effective_policy.background_flush_grace_secs,
-    allow_background_runtime:
-      source.allow_background_runtime ??
-      response.effective_policy.allow_background_runtime,
-    allow_background_scheduled_sync:
-      source.allow_background_scheduled_sync ??
-      response.effective_policy.allow_background_scheduled_sync,
-  };
-}
-
-function PowerPolicySection() {
-  const { t } = useTranslation();
-  const [policy, setPolicy] = useState<SyncPowerPolicyResponse | null>(null);
-  const [form, setForm] = useState<PowerPolicyForm>(DEFAULT_CUSTOM_POLICY);
-  const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
-
-  const loadPolicy = useCallback(async () => {
-    setLoading(true);
-    try {
-      const response = await syncApi.getPowerPolicy();
-      setPolicy(response);
-      setForm(policyResponseToForm(response));
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to load sync power policy",
-      );
-    } finally {
-      setLoading(false);
-    }
-  }, []);
-
-  useEffect(() => {
-    loadPolicy();
-  }, [loadPolicy]);
-
-  const modeLabels: Record<SyncPowerPolicyMode, string> = {
-    power_saver: t("deviceSync.powerPolicyPowerSaver", "Power Saver"),
-    balanced: t("deviceSync.powerPolicyBalanced", "Balanced"),
-    realtime: t("deviceSync.powerPolicyRealtime", "Realtime"),
-    custom: t("deviceSync.powerPolicyCustom", "Custom"),
-  };
-
-  const modeDescriptions: Record<SyncPowerPolicyMode, string> = {
-    power_saver: t(
-      "deviceSync.powerPolicyPowerSaverDesc",
-      "lower battery use; remote changes may arrive only after reopening the app",
-    ),
-    balanced: t(
-      "deviceSync.powerPolicyBalancedDesc",
-      "system-scheduled background sync, not realtime",
-    ),
-    realtime: t(
-      "deviceSync.powerPolicyRealtimeDesc",
-      "may increase battery use and heat, and Android background limits can still apply",
-    ),
-    custom: t(
-      "deviceSync.powerPolicyCustomDesc",
-      "advanced scheduler controls for this device",
-    ),
-  };
-
-  const handleModeChange = (mode: SyncPowerPolicyMode) => {
-    setForm((current) => ({
-      ...current,
-      mode,
-    }));
-  };
-
-  const buildRequest = (): SyncPowerPolicyConfig => {
-    if (form.mode !== "custom") {
-      return { mode: form.mode };
-    }
-    return {
-      mode: "custom",
-      periodic_interval_secs: form.periodic_interval_secs,
-      background_flush_grace_secs: form.background_flush_grace_secs,
-      allow_background_runtime: form.allow_background_runtime,
-      allow_background_scheduled_sync: form.allow_background_scheduled_sync,
-    };
-  };
-
-  const handleSave = async () => {
-    setSaving(true);
-    try {
-      const response = await syncApi.updatePowerPolicy(buildRequest());
-      setPolicy(response);
-      setForm(policyResponseToForm(response));
-      toast.success(t("deviceSync.powerPolicySaved", "Power policy saved"));
-    } catch (err) {
-      toast.error(
-        err instanceof Error ? err.message : "Failed to save sync power policy",
-      );
-    } finally {
-      setSaving(false);
-    }
-  };
-
-  const setNumberField =
-    (field: "periodic_interval_secs" | "background_flush_grace_secs") =>
-    (value: number | null) => {
-      const min = field === "periodic_interval_secs" ? 1 : 0;
-      setForm((current) => ({
-        ...current,
-        [field]: Math.max(min, value ?? min),
-      }));
-    };
-
-  const effective = policy?.effective_policy;
-
-  return (
-    <>
-      <h3 style={{ margin: "0 0 4px" }}>
-        {t("deviceSync.powerPolicyTitle", "Sync Power Policy")}
-      </h3>
-      <span
-        style={{ color: "var(--text-2)", display: "block", marginBottom: 12 }}
-      >
-        {t(
-          "deviceSync.powerPolicyHint",
-          "Controls how this device balances sync freshness with battery and background limits.",
-        )}
-      </span>
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "var(--space-3)",
-        }}
-      >
-        <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            gap: "var(--space-2)",
-            alignItems: "center",
-          }}
-        >
-          <Tag>
-            {t("deviceSync.hostProfile", "Host profile")}:{" "}
-            {policy?.host_profile ?? "-"}
-          </Tag>
-          <Tag>
-            {t("deviceSync.currentMode", "Current mode")}:{" "}
-            {effective ? modeLabels[effective.mode] : "-"}
-          </Tag>
-          {loading && <Tag>{t("common.loading", "Loading")}</Tag>}
-        </div>
-
-        <RadioGroup
-          value={form.mode}
-          onChange={(value) => handleModeChange(value as SyncPowerPolicyMode)}
-          disabled={saving || loading}
-        >
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-              gap: "var(--space-2)",
-            }}
-          >
-            {(
-              [
-                "power_saver",
-                "balanced",
-                "realtime",
-                "custom",
-              ] as SyncPowerPolicyMode[]
-            ).map((mode) => (
-              <Radio key={mode} value={mode} aria-label={modeLabels[mode]}>
-                <span style={{ fontWeight: 600 }}>{modeLabels[mode]}</span>
-                <br />
-                <span style={{ color: "var(--text-2)", fontSize: 12 }}>
-                  {modeDescriptions[mode]}
-                </span>
-              </Radio>
-            ))}
-          </div>
-        </RadioGroup>
-
-        {form.mode === "custom" && (
-          <div
-            style={{
-              display: "grid",
-              gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
-              gap: "var(--space-3)",
-            }}
-          >
-            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span>
-                {t(
-                  "deviceSync.periodicIntervalSecs",
-                  "Periodic interval seconds",
-                )}
-              </span>
-              <NumberInput
-                min={1}
-                value={form.periodic_interval_secs}
-                onChange={setNumberField("periodic_interval_secs")}
-                aria-label={t(
-                  "deviceSync.periodicIntervalSecs",
-                  "Periodic interval seconds",
-                )}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: 6 }}>
-              <span>
-                {t(
-                  "deviceSync.backgroundFlushGraceSecs",
-                  "Background flush grace seconds",
-                )}
-              </span>
-              <NumberInput
-                min={0}
-                value={form.background_flush_grace_secs}
-                onChange={setNumberField("background_flush_grace_secs")}
-                aria-label={t(
-                  "deviceSync.backgroundFlushGraceSecs",
-                  "Background flush grace seconds",
-                )}
-              />
-            </label>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "var(--space-2)",
-              }}
-            >
-              <Toggle
-                checked={form.allow_background_runtime}
-                onChange={(e) =>
-                  setForm((current) => ({
-                    ...current,
-                    allow_background_runtime: e.target.checked,
-                  }))
-                }
-                aria-label={t(
-                  "deviceSync.allowBackgroundRuntime",
-                  "Allow background runtime",
-                )}
-              />
-              <span>
-                {t(
-                  "deviceSync.allowBackgroundRuntime",
-                  "Allow background runtime",
-                )}
-              </span>
-            </label>
-            <label
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "var(--space-2)",
-              }}
-            >
-              <Toggle
-                checked={form.allow_background_scheduled_sync}
-                onChange={(e) =>
-                  setForm((current) => ({
-                    ...current,
-                    allow_background_scheduled_sync: e.target.checked,
-                  }))
-                }
-                aria-label={t(
-                  "deviceSync.allowScheduledBackgroundSync",
-                  "Allow scheduled background sync",
-                )}
-              />
-              <span>
-                {t(
-                  "deviceSync.allowScheduledBackgroundSync",
-                  "Allow scheduled background sync",
-                )}
-              </span>
-            </label>
-          </div>
-        )}
-
-        {effective && (
-          <div style={{ color: "var(--text-2)", fontSize: 13 }}>
-            <strong style={{ color: "var(--text-1)" }}>
-              {t("deviceSync.effectivePolicy", "Effective policy")}
-            </strong>
-            {" · "}
-            {t("deviceSync.effectiveInterval", "Interval: {{seconds}}s", {
-              seconds: effective.periodic_interval_secs,
-            })}
-            {" · "}
-            {t("deviceSync.effectiveFlushGrace", "Flush grace: {{seconds}}s", {
-              seconds: effective.background_flush_grace_secs,
-            })}
-            {" · "}
-            {t(
-              effective.allow_background_runtime
-                ? "deviceSync.backgroundRuntimeOn"
-                : "deviceSync.backgroundRuntimeOff",
-              effective.allow_background_runtime
-                ? "Background runtime on"
-                : "Background runtime off",
-            )}
-            {" · "}
-            {t(
-              effective.allow_background_scheduled_sync
-                ? "deviceSync.scheduledSyncOn"
-                : "deviceSync.scheduledSyncOff",
-              effective.allow_background_scheduled_sync
-                ? "Scheduled sync on"
-                : "Scheduled sync off",
-            )}
-          </div>
-        )}
-
-        <div>
-          <Btn
-            onClick={handleSave}
-            loading={saving}
-            disabled={loading || saving}
-          >
-            {t("deviceSync.savePowerPolicy", "Save policy")}
-          </Btn>
-        </div>
-      </div>
-    </>
-  );
 }
 
 function ConflictPolicySection() {
@@ -657,6 +308,7 @@ export default function DeviceSyncPage() {
   const [loadedConflictCount, setLoadedConflictCount] = useState<number | null>(
     null,
   );
+  const [devices, setDevices] = useState<DeviceDto[]>([]);
 
   useEffect(() => {
     let cancelled = false;
@@ -690,6 +342,37 @@ export default function DeviceSyncPage() {
       setDiagnostics(null);
     }
   }, []);
+
+  const fetchDevices = useCallback(async () => {
+    try {
+      setDevices(await devicesApi.listDevices());
+    } catch {
+      // Keep the last known names; the conflict cards fall back to short IDs.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (syncEnabled !== true) {
+      setDevices([]);
+      return;
+    }
+    void fetchDevices();
+    return devicesApi.watchChanges?.(() => void fetchDevices());
+  }, [syncEnabled, statusRefreshKey, fetchDevices]);
+
+  const deviceNames = useMemo(() => {
+    const names: Record<string, string> = {};
+    for (const device of devices) {
+      const name = (device.friendly_name || device.label || "").trim();
+      if (name) names[device.device_id.toLowerCase()] = name;
+    }
+    return names;
+  }, [devices]);
+
+  const localDeviceName = useMemo(() => {
+    const self = devices.find((device) => device.is_self);
+    return (self?.friendly_name || self?.label || "").trim() || undefined;
+  }, [devices]);
 
   useEffect(() => {
     if (syncEnabled !== true) {
@@ -874,6 +557,8 @@ export default function DeviceSyncPage() {
                       {t("deviceSync.conflicts", "Sync Conflicts")}
                     </h3>
                     <SyncConflictReview
+                      deviceNames={deviceNames}
+                      localDeviceName={localDeviceName}
                       onCountChange={setLoadedConflictCount}
                       onResolved={fetchDiagnostics}
                     />
@@ -884,7 +569,7 @@ export default function DeviceSyncPage() {
               <CollapsibleSection
                 title={t("deviceSync.advancedSettings", "Advanced settings")}
               >
-                <PowerPolicySection />
+                <SyncPowerPolicySection />
               </CollapsibleSection>
             </>
           ) : (
