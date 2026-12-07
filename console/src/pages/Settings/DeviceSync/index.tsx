@@ -1034,7 +1034,7 @@ function ResetGroupModal({
           <p style={{ color: "var(--danger)" }}>
             {t(
               "deviceSync.resetWarning",
-              "Resetting replaces the namespace, password, epoch chain, and Content Keys. Every other Device is removed; local conversations, Agents, and memory are kept and re-exported under the new keys.",
+              "Resetting gives this device a new password and new sync keys. Every other device is removed and must join again; conversations, agents, and memory on this device are kept.",
             )}
           </p>
           <label>
@@ -1158,7 +1158,7 @@ function LeaveGroupModal({
       <p style={{ marginBottom: "var(--space-3)", color: "var(--text-muted)" }}>
         {t(
           "deviceSync.leaveWarning",
-          "This Device sends every remaining Device a new epoch without itself, then stops syncing and deletes its local keys. Conversations, Agents, and memory stay on this Device.",
+          "This device stops syncing and clears its sync keys. Conversations, agents, and memory stay on this device.",
         )}
       </p>
       <label>
@@ -1600,7 +1600,7 @@ function DevicesSection({
       setRemoveError(
         t(
           "devices.removePasswordRequired",
-          "Enter the device group password to rotate the Content Key",
+          "Enter the device group password to remove this device",
         ),
       );
       return;
@@ -1619,7 +1619,7 @@ function DevicesSection({
         result.rotated_epoch
           ? t(
               "devices.removeRotated",
-              "Device removed; keys rotated to epoch {{epoch}}",
+              "Device removed. Remaining devices will update automatically.",
               { epoch: result.rotated_epoch },
             )
           : t("devices.removeSuccess", "Device removed"),
@@ -1924,7 +1924,7 @@ function DevicesSection({
         >
           {t(
             "devices.removeConfirm",
-            "The device will be locked out immediately: a new Content Key is generated and sealed for every remaining member. Its local data is preserved, but it stops syncing.",
+            "This device will be disconnected immediately and stop syncing. Its local data is preserved.",
           )}
         </p>
         <label>
