@@ -67,18 +67,39 @@ vi.mock("../../../api", () => ({
   },
 }));
 
-const balancedPolicy = {
-  host_profile: "mobile-apk",
-  stored_policy: {
-    mode: "balanced",
-    periodic_interval_secs: 300,
+const desktopRealtimePolicy = {
+  host_profile: "desktop",
+  stored_policy: null,
+  effective_policy: {
+    mode: "realtime",
+    periodic_interval_secs: 600,
+    background_flush_grace_secs: 0,
+    allow_background_runtime: true,
+    allow_background_scheduled_sync: true,
   },
+};
+
+const desktopBalancedPolicy = {
+  host_profile: "desktop",
+  stored_policy: { mode: "balanced" },
   effective_policy: {
     mode: "balanced",
-    periodic_interval_secs: 300,
+    periodic_interval_secs: 600,
+    background_flush_grace_secs: 0,
+    allow_background_runtime: true,
+    allow_background_scheduled_sync: true,
+  },
+};
+
+const mobilePowerSaverPolicy = {
+  host_profile: "mobile-apk",
+  stored_policy: { mode: "power_saver" },
+  effective_policy: {
+    mode: "power_saver",
+    periodic_interval_secs: 600,
     background_flush_grace_secs: 60,
     allow_background_runtime: false,
-    allow_background_scheduled_sync: true,
+    allow_background_scheduled_sync: false,
   },
 };
 
@@ -87,6 +108,12 @@ function renderPage() {
     <MemoryRouter initialEntries={["/settings/device-sync"]}>
       <DeviceSyncPage />
     </MemoryRouter>,
+  );
+}
+
+async function openAdvancedSettings() {
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Advanced settings" }),
   );
 }
 
@@ -103,83 +130,81 @@ describe("DeviceSyncPage power policy", () => {
     mockListDevices.mockResolvedValue([]);
     mockGetRecent.mockResolvedValue({ conflicts: [], count: 0 });
     mockGetConflictPolicy.mockResolvedValue({ policy: "silent" });
-    mockGetPowerPolicy.mockResolvedValue(balancedPolicy);
+    mockGetPowerPolicy.mockResolvedValue(desktopRealtimePolicy);
   });
 
-  it("renders mode-first policy copy and hides custom fields for preset modes", async () => {
+  it("renders only power saver and realtime presets on desktop", async () => {
     renderPage();
+    await openAdvancedSettings();
 
-    expect(await screen.findByText("Sync Power Policy")).toBeInTheDocument();
-    expect(await screen.findByText(/mobile-apk/)).toBeInTheDocument();
+    expect(await screen.findByLabelText("Realtime")).toBeChecked();
+    expect(screen.getByLabelText("Power Saver")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Balanced")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Custom")).not.toBeInTheDocument();
     expect(
-      screen.getByText("system-scheduled background sync, not realtime"),
+      screen.getByText("保持设备连接 · 后台常驻", { exact: true }),
     ).toBeInTheDocument();
-    expect(screen.getByText("Effective policy")).toBeInTheDocument();
-    expect(
-      screen.queryByLabelText("Periodic interval seconds"),
-    ).not.toBeInTheDocument();
   });
 
-  it("reveals custom controls only in Custom mode and saves through the backend", async () => {
-    mockUpdatePowerPolicy.mockResolvedValueOnce({
-      host_profile: "mobile-apk",
-      stored_policy: {
-        mode: "custom",
-        periodic_interval_secs: 120,
-        background_flush_grace_secs: 30,
-        allow_background_runtime: true,
-        allow_background_scheduled_sync: false,
-      },
-      effective_policy: {
-        mode: "custom",
-        periodic_interval_secs: 120,
-        background_flush_grace_secs: 30,
-        allow_background_runtime: true,
-        allow_background_scheduled_sync: false,
-      },
-    });
+  it("renders three presets on mobile and defaults to power saver", async () => {
+    mockGetPowerPolicy.mockResolvedValue(mobilePowerSaverPolicy);
 
     renderPage();
+    await openAdvancedSettings();
 
-    await screen.findByText(/mobile-apk/);
-    fireEvent.click(screen.getByRole("button", { name: "Advanced settings" }));
-    fireEvent.click(screen.getByLabelText("Custom"));
-    const interval = screen.getByLabelText("Periodic interval seconds");
-    fireEvent.change(interval, { target: { value: "120" } });
-    fireEvent.change(screen.getByLabelText("Background flush grace seconds"), {
-      target: { value: "30" },
-    });
-    fireEvent.click(screen.getByLabelText("Allow background runtime"));
-    fireEvent.click(screen.getByLabelText("Allow scheduled background sync"));
+    expect(await screen.findByLabelText("Power Saver")).toBeChecked();
+    expect(screen.getByLabelText("Balanced")).toBeInTheDocument();
+    expect(screen.getByLabelText("Realtime")).toBeInTheDocument();
+    expect(screen.queryByLabelText("Custom")).not.toBeInTheDocument();
+    expect(
+      screen.getByText("每 10 分钟同步一次 · 空闲 1 分钟后断开设备连接"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("每 10 分钟同步一次 · 保持设备连接 · 允许后台定时同步"),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText("保持设备连接 · 后台常驻 · 不休眠"),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a stored desktop balanced policy as realtime and writes realtime", async () => {
+    mockGetPowerPolicy.mockResolvedValue(desktopBalancedPolicy);
+    mockUpdatePowerPolicy.mockResolvedValue(desktopRealtimePolicy);
+
+    renderPage();
+    await openAdvancedSettings();
+
+    expect(await screen.findByLabelText("Realtime")).toBeChecked();
+    expect(screen.queryByLabelText("Balanced")).not.toBeInTheDocument();
+
     fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
 
     await waitFor(() => {
-      expect(mockUpdatePowerPolicy).toHaveBeenCalledWith({
-        mode: "custom",
-        periodic_interval_secs: 120,
-        background_flush_grace_secs: 30,
-        allow_background_runtime: true,
-        allow_background_scheduled_sync: false,
-      });
+      expect(mockUpdatePowerPolicy).toHaveBeenCalledWith({ mode: "realtime" });
     });
-    expect(await screen.findByText(/Interval: 120s/)).toBeInTheDocument();
   });
 
-  it("shows truthful warnings for Power Saver and Realtime", async () => {
+  it("saves the selected preset for the host", async () => {
+    mockGetPowerPolicy.mockResolvedValue(mobilePowerSaverPolicy);
+    mockUpdatePowerPolicy.mockResolvedValue({
+      ...mobilePowerSaverPolicy,
+      stored_policy: { mode: "balanced" },
+      effective_policy: {
+        ...mobilePowerSaverPolicy.effective_policy,
+        mode: "balanced",
+        allow_background_scheduled_sync: true,
+      },
+    });
+
     renderPage();
+    await openAdvancedSettings();
 
-    fireEvent.click(await screen.findByLabelText("Power Saver"));
-    expect(
-      screen.getByText(
-        "lower battery use; remote changes may arrive only after reopening the app",
-      ),
-    ).toBeInTheDocument();
+    fireEvent.click(await screen.findByLabelText("Balanced"));
+    fireEvent.click(screen.getByRole("button", { name: "Save policy" }));
 
-    fireEvent.click(screen.getByLabelText("Realtime"));
-    expect(
-      screen.getByText(
-        "may increase battery use and heat, and Android background limits can still apply",
-      ),
-    ).toBeInTheDocument();
+    await waitFor(() => {
+      expect(mockUpdatePowerPolicy).toHaveBeenCalledWith({ mode: "balanced" });
+    });
+    expect(await screen.findByLabelText("Balanced")).toBeChecked();
   });
 });

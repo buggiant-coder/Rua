@@ -37,13 +37,13 @@ function tr(
   return translated;
 }
 
-function deviceLabel(hlc: VersionHlc | undefined): string | null {
+function deviceId(hlc: VersionHlc | undefined): string | null {
   const bytes = hlc?.device_id;
   if (!bytes || bytes.length === 0) return null;
   return bytes
-    .slice(-3)
     .map((byte) => byte.toString(16).padStart(2, "0"))
-    .join("");
+    .join("")
+    .toLowerCase();
 }
 
 function formatWhen(ms: number | undefined): string {
@@ -58,9 +58,14 @@ function previewText(text: string | undefined): string {
 }
 
 export default function SyncConflictReview({
+  deviceNames,
+  localDeviceName,
   onCountChange,
   onResolved,
 }: {
+  /** Maps a device id (hex) to its display name. */
+  deviceNames?: Record<string, string>;
+  localDeviceName?: string;
   onCountChange?: (count: number) => void;
   onResolved?: () => void | Promise<void>;
 }) {
@@ -212,7 +217,19 @@ export default function SyncConflictReview({
     );
   }
 
-  const remoteLabel = deviceLabel(current.winner_hlc);
+  const remoteId = deviceId(current.winner_hlc);
+  const remoteName = remoteId ? deviceNames?.[remoteId] : undefined;
+  const remoteTitle = remoteName
+    ? remoteName
+    : remoteId
+    ? `${t("deviceSync.conflictUnknownDevice", "未知设备")} · ${remoteId.slice(
+        0,
+        8,
+      )}`
+    : t("deviceSync.conflictRemoteVersion", "远程版本");
+  const localTitle = localDeviceName
+    ? `${localDeviceName} · ${t("deviceSync.thisDevice", "本机")}`
+    : t("deviceSync.conflictLocalVersion", "This device");
   const busy = resolving || batchKeeping !== null;
 
   return (
@@ -249,20 +266,13 @@ export default function SyncConflictReview({
       >
         {versionCard(
           "local",
-          t("deviceSync.conflictLocalVersion", "This device"),
+          localTitle,
           formatWhen(current.created_at_ms),
           previewText(current.loser_text),
         )}
         {versionCard(
           "remote",
-          remoteLabel
-            ? tr(
-                t,
-                "deviceSync.conflictRemoteDevice",
-                "Other device · {{id}}",
-                { id: remoteLabel },
-              )
-            : t("deviceSync.conflictRemoteVersion", "Other device"),
+          remoteTitle,
           formatWhen(current.winner_hlc?.wall_ms ?? current.created_at_ms),
           previewText(current.winner_text),
         )}
