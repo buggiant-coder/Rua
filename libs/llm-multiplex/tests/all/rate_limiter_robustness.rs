@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use llm_multiplex::rate_limiter::{LlmRateLimiter, LlmRateLimiterRegistry, RateLimitConfig};
+use llm_multiplex::{DeadlineKind, LlmError};
 
 fn cfg(pause_seconds: f64) -> RateLimitConfig {
     RateLimitConfig {
@@ -144,4 +145,33 @@ async fn on_success_clears_stale_pause() {
         !limiter.stats().await.is_paused,
         "a stale pause predating acquire must be cleared"
     );
+}
+
+#[tokio::test(start_paused = true)]
+async fn acquire_timeout_reports_acquire_deadline() {
+    let limiter = LlmRateLimiter::new(&RateLimitConfig {
+        max_concurrent: 1,
+        max_qpm: 0,
+        pause_seconds: 0.0,
+        jitter_range: 0.0,
+        acquire_timeout: 2.0,
+    });
+    limiter.acquire().await.expect("first slot");
+
+    let err = limiter
+        .acquire_for_model("gpt-test")
+        .await
+        .expect_err("second acquire must time out");
+
+    match err {
+        LlmError::Deadline(deadline) => {
+            assert_eq!(deadline.kind, DeadlineKind::Acquire);
+            assert_eq!(deadline.model.model_id, "gpt-test");
+            assert_eq!(deadline.limit, Duration::from_secs(2));
+            assert_eq!(deadline.elapsed, Duration::from_secs(2));
+        }
+        other => panic!("expected Acquire deadline, got {other:?}"),
+    }
+
+    limiter.release();
 }

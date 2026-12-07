@@ -517,6 +517,13 @@ pub struct AgentsRunningConfig {
         deserialize_with = "deserialize_null_stream_idle_timeout_secs"
     )]
     pub llm_stream_idle_timeout_secs: u64,
+    /// Total retry budget across provider attempts, retry backoff, and
+    /// rate-limit acquire wait; zero disables the budget (ADR-0064).
+    #[serde(
+        default = "default_retry_budget_secs",
+        deserialize_with = "deserialize_null_retry_budget_secs"
+    )]
+    pub llm_retry_budget_secs: u64,
     #[serde(
         default = "default_max_input",
         deserialize_with = "deserialize_null_max_input"
@@ -566,6 +573,9 @@ fn default_acquire_timeout() -> f64 {
 }
 fn default_stream_idle_timeout_secs() -> u64 {
     120
+}
+fn default_retry_budget_secs() -> u64 {
+    300
 }
 fn default_max_input() -> u32 {
     131072
@@ -668,6 +678,13 @@ where
     deserialize_null_u64_with(deserializer, default_stream_idle_timeout_secs)
 }
 
+fn deserialize_null_retry_budget_secs<'de, D>(deserializer: D) -> Result<u64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    deserialize_null_u64_with(deserializer, default_retry_budget_secs)
+}
+
 fn deserialize_null_max_input<'de, D>(deserializer: D) -> Result<u32, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -705,6 +722,7 @@ impl Default for AgentsRunningConfig {
             llm_rate_limit_jitter: 0.0,
             llm_acquire_timeout: default_acquire_timeout(),
             llm_stream_idle_timeout_secs: default_stream_idle_timeout_secs(),
+            llm_retry_budget_secs: default_retry_budget_secs(),
             max_input_length: default_max_input(),
             history_max_length: default_history_max(),
             context_compact: ContextCompactConfig::default(),
@@ -773,6 +791,7 @@ pub struct ChatRunningConfig {
     pub llm_rate_limit_jitter: f64,
     pub llm_acquire_timeout: f64,
     pub llm_stream_idle_timeout_secs: u64,
+    pub llm_retry_budget_secs: u64,
     pub max_input_length: u32,
     pub history_max_length: u32,
     pub context_compact: ContextCompactConfig,
@@ -799,6 +818,7 @@ impl ChatRunningConfig {
             llm_rate_limit_jitter: defaults.llm_rate_limit_jitter,
             llm_acquire_timeout: defaults.llm_acquire_timeout,
             llm_stream_idle_timeout_secs: defaults.llm_stream_idle_timeout_secs,
+            llm_retry_budget_secs: defaults.llm_retry_budget_secs,
             max_input_length: defaults.max_input_length,
             history_max_length: defaults.history_max_length,
             context_compact: defaults.context_compact.clone(),
@@ -824,6 +844,7 @@ impl ChatRunningConfig {
             llm_rate_limit_jitter: self.llm_rate_limit_jitter,
             llm_acquire_timeout: self.llm_acquire_timeout,
             llm_stream_idle_timeout_secs: self.llm_stream_idle_timeout_secs,
+            llm_retry_budget_secs: self.llm_retry_budget_secs,
             max_input_length: self.max_input_length,
             history_max_length: self.history_max_length,
             context_compact: self.context_compact.clone(),

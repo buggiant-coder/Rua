@@ -39,6 +39,26 @@ fn llm_stream_idle_timeout_defaults_to_120_and_zero_disables_it() {
 }
 
 #[test]
+fn llm_retry_budget_defaults_to_300_and_zero_disables_it() {
+    assert_eq!(AgentsRunningConfig::default().llm_retry_budget_secs, 300);
+
+    let disabled: AgentsRunningConfig =
+        serde_json::from_value(json!({"llm_retry_budget_secs": 0})).unwrap();
+    assert_eq!(disabled.llm_retry_budget_secs, 0);
+
+    let nulled: AgentsRunningConfig =
+        serde_json::from_value(json!({"llm_retry_budget_secs": null})).unwrap();
+    assert_eq!(nulled.llm_retry_budget_secs, 300);
+
+    let snapshot = ChatRunningConfig::from_agent_defaults(&disabled);
+    assert_eq!(
+        snapshot.resolve().unwrap().llm_retry_budget_secs,
+        0,
+        "chat snapshots must carry the per-Agent retry budget"
+    );
+}
+
+#[test]
 fn running_config_blocking_compaction_defaults_to_ninety_percent() {
     let running = AgentsRunningConfig::default();
 
