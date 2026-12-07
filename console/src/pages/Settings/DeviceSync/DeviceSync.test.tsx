@@ -798,7 +798,7 @@ describe("DeviceSyncPage", () => {
 
     const passwordInput = await screen.findByLabelText("Device group password");
     expect(
-      screen.getByText(/a new Content Key is generated/i),
+      screen.getByText(/disconnected immediately/i),
     ).toBeInTheDocument();
 
     // The confirm action stays disabled until a password is entered.
