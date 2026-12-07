@@ -146,10 +146,10 @@ impl ReactAgent {
 
 fn agent_error_event(error: &AgentError) -> AgentEvent {
     AgentEvent::Error {
-        code: None,
+        code: error.code().map(str::to_string),
         message: error.to_string(),
         retryable: error.is_retryable(),
-        metadata: serde_json::Value::Null,
+        metadata: error.metadata(),
     }
 }
 

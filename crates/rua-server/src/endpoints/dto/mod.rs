@@ -625,6 +625,15 @@ pub enum ChatEvent {
 
     Error {
         detail: String,
+
+        /// Stable error code (for example `model_connect_timeout`). Passed
+        /// through from the runtime event; never re-derived from `detail`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        code: Option<String>,
+
+        /// Structured error metadata passed through from the runtime event.
+        #[serde(default, skip_serializing_if = "serde_json::Value::is_null")]
+        metadata: serde_json::Value,
     },
 
     Interrupted {
@@ -636,6 +645,17 @@ pub enum ChatEvent {
         #[serde(default)]
         finish_reason: Option<String>,
     },
+}
+
+impl ChatEvent {
+    /// Construct an error event that carries no structured payload.
+    pub fn error(detail: impl Into<String>) -> Self {
+        Self::Error {
+            detail: detail.into(),
+            code: None,
+            metadata: serde_json::Value::Null,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

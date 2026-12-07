@@ -361,7 +361,7 @@ impl CronExecutor {
                     .send_event(agent_id, channel, target, &event)
                     .await?;
             }
-            if let RuntimeEvent::Error { error } = event {
+            if let RuntimeEvent::Error { error, .. } = event {
                 return Err(error);
             }
             if let RuntimeEvent::End {

@@ -268,7 +268,7 @@ async fn adapter_converts_runtime_error_to_error_event() {
         "{events:?}"
     );
     assert!(
-        matches!(events.last(), Some(RuntimeEvent::Error{error}) if error.to_string().contains("runtime exploded")),
+        matches!(events.last(), Some(RuntimeEvent::Error{error, ..}) if error.to_string().contains("runtime exploded")),
         "{events:?}"
     );
 }
@@ -466,7 +466,7 @@ async fn native_reply_and_reopened_chat_keep_distinct_platform_and_rua_identitie
     }];
     let events: Vec<_> = collect_turn(reopened.as_ref(), req).await;
     assert!(
-        matches!(&events[..], [RuntimeEvent::Error{error}] if error.to_string().contains("deleted")),
+        matches!(&events[..], [RuntimeEvent::Error{error, ..}] if error.to_string().contains("deleted")),
         "{events:?}"
     );
     assert_eq!(store.read_turn_range(&id, 1, 10).await.unwrap().len(), 2);

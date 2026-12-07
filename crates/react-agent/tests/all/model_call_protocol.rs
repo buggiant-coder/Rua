@@ -7,7 +7,7 @@ use agent_types::{AgentEvent, ChatRequest, ChatResponse, FinishReason, ModelDial
 use async_trait::async_trait;
 use futures::{Stream, StreamExt};
 use llm_multiplex::traits::{ChatModel, EventStream, ModelInfo};
-use llm_multiplex::{DeadlineKind, LlmError};
+use llm_multiplex::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
 use react_agent::hooks::{NoopHook, RecordingHook};
 use react_agent::toolkit::AgentToolkit;
 use react_agent::{
@@ -168,6 +168,38 @@ impl ChatModel for ConnectionErrorBeforeContentModel {
             provider: "test".into(),
             message: "connection failed before content".into(),
         })]))
+    }
+
+    fn model_info(&self) -> &ModelInfo {
+        &self.info
+    }
+}
+
+struct DeadlineErrorModel {
+    info: ModelInfo,
+    kind: DeadlineKind,
+}
+
+#[async_trait]
+impl ChatModel for DeadlineErrorModel {
+    async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
+        unreachable!("stream-only test model")
+    }
+
+    fn chat_stream(&self, _request: ChatRequest) -> EventStream {
+        Box::pin(futures::stream::iter(vec![Err(LlmError::Deadline(
+            DeadlineExceeded {
+                model: ModelIdentity {
+                    provider_id: "provider-x".into(),
+                    model_id: "model-y".into(),
+                },
+                kind: self.kind,
+                limit: Duration::from_secs(10),
+                elapsed: Duration::from_millis(10_250),
+                attempt: Some(2),
+                request_id: Some("req-1".into()),
+            },
+        ))]))
     }
 
     fn model_info(&self) -> &ModelInfo {
@@ -1031,9 +1063,106 @@ async fn token_quota_error_does_not_compact_or_retry_history() {
         &counter,
     )
     .await;
-    assert!(matches!(result, Err(AgentError::Internal(_))), "{result:?}");
+    match &result {
+        Err(AgentError::ModelEvent(event))
+            if event.code.as_deref() == Some("rate_limit_exceeded") => {}
+        other => panic!("unexpected loop result: {other:?}"),
+    }
     assert_eq!(model.calls.load(Ordering::SeqCst), 1);
     assert_eq!(projector.recoveries.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn deadline_error_preserves_code_and_structured_metadata_on_agent_event() {
+    let agent = ReactAgent::builder(Arc::new(DeadlineErrorModel {
+        info: model_info("deadline-model"),
+        kind: DeadlineKind::Connect,
+    }))
+    .build();
+    let mut stream = agent.run_stream(vec![ModelDialogueItem::text(Role::User, "hi")]);
+
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        let terminal = event.is_terminal();
+        events.push(event);
+        if terminal {
+            break;
+        }
+    }
+
+    let (code, metadata) = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Error { code, metadata, .. } => Some((code.clone(), metadata.clone())),
+            _ => None,
+        })
+        .expect("deadline error must surface as a terminal AgentEvent::Error");
+
+    assert_eq!(code.as_deref(), Some("model_connect_timeout"));
+    assert_eq!(metadata["provider_id"], "provider-x");
+    assert_eq!(metadata["model_id"], "model-y");
+    assert_eq!(metadata["deadline_kind"], "connect");
+    assert_eq!(metadata["limit"], 10_000);
+    assert_eq!(metadata["elapsed"], 10_250);
+    assert_eq!(metadata["attempt"], 2);
+}
+
+#[tokio::test]
+async fn provider_timeout_error_uses_the_provider_http_timeout_code() {
+    struct ProviderTimeoutModel {
+        info: ModelInfo,
+    }
+
+    #[async_trait]
+    impl ChatModel for ProviderTimeoutModel {
+        async fn chat(&self, _request: ChatRequest) -> Result<ChatResponse, LlmError> {
+            unreachable!("stream-only test model")
+        }
+
+        fn chat_stream(&self, _request: ChatRequest) -> EventStream {
+            Box::pin(futures::stream::iter(vec![Err(
+                LlmError::ProviderTimeout {
+                    model: ModelIdentity {
+                        provider_id: "provider-x".into(),
+                        model_id: "model-y".into(),
+                    },
+                    message: "gateway timeout".into(),
+                },
+            )]))
+        }
+
+        fn model_info(&self) -> &ModelInfo {
+            &self.info
+        }
+    }
+
+    let agent = ReactAgent::builder(Arc::new(ProviderTimeoutModel {
+        info: model_info("provider-timeout"),
+    }))
+    .build();
+    let mut stream = agent.run_stream(vec![ModelDialogueItem::text(Role::User, "hi")]);
+
+    let mut events = Vec::new();
+    while let Some(event) = stream.next().await {
+        let terminal = event.is_terminal();
+        events.push(event);
+        if terminal {
+            break;
+        }
+    }
+
+    let (code, metadata) = events
+        .iter()
+        .find_map(|event| match event {
+            AgentEvent::Error { code, metadata, .. } => Some((code.clone(), metadata.clone())),
+            _ => None,
+        })
+        .expect("provider timeout must surface as a terminal AgentEvent::Error");
+
+    assert_eq!(code.as_deref(), Some("provider_http_timeout"));
+    assert_eq!(metadata["provider_id"], "provider-x");
+    assert_eq!(metadata["model_id"], "model-y");
+    assert!(metadata.get("limit").is_none());
 }
 
 #[tokio::test]
@@ -1209,7 +1338,9 @@ async fn total_timeout_terminates_the_agent_stream() {
 
     assert!(events.iter().any(|event| matches!(
         event,
-        AgentEvent::Error { message, .. } if message.contains("timed out after 1s")
+        AgentEvent::Error { message, code, .. }
+            if code.as_deref() == Some("agent_run_timeout")
+                && message.contains("timed out after 1s")
     )));
 }
 

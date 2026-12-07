@@ -197,7 +197,7 @@ pub fn runtime_event_to_sse_frame(event: &rua_core::RuntimeEvent) -> SseFrame {
             "message": message,
         })),
 
-        rua_core::RuntimeEvent::Error { error } => SseFrame::error(&error.to_string()),
+        rua_core::RuntimeEvent::Error { error, .. } => SseFrame::error(&error.to_string()),
 
         rua_core::RuntimeEvent::End { finish_reason } => SseFrame::end(finish_reason.as_deref()),
 

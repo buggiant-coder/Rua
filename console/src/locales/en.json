@@ -2409,6 +2409,18 @@
     "saveSuccess": "Prompt configuration saved"
   },
   "chat": {
+    "error": {
+      "dismiss": "Dismiss error",
+      "model_connect_timeout": "Could not reach the model provider (connection timed out). Check your network or the provider endpoint, then retry.",
+      "model_first_response_timeout": "The model provider accepted the connection but did not start responding in time. Retry, or try another model.",
+      "model_stream_idle": "The model stopped responding mid-stream. Retry this turn to continue.",
+      "model_request_timeout": "The model request took too long. Retry, or shorten the request and try again.",
+      "model_retry_budget_exceeded": "The model kept failing until its retry budget ran out. Retry later, or check the provider configuration.",
+      "model_acquire_timeout": "The model is busy right now (queue wait timed out). Wait a moment, then retry.",
+      "model_probe_timeout": "The model connection check timed out. Verify the provider settings, then retry.",
+      "provider_http_timeout": "The model provider reported a timeout. Retry in a moment.",
+      "agent_run_timeout": "This turn exceeded its time limit. Retry, or split the request into smaller steps."
+    },
     "previewImage": "Preview image",
     "mediaUnavailable": "Attachment unavailable",
     "playMedia": "Play {{name}}",

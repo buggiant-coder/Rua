@@ -142,9 +142,9 @@ impl EventMapper {
                         .status(ToolCallStatus::Pending),
                 ))
             }
-            RuntimeEvent::Error { error } => Some(SessionUpdate::AgentMessageChunk(error_chunk(
-                format!("Error: {error}"),
-            ))),
+            RuntimeEvent::Error { error, .. } => Some(SessionUpdate::AgentMessageChunk(
+                error_chunk(format!("Error: {error}")),
+            )),
             RuntimeEvent::End { finish_reason } => {
                 stop_reason = Some(stop_reason_from_runtime(finish_reason.as_deref()));
                 None

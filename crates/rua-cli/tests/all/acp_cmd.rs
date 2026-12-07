@@ -749,7 +749,7 @@ async fn rua_acp_client_can_run_a_turn_against_rua_agent_server() {
         match event {
             RuntimeEvent::TextDelta { delta, .. } => text.push_str(&delta),
             RuntimeEvent::End { .. } => break,
-            RuntimeEvent::Error { error } => panic!("Rua ACP self-call failed: {error}"),
+            RuntimeEvent::Error { error, .. } => panic!("Rua ACP self-call failed: {error}"),
             _ => {}
         }
     }

@@ -207,6 +207,8 @@ impl CommandRuntimeDispatcherAdapter {
                             error: RuaError::Runtime {
                                 message: format!("ACP turn failed: {e}"),
                             },
+                            code: None,
+                            metadata: serde_json::Value::Null,
                         }))
                         .await;
                     let _ = tx_run
@@ -244,6 +246,8 @@ impl CommandRuntimeDispatcherAdapter {
                         error: RuaError::Runtime {
                             message: "ACP turn failed before producing output".to_string(),
                         },
+                        code: None,
+                        metadata: serde_json::Value::Null,
                     }))
                     .await;
                 let _ = tx_run
@@ -426,6 +430,8 @@ fn acp_error_stream(session_id: String, message: String) -> RuntimeCommandStream
         }),
         Ok(RuntimeEvent::Error {
             error: RuaError::Runtime { message },
+            code: None,
+            metadata: serde_json::Value::Null,
         }),
         Ok(RuntimeEvent::End {
             finish_reason: Some("acp_error".into()),

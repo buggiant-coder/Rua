@@ -1070,7 +1070,7 @@ async fn runtime_failure_terminal_fact_emits_evergreen_v4_when_sync_enabled() {
         events.iter().any(|event| {
             matches!(
                 event,
-                Ok(rua_server::endpoints::dto::ChatEvent::Error { detail })
+                Ok(rua_server::endpoints::dto::ChatEvent::Error { detail, .. })
                     if detail.contains("provider disconnected")
             )
         }),

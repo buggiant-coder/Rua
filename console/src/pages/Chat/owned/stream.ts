@@ -1259,7 +1259,9 @@ export function parseConversationStreamChunk(
   if (type === "error") {
     return {
       kind: "failed",
-      error: stringField(payload, "detail") || payload,
+      // Keep the whole payload so `code`/`metadata` survive the fold; the
+      // display layer uses `chatErrorText` for actionable copy.
+      error: payload,
       output,
       raw: payload,
     };

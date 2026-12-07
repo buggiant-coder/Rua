@@ -169,7 +169,13 @@ impl ChannelProcessAdapter {
             .await
             .map_err(|e| e.to_string())?;
         Ok(events
-            .map(|event| event.unwrap_or_else(|error| RuntimeEvent::Error { error }))
+            .map(|event| {
+                event.unwrap_or_else(|error| RuntimeEvent::Error {
+                    error,
+                    code: None,
+                    metadata: serde_json::Value::Null,
+                })
+            })
             .boxed())
     }
 
@@ -276,6 +282,8 @@ impl Process for ChannelProcessAdapter {
             },
             Err(message) => RuntimeEvent::Error {
                 error: RuaError::Runtime { message },
+                code: None,
+                metadata: serde_json::Value::Null,
             },
         })
     }
@@ -288,6 +296,8 @@ impl Process for ChannelProcessAdapter {
             Ok(events) => events,
             Err(message) => stream::iter([RuntimeEvent::Error {
                 error: RuaError::Runtime { message },
+                code: None,
+                metadata: serde_json::Value::Null,
             }])
             .boxed(),
         }

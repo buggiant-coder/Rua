@@ -99,8 +99,15 @@ pub fn agent_event_to_runtime_event(
             cache_read_tokens: usage.cached_tokens,
             cache_write_tokens: usage.cache_write_tokens,
         }),
-        AgentEvent::Error { message, .. } => Some(RuntimeEvent::Error {
+        AgentEvent::Error {
+            code,
+            message,
+            metadata,
+            ..
+        } => Some(RuntimeEvent::Error {
             error: RuaError::Runtime { message },
+            code,
+            metadata,
         }),
         AgentEvent::End { finish_reason, .. } => Some(RuntimeEvent::End {
             finish_reason: Some(finish_reason.to_string()),

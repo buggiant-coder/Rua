@@ -281,7 +281,7 @@ async fn non_text_acp_updates_do_not_panic_inside_tokio_runtime() {
         match event {
             RuntimeEvent::TextDelta { delta, .. } => output.push_str(&delta),
             RuntimeEvent::End { .. } => break,
-            RuntimeEvent::Error { error } => panic!("mock ACP turn failed: {error}"),
+            RuntimeEvent::Error { error, .. } => panic!("mock ACP turn failed: {error}"),
             _ => {}
         }
     }
@@ -336,7 +336,9 @@ async fn cancel_turn_ends_active_mock_runner_turn_without_closing_session() {
                 );
             }
             RuntimeEvent::End { .. } => break,
-            RuntimeEvent::Error { error } => panic!("mock ACP turn failed after cancel: {error}"),
+            RuntimeEvent::Error { error, .. } => {
+                panic!("mock ACP turn failed after cancel: {error}")
+            }
             _ => {}
         }
     }

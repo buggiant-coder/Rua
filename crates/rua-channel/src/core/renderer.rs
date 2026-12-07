@@ -241,7 +241,7 @@ impl MessageRenderer {
                 }
             }
 
-            RuntimeEvent::Error { error } => {
+            RuntimeEvent::Error { error, .. } => {
                 vec![OutgoingContentPart::Text {
                     text: error.to_string(),
                 }]

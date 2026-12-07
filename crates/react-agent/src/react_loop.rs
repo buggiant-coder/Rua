@@ -23,7 +23,7 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, warn};
 
 use crate::context::AgentContext;
-use crate::error::AgentError;
+use crate::error::{AgentError, ModelEventError};
 use crate::hooks::AgentHook;
 use crate::hooks::ApprovalResult;
 use crate::model_call_context::{ModelInputTokenEstimate, MODEL_INPUT_TOKEN_ESTIMATE_METADATA_KEY};
@@ -706,13 +706,23 @@ async fn run_summarizing_call(
                 response_metadata = metadata.clone();
                 break fr.clone();
             }
-            AgentEvent::Error { message, code, .. } => {
+            AgentEvent::Error {
+                message,
+                code,
+                retryable,
+                metadata,
+            } => {
                 if rua_provider::error::is_context_overflow(message, code.as_deref()) {
                     return Err(AgentError::ContextOverflow {
                         message: message.clone(),
                     });
                 }
-                return Err(AgentError::Internal(message.clone()));
+                return Err(AgentError::ModelEvent(Box::new(ModelEventError {
+                    code: code.clone(),
+                    message: message.clone(),
+                    retryable: *retryable,
+                    metadata: metadata.clone(),
+                })));
             }
             _ => {}
         }
@@ -991,7 +1001,12 @@ async fn run_model_iteration_attempt(
 
                 break fr.clone();
             }
-            AgentEvent::Error { message, code, .. } => {
+            AgentEvent::Error {
+                message,
+                code,
+                retryable,
+                metadata,
+            } => {
                 if rua_provider::error::is_context_overflow(message, code.as_deref()) {
                     return Err(AgentError::ContextOverflow {
                         message: message.clone(),
@@ -1011,7 +1026,12 @@ async fn run_model_iteration_attempt(
                     usage.as_ref(),
                 )
                 .await?;
-                return Err(AgentError::Internal(message.clone()));
+                return Err(AgentError::ModelEvent(Box::new(ModelEventError {
+                    code: code.clone(),
+                    message: message.clone(),
+                    retryable: *retryable,
+                    metadata: metadata.clone(),
+                })));
             }
             _ => {
                 if ctx.hook.after_model_event(&event).await {

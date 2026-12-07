@@ -167,6 +167,8 @@ fn error_event_maps_to_visible_agent_message_chunk() {
         error: rua_core::RuaError::Runtime {
             message: "boom".to_string(),
         },
+        code: None,
+        metadata: serde_json::Value::Null,
     };
     let notif = notification(event).unwrap();
 

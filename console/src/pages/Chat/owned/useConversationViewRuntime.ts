@@ -59,6 +59,7 @@ import {
   type ConversationStreamEvent,
   type ConversationStreamFold,
 } from "./stream";
+import { chatErrorText } from "./chatErrorText";
 import { readSseChunks, SseReadIdleTimeoutError } from "./sse";
 import { HistoryReconciliationWorker } from "./historyReconciliationWorker";
 import {
@@ -2327,11 +2328,16 @@ export function useConversationViewRuntime({
               setStatus((prev) => (prev === "streaming" ? "idle" : prev));
             }
             if (event.kind === "turn_terminal" && event.status === "failed") {
-              const detail = event.raw.detail;
-              const message = event.raw.message;
-              if (typeof detail === "string" && detail.trim()) setError(detail);
-              else if (typeof message === "string" && message.trim())
-                setError(message);
+              const text =
+                chatErrorText(event.raw.detail) ??
+                chatErrorText(event.raw.message);
+              if (text) setError(text);
+            } else if (event.kind === "failed") {
+              // ChatEvent::Error carries `code`/`metadata`; map known model
+              // codes to actionable copy and keep the raw payload for callers.
+              const text =
+                chatErrorText(event.error) ?? chatErrorText(event.raw);
+              if (text) setError(text);
             }
           }
           if (!activated && passive && sawApprovalRequest) {

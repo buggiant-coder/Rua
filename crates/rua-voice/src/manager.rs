@@ -399,7 +399,7 @@ impl VoiceManager {
                 Ok(RuntimeEvent::TextDelta { delta, .. }) => {
                     reply.push_str(&delta);
                 }
-                Ok(RuntimeEvent::Error { error }) => {
+                Ok(RuntimeEvent::Error { error, .. }) => {
                     tracing::warn!(call_sid = %call_sid, error = %error, "agent error event");
                     if reply.is_empty() {
                         return Ok("抱歉，处理出错了".to_string());

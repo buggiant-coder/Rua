@@ -5,7 +5,9 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use futures::{stream, Stream, StreamExt};
-use rua_channel::core::console::{ConsoleChannelService, ProcessRequest, SessionPersistence};
+use rua_channel::core::console::{
+    ConsoleChannelService, ProcessRequest, SessionPersistence, WebUiSseAdapter,
+};
 use rua_contract::agent::{AgentInputMessage, AgentRequest, AgentRuntime, RuntimeWarmupContext};
 use rua_core::id::SessionId;
 use rua_core::message::ContentPart;
@@ -535,7 +537,7 @@ async fn process_converts_runtime_panic_into_visible_error_terminal() {
         events.iter().any(|event| {
             matches!(
                 event,
-                Ok(RuntimeEvent::Error { error })
+                Ok(RuntimeEvent::Error { error, .. })
                     if error.to_string().contains("simulated provider panic")
             )
         }),
@@ -695,4 +697,53 @@ async fn process_separates_turn_total_from_last_model_call_usage() {
     assert_eq!(last_call["prompt_tokens"], 140);
     assert_eq!(last_call["completion_tokens"], 20);
     assert_eq!(last_call["cache_read_tokens"], 80);
+}
+
+#[test]
+fn webui_sse_adapter_preserves_stable_error_code_and_metadata() {
+    let metadata = serde_json::json!({
+        "provider_id": "deepseek",
+        "model_id": "deepseek-chat",
+        "deadline_kind": "connect",
+        "limit": 10000,
+        "elapsed": 10000,
+    });
+    let mut adapter = WebUiSseAdapter::new("chat-1".to_string());
+    let frames = adapter.map_multi(Ok(RuntimeEvent::Error {
+        error: RuaError::Runtime {
+            message: "model deadline".into(),
+        },
+        code: Some("model_connect_timeout".into()),
+        metadata: metadata.clone(),
+    }));
+
+    let error_frame = frames
+        .iter()
+        .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+        .find(|frame| frame.get("type").and_then(serde_json::Value::as_str) == Some("error"))
+        .expect("adapter must emit an error frame");
+
+    assert_eq!(error_frame["code"], "model_connect_timeout");
+    assert_eq!(error_frame["metadata"], metadata);
+}
+
+#[test]
+fn webui_sse_adapter_falls_back_to_rua_error_kind_without_a_code() {
+    let mut adapter = WebUiSseAdapter::new("chat-1".to_string());
+    let frames = adapter.map_multi(Ok(RuntimeEvent::Error {
+        error: RuaError::Runtime {
+            message: "plain failure".into(),
+        },
+        code: None,
+        metadata: serde_json::Value::Null,
+    }));
+
+    let error_frame = frames
+        .iter()
+        .filter_map(|frame| serde_json::from_str::<serde_json::Value>(frame).ok())
+        .find(|frame| frame.get("type").and_then(serde_json::Value::as_str) == Some("error"))
+        .expect("adapter must emit an error frame");
+
+    assert_eq!(error_frame["code"], "runtime");
+    assert!(error_frame["metadata"].is_null());
 }
