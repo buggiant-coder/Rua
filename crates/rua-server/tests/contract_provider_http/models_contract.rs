@@ -602,7 +602,7 @@ async fn provider_update_preserves_frozen_url_and_redacted_secret_placeholders()
     let path = test
         .tmp
         .path()
-        .join("secret/providers/providers/openai-contract.json");
+        .join("secret/providers/openai-contract.json");
     let on_disk: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).expect("read provider"))
             .expect("provider json");

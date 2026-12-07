@@ -392,7 +392,7 @@ async fn cell_ingress_persists_defaults_and_preserves_explicit_settings() {
     ));
     let cells = ProviderCells::new(
         Arc::new(FileSystemCellStore::new()),
-        dir.path().join("providers").join("providers"),
+        dir.path().join("providers"),
     );
     let mut cfg = config("openai", "gpt-5.6-sol");
     cfg.models = vec![serde_json::from_value::<ProviderModelEntry>(
@@ -402,10 +402,7 @@ async fn cell_ingress_persists_defaults_and_preserves_explicit_settings() {
     cells.cell("openai").write(cfg).await.unwrap();
     let stored: Value = serde_json::from_slice(
         &std::fs::read(
-            dir.path()
-                .join("providers")
-                .join("providers")
-                .join("openai.json"),
+            dir.path().join("providers").join("openai.json"),
         )
         .unwrap(),
     )

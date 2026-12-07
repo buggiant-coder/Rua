@@ -101,7 +101,7 @@ struct Harness {
 impl Harness {
     fn new() -> Self {
         let tmp = tempfile::tempdir().expect("tempdir");
-        let base_dir = tmp.path().join("providers/providers");
+        let base_dir = tmp.path().join("providers");
         let store = Arc::new(FileSystemCellStore::new());
         let manager = Arc::new(ProviderManager::with_config_loader(
             ProviderConfigLoader::new(tmp.path()),

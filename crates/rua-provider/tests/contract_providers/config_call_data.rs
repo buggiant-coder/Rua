@@ -188,7 +188,7 @@ async fn ui_oauth_cli_and_sync_writes_produce_the_same_request() {
     let base_url = upstream.base_url();
     let cells = ProviderCells::new(
         Arc::new(FileSystemCellStore::new()),
-        dir.path().join("providers").join("providers"),
+        dir.path().join("providers"),
     );
 
     // UI / OAuth: locked read-modify-write through the cells wrapper.
@@ -339,7 +339,7 @@ async fn concurrent_updates_keep_every_field_and_do_not_duplicate_models() {
     let dir = tempfile::tempdir().unwrap();
     let cells = Arc::new(ProviderCells::new(
         Arc::new(FileSystemCellStore::new()),
-        dir.path().join("providers").join("providers"),
+        dir.path().join("providers"),
     ));
     cells
         .cell("call-data")

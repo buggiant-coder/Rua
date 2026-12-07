@@ -17,7 +17,7 @@ fn provider_payload(id: &str, api_key: &str) -> serde_json::Value {
 #[tokio::test]
 async fn load_all_providers_skips_invalid_json_and_non_json_files() {
     let dir = tempfile::tempdir().unwrap();
-    let providers_dir = dir.path().join("providers/providers");
+    let providers_dir = dir.path().join("providers");
     std::fs::create_dir_all(&providers_dir).unwrap();
     std::fs::write(providers_dir.join("bad-provider.json"), "{invalid-json").unwrap();
     std::fs::write(providers_dir.join("notes.txt"), "not a provider").unwrap();
@@ -54,6 +54,44 @@ async fn load_all_providers_skips_invalid_json_and_non_json_files() {
     );
 }
 
+/// Provider records share `secret/providers/` with `default_model.json`, so a
+/// directory scan must not mistake the active-model file for a provider (the
+/// sync export reads the same directory through `snapshot_provider_commits`).
+#[tokio::test]
+async fn provider_scans_skip_default_model_file_in_shared_providers_dir() {
+    let dir = tempfile::tempdir().unwrap();
+    let providers_dir = dir.path().join("providers");
+    std::fs::create_dir_all(&providers_dir).unwrap();
+    std::fs::write(
+        providers_dir.join("good-provider.json"),
+        serde_json::to_string_pretty(&provider_payload("good-provider", "sk-good")).unwrap(),
+    )
+    .unwrap();
+    std::fs::write(
+        providers_dir.join("default_model.json"),
+        serde_json::to_string_pretty(&serde_json::json!({
+            "provider_id": "good-provider",
+            "model": "model-a"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let loader = ProviderConfigLoader::new(dir.path());
+
+    let providers = loader.load_all_providers().await.unwrap();
+    assert_eq!(
+        providers.iter().map(|p| p.id.as_str()).collect::<Vec<_>>(),
+        vec!["good-provider"]
+    );
+
+    let commits = loader.snapshot_provider_commits().await.unwrap();
+    assert_eq!(
+        commits.iter().map(|c| c.provider_id.as_str()).collect::<Vec<_>>(),
+        vec!["good-provider"]
+    );
+}
+
 #[tokio::test]
 async fn save_provider_with_key_encrypts_api_key_but_keeps_provider_json_editable() {
     let dir = tempfile::tempdir().unwrap();
@@ -66,7 +104,7 @@ async fn save_provider_with_key_encrypts_api_key_but_keeps_provider_json_editabl
         .insert("future_field".into(), serde_json::json!({"kept": true}));
     loader.save_provider(&provider).await.unwrap();
 
-    let path = dir.path().join("providers/providers/encrypted.json");
+    let path = dir.path().join("providers/encrypted.json");
     let raw = std::fs::read(&path).unwrap();
     let on_disk: serde_json::Value = serde_json::from_slice(&raw).unwrap();
 
@@ -162,7 +200,7 @@ async fn save_provider_with_key_encrypts_api_keys_and_secret_custom_headers() {
 
     loader.save_provider(&provider).await.unwrap();
 
-    let path = dir.path().join("providers/providers/multi-secret.json");
+    let path = dir.path().join("providers/multi-secret.json");
     let raw = std::fs::read_to_string(&path).unwrap();
     let on_disk: serde_json::Value = serde_json::from_str(&raw).unwrap();
     assert_eq!(on_disk["api_key"]["rua_encrypted"], true);
@@ -223,7 +261,7 @@ async fn load_all_with_key_skips_wrong_key_encrypted_provider_without_dropping_v
 #[tokio::test]
 async fn load_provider_defaults_null_python_fields_and_preserves_unknown_fields() {
     let dir = tempfile::tempdir().unwrap();
-    let providers_dir = dir.path().join("providers/providers");
+    let providers_dir = dir.path().join("providers");
     std::fs::create_dir_all(&providers_dir).unwrap();
     std::fs::write(
         providers_dir.join("nullable.json"),
@@ -281,7 +319,7 @@ async fn load_provider_defaults_null_python_fields_and_preserves_unknown_fields(
 #[tokio::test]
 async fn load_provider_accepts_model_dicts_and_preserves_model_unknown_fields() {
     let dir = tempfile::tempdir().unwrap();
-    let providers_dir = dir.path().join("providers/providers");
+    let providers_dir = dir.path().join("providers");
     std::fs::create_dir_all(&providers_dir).unwrap();
     std::fs::write(
         providers_dir.join("model-dicts.json"),
@@ -374,7 +412,7 @@ async fn default_model_accepts_python_model_id_alias_and_preserves_unknown_field
 #[tokio::test]
 async fn load_provider_accepts_camel_case_thinking_fields_without_projection() {
     let dir = tempfile::tempdir().unwrap();
-    let providers_dir = dir.path().join("providers/providers");
+    let providers_dir = dir.path().join("providers");
     std::fs::create_dir_all(&providers_dir).unwrap();
     std::fs::write(
         providers_dir.join("gemini-thinking.json"),
@@ -404,7 +442,7 @@ async fn load_provider_accepts_camel_case_thinking_fields_without_projection() {
 #[tokio::test]
 async fn dashscope_effort_thinking_fields_do_not_project_to_extra_body() {
     let dir = tempfile::tempdir().unwrap();
-    let providers_dir = dir.path().join("providers/providers");
+    let providers_dir = dir.path().join("providers");
     std::fs::create_dir_all(&providers_dir).unwrap();
     std::fs::write(
         providers_dir.join("dashscope-effort.json"),
@@ -439,7 +477,7 @@ async fn dashscope_effort_thinking_fields_do_not_project_to_extra_body() {
 #[tokio::test]
 async fn load_provider_does_not_rewrite_legacy_plaintext_or_materialize_defaults() {
     let dir = tempfile::tempdir().unwrap();
-    let providers_dir = dir.path().join("providers/providers");
+    let providers_dir = dir.path().join("providers");
     std::fs::create_dir_all(&providers_dir).unwrap();
     let payload = serde_json::json!({
         "id": "anthropic",

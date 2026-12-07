@@ -138,23 +138,12 @@ pub(crate) fn is_dir_writable(path: &Path) -> bool {
 }
 
 pub fn find_providers_dir(sd: &Path) -> Option<PathBuf> {
-    let nested = sd.join("providers").join("providers");
-    if nested.is_dir() {
-        return Some(nested);
-    }
-    let flat = sd.join("providers");
-    if flat.is_dir() {
-        return Some(flat);
-    }
-    None
+    let providers_dir = sd.join("providers");
+    providers_dir.is_dir().then_some(providers_dir)
 }
 
 pub fn find_default_model_path(sd: &Path) -> PathBuf {
-    let nested = sd.join("providers").join("default_model.json");
-    if nested.is_file() {
-        return nested;
-    }
-    sd.join("default_model.json")
+    sd.join("providers").join("default_model.json")
 }
 
 pub fn load_providers(providers_dir: &Path) -> Vec<ProviderDiagEntry> {

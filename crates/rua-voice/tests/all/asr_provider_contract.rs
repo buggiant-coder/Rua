@@ -47,7 +47,7 @@ async fn make_manager(
 ) -> (VoiceManager, TempDir) {
     let tmp = TempDir::new().unwrap();
     let secret_dir = tmp.path().join("secret");
-    let provider_dir = secret_dir.join("providers/providers");
+    let provider_dir = secret_dir.join("providers");
     std::fs::create_dir_all(&provider_dir).unwrap();
     std::fs::write(
         provider_dir.join(format!("{provider_id}.json")),
@@ -84,7 +84,7 @@ async fn make_manager(
 async fn make_manager_with_asr_config(asr: AsrConfig) -> (VoiceManager, TempDir) {
     let tmp = TempDir::new().unwrap();
     let secret_dir = tmp.path().join("secret");
-    std::fs::create_dir_all(secret_dir.join("providers/providers")).unwrap();
+    std::fs::create_dir_all(secret_dir.join("providers")).unwrap();
 
     let tts = TtsConfig {
         provider_type: "disabled".into(),

@@ -61,7 +61,7 @@ impl TaskRunner for ImmediateTaskRunner {
 fn build_state(sync_enabled: bool, with_network: bool) -> (AppState, TempDir) {
     let tmp = TempDir::new().expect("tempdir");
     std::fs::create_dir_all(tmp.path().join("agents/default")).expect("seed workspace");
-    std::fs::create_dir_all(tmp.path().join("secret/providers/providers"))
+    std::fs::create_dir_all(tmp.path().join("secret/providers"))
         .expect("seed providers dir");
 
     if sync_enabled {

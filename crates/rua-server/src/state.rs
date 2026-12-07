@@ -512,7 +512,7 @@ impl AppState {
         );
         let provider_cells = Arc::new(rua_provider::ProviderCells::with_key(
             Arc::clone(&cell_store),
-            secret_dir.join("providers").join("providers"),
+            secret_dir.join("providers"),
             device_key_bytes,
         ));
         let shared_mcp_cells = Arc::new(rua_mcp::SharedMcpCells::with_key(

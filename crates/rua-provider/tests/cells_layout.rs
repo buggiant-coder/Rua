@@ -68,7 +68,7 @@ struct Harness {
 
 fn make_harness() -> Harness {
     let tmp = TempDir::new().expect("tempdir");
-    let base_dir = tmp.path().join("providers/providers");
+    let base_dir = tmp.path().join("providers");
     let store = Arc::new(FileSystemCellStore::new());
     let manager = Arc::new(ProviderManager::with_config_loader(
         ProviderConfigLoader::new(tmp.path()),
@@ -84,7 +84,7 @@ fn make_harness() -> Harness {
 
 fn make_encrypted_harness() -> Harness {
     let tmp = TempDir::new().expect("tempdir");
-    let base_dir = tmp.path().join("providers/providers");
+    let base_dir = tmp.path().join("providers");
     let store = Arc::new(FileSystemCellStore::new());
     let manager = Arc::new(ProviderManager::with_config_loader(
         ProviderConfigLoader::with_key(tmp.path(), [7_u8; 32]),
@@ -427,7 +427,7 @@ async fn encrypted_cell_update_encrypts_legacy_plaintext_file() {
 #[tokio::test]
 async fn loader_and_cells_share_one_provider_store() {
     let tmp = TempDir::new().expect("tempdir");
-    let base_dir = tmp.path().join("providers/providers");
+    let base_dir = tmp.path().join("providers");
     let key = [11_u8; 32];
     let loader = ProviderConfigLoader::with_key(tmp.path(), key);
     let manager = Arc::new(ProviderManager::with_config_loader(
