@@ -64,20 +64,23 @@ function modeDetail(
     case "power_saver":
       return t(
         "deviceSync.powerSaverDetail",
-        "每 10 分钟同步一次 · 空闲 1 分钟后断开设备连接",
+        "Syncs every 10 minutes · Disconnects from devices after 1 minute idle",
       );
     case "balanced":
       return t(
         "deviceSync.balancedDetail",
-        "每 10 分钟同步一次 · 保持设备连接 · 允许后台定时同步",
+        "Syncs every 10 minutes · Keeps devices connected · Allows scheduled background sync",
       );
     default:
       return mobile
         ? t(
             "deviceSync.realtimeDetailMobile",
-            "保持设备连接 · 后台常驻 · 不休眠",
+            "Keeps devices connected · Runs in background · Never sleeps",
           )
-        : t("deviceSync.realtimeDetail", "保持设备连接 · 后台常驻");
+        : t(
+            "deviceSync.realtimeDetail",
+            "Keeps devices connected · Runs in background",
+          );
   }
 }
 

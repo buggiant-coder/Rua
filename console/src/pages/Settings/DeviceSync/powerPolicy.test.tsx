@@ -142,7 +142,9 @@ describe("DeviceSyncPage power policy", () => {
     expect(screen.queryByLabelText("Balanced")).not.toBeInTheDocument();
     expect(screen.queryByLabelText("Custom")).not.toBeInTheDocument();
     expect(
-      screen.getByText("保持设备连接 · 后台常驻", { exact: true }),
+      screen.getByText("Keeps devices connected · Runs in background", {
+        exact: true,
+      }),
     ).toBeInTheDocument();
   });
 
@@ -157,13 +159,19 @@ describe("DeviceSyncPage power policy", () => {
     expect(screen.getByLabelText("Realtime")).toBeInTheDocument();
     expect(screen.queryByLabelText("Custom")).not.toBeInTheDocument();
     expect(
-      screen.getByText("每 10 分钟同步一次 · 空闲 1 分钟后断开设备连接"),
+      screen.getByText(
+        "Syncs every 10 minutes · Disconnects from devices after 1 minute idle",
+      ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("每 10 分钟同步一次 · 保持设备连接 · 允许后台定时同步"),
+      screen.getByText(
+        "Syncs every 10 minutes · Keeps devices connected · Allows scheduled background sync",
+      ),
     ).toBeInTheDocument();
     expect(
-      screen.getByText("保持设备连接 · 后台常驻 · 不休眠"),
+      screen.getByText(
+        "Keeps devices connected · Runs in background · Never sleeps",
+      ),
     ).toBeInTheDocument();
   });
 
