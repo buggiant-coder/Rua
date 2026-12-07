@@ -258,9 +258,7 @@ test("draft survives route switching and is flushed on backgrounding", async ({
   );
   await expect(input).toHaveValue("Unsaved Chinese draft 草稿");
   await input.fill("Updated 草稿");
-  await page.evaluate(() =>
-    window.dispatchEvent(new Event("rua:background")),
-  );
+  await page.evaluate(() => window.dispatchEvent(new Event("rua:background")));
   expect(
     await page.evaluate(() =>
       sessionStorage.getItem("rua_input_draft_composer-agent:composer-chat"),
@@ -272,9 +270,7 @@ test("streaming a reply preserves composition text and settled history", async (
   page,
 }) => {
   const input = page.locator(".rua-owned-composer textarea");
-  const firstAnswer = page
-    .locator('[data-rua-chat-role="assistant"]')
-    .first();
+  const firstAnswer = page.locator('[data-rua-chat-role="assistant"]').first();
   const originalAnswer = await firstAnswer.textContent();
   await input.dispatchEvent("compositionstart", { data: "" });
   await input.fill("zhong");

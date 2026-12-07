@@ -153,8 +153,7 @@ export function useConversationViewport({
     const focus = document.activeElement?.closest<HTMLElement>(
       "[data-rua-turn-key]",
     );
-    if (focus && scroller?.contains(focus))
-      keep.add(focus.dataset.ruaTurnKey!);
+    if (focus && scroller?.contains(focus)) keep.add(focus.dataset.ruaTurnKey!);
     const selection = window.getSelection();
     if (
       selection &&
@@ -255,9 +254,9 @@ export function useConversationViewport({
     // Width changes and newly restored turns can make the estimated index
     // briefly stale. Resolve against the bounded mounted DOM in that case.
     if (!row || !intersectsTop(row))
-      row = [
-        ...node.querySelectorAll<HTMLElement>("[data-rua-turn-key]"),
-      ].find(intersectsTop);
+      row = [...node.querySelectorAll<HTMLElement>("[data-rua-turn-key]")].find(
+        intersectsTop,
+      );
     if (!row) return;
     const message = [
       ...row.querySelectorAll<HTMLElement>("[data-rua-chat-message-id]"),
@@ -280,8 +279,7 @@ export function useConversationViewport({
               "[data-rua-chat-message-id]",
             ) ?? []),
           ].find(
-            (element) =>
-              element.dataset.ruaChatMessageId === anchor.messageId,
+            (element) => element.dataset.ruaChatMessageId === anchor.messageId,
           )
         : undefined;
       const target = message ?? row;

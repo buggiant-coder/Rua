@@ -180,9 +180,7 @@ test.describe("runtime config", () => {
         .locator(".rua-number-input")
         .first()
         .fill(String(nextMaxIters));
-      const autoContinueToggle = page
-        .locator("input.rua-toggle-input")
-        .first();
+      const autoContinueToggle = page.locator("input.rua-toggle-input").first();
       if ((await autoContinueToggle.isChecked()) !== nextAutoContinue) {
         await autoContinueToggle.click();
       }

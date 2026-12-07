@@ -1,8 +1,6 @@
 {
   "bundle": {
-    "targets": [
-      "deb"
-    ],
+    "targets": ["deb"],
     "createUpdaterArtifacts": false,
     "linux": {
       "deb": {

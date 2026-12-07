@@ -115,7 +115,9 @@ describe("Sidebar", () => {
     const skillsButton = screen.getByRole("button", { name: /Skills/ });
     expect(skillsButton.className).toContain("navItemActive");
 
-    fireEvent.click(screen.getByRole("button", { name: "Back to conversations" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Back to conversations" }),
+    );
 
     expect(onNavigateMock).toHaveBeenCalledWith(`/chats/${id}`);
     expect(
@@ -138,7 +140,9 @@ describe("Sidebar", () => {
     expect(
       screen.getByRole("button", { name: /Agents/ }).className,
     ).not.toContain("navItemActive");
-    fireEvent.click(screen.getByRole("button", { name: "Back to conversations" }));
+    fireEvent.click(
+      screen.getByRole("button", { name: "Back to conversations" }),
+    );
     expect(onNavigateMock).not.toHaveBeenCalled();
   });
 });

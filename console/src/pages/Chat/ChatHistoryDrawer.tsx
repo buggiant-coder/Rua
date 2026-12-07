@@ -562,9 +562,7 @@ function CollaborationChatRow({
         onClick={() => onSelect(chat)}
         aria-label={titleForChat(chat)}
       >
-        <span className="rua-owned-chat-list-title">
-          {titleForChat(chat)}
-        </span>
+        <span className="rua-owned-chat-list-title">{titleForChat(chat)}</span>
         <span className="rua-owned-collaboration-meta">
           <span>{executor}</span>
           <span
@@ -659,9 +657,7 @@ function ChatHistoryListRow({
       }}
     >
       <div className="rua-owned-chat-list-item-main">
-        <span className="rua-owned-chat-list-title">
-          {titleForChat(chat)}
-        </span>
+        <span className="rua-owned-chat-list-title">{titleForChat(chat)}</span>
         {collaboration ? (
           <span className="rua-owned-chat-collaboration-meta">
             <span>
@@ -733,9 +729,7 @@ function ChatHistoryListRow({
             aria-hidden="true"
           />
           {!projectArchive ? (
-            <span className="rua-owned-chat-channel-text">
-              {channelLabel}
-            </span>
+            <span className="rua-owned-chat-channel-text">{channelLabel}</span>
           ) : null}
         </span>
         <button

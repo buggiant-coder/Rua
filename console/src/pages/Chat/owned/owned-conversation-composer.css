@@ -150,8 +150,7 @@
   outline: none;
 }
 
-.rua-owned-composer-attachment.is-file
-  .rua-owned-composer-attachment-remove {
+.rua-owned-composer-attachment.is-file .rua-owned-composer-attachment-remove {
   top: 50%;
   transform: translateY(-50%);
 }

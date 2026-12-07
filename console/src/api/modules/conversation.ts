@@ -41,10 +41,9 @@ function conversationPath(chatId: string): string {
 
 export const conversationApi = {
   updateConfiguration: (chatId: string) =>
-    request<ChatConfiguration>(
-      `${conversationPath(chatId)}/configuration`,
-      { method: "PUT" },
-    ),
+    request<ChatConfiguration>(`${conversationPath(chatId)}/configuration`, {
+      method: "PUT",
+    }),
 
   submit: (
     chatId: string,

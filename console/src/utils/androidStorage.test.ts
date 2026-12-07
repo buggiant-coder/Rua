@@ -13,9 +13,9 @@ describe("Android storage permission routing", () => {
     expect(isAndroidExternalPath("/storage/emulated/0")).toBe(true);
     expect(isAndroidExternalPath("/sdcard/Download")).toBe(true);
     expect(isAndroidExternalPath("/storage-backup")).toBe(false);
-    expect(
-      isAndroidExternalPath("/data/data/com.rua.mobile/files/home"),
-    ).toBe(false);
+    expect(isAndroidExternalPath("/data/data/com.rua.mobile/files/home")).toBe(
+      false,
+    );
   });
   it("requires permission only for local external paths in the APK", () => {
     window.MobileStorage = {

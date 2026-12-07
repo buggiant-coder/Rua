@@ -19,10 +19,7 @@ test("bundled monospace keeps ASCII-art glyphs on one character grid", async ({
     document.body.appendChild(probe);
 
     const fontFamily = getComputedStyle(probe).fontFamily;
-    const loadedFaces = await document.fonts.load(
-      '20px "Rua Mono"',
-      "0 ─┌│×►",
-    );
+    const loadedFaces = await document.fonts.load('20px "Rua Mono"', "0 ─┌│×►");
     const widths = ["0", " ", "─", "┌", "│", "×", "►"].map((glyph) => {
       probe.textContent = glyph;
       return probe.getBoundingClientRect().width;

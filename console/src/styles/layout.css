@@ -106,8 +106,7 @@ html.dark-mode .rua-picker-cell-in-range .rua-picker-cell-inner {
 html.dark-mode .rua-picker-cell-in-view.rua-picker-cell-range-hover::before,
 html.dark-mode
   .rua-picker-cell-in-view.rua-picker-cell-range-hover-start::after,
-html.dark-mode
-  .rua-picker-cell-in-view.rua-picker-cell-range-hover-end::after {
+html.dark-mode .rua-picker-cell-in-view.rua-picker-cell-range-hover-end::after {
   border-color: var(--primary);
 }
 html.dark-mode .rua-picker-footer {

@@ -106,9 +106,7 @@ export function createMarkdownComponents({
           <div className="rua-markdown-alert-title">
             {match[1].toUpperCase()}
           </div>
-          <div className="rua-markdown-alert-body">
-            {renderMarkdown(body)}
-          </div>
+          <div className="rua-markdown-alert-body">{renderMarkdown(body)}</div>
         </div>
       );
     },

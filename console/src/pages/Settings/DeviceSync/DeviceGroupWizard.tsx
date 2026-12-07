@@ -130,10 +130,10 @@ export default function DeviceGroupWizard({
     password.length === 0
       ? "transparent"
       : passwordTooWeak
-        ? "var(--danger-fg)"
-        : estimatedBits < 75
-          ? "var(--warning-fg)"
-          : "var(--success-fg)";
+      ? "var(--danger-fg)"
+      : estimatedBits < 75
+      ? "var(--warning-fg)"
+      : "var(--success-fg)";
   const strengthLevel =
     password.length === 0 ? "empty" : passwordTooWeak ? "weak" : "strong";
 
@@ -181,8 +181,8 @@ export default function DeviceGroupWizard({
     step === "choose"
       ? tr(t, "deviceSync.onboardingTitle", "What should this device do?")
       : step === "credentials"
-        ? tr(t, "deviceSync.createGroup", "Create a device group")
-        : tr(t, "deviceSync.saveCredentials", "Save your credentials");
+      ? tr(t, "deviceSync.createGroup", "Create a device group")
+      : tr(t, "deviceSync.saveCredentials", "Save your credentials");
 
   return (
     <Modal
@@ -367,7 +367,11 @@ export default function DeviceGroupWizard({
                   ? tr(t, "deviceSync.hidePassword", "Hide")
                   : tr(t, "deviceSync.revealPassword", "Show")}
               </Btn>
-              <Btn size="sm" variant="outline" onClick={() => void handleCopy()}>
+              <Btn
+                size="sm"
+                variant="outline"
+                onClick={() => void handleCopy()}
+              >
                 {tr(t, "deviceSync.copy", "Copy")}
               </Btn>
             </div>

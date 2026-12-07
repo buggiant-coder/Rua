@@ -20,9 +20,7 @@ export default function FormField({
     <div className={`rua-field${className ? ` ${className}` : ""}`}>
       {label && (
         <label
-          className={`rua-field-label${
-            required ? " rua-field-required" : ""
-          }`}
+          className={`rua-field-label${required ? " rua-field-required" : ""}`}
         >
           {label}
         </label>

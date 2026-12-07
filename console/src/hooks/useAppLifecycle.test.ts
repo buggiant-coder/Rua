@@ -45,7 +45,10 @@ describe("useAppLifecycle", () => {
     const [url, opts] = fetchSpy.mock.calls[0];
     expect(url).toBe("http://test/platform/lifecycle");
     expect(opts.method).toBe("POST");
-    expect(JSON.parse(opts.body)).toEqual({ event: "foreground", scope: "document" });
+    expect(JSON.parse(opts.body)).toEqual({
+      event: "foreground",
+      scope: "document",
+    });
   });
 
   it("fires POST when visibilitychange -> visible", () => {

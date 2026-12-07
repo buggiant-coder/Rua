@@ -8,10 +8,7 @@ import { WebSocket } from "undici";
 
 const execFile = promisify(execFileCallback);
 const cdpUrl = requiredEnv("RUA_ANDROID_E2E_CDP_URL").replace(/\/$/, "");
-const baseUrl = requiredEnv("RUA_ANDROID_E2E_WEB_BASE_URL").replace(
-  /\/$/,
-  "",
-);
+const baseUrl = requiredEnv("RUA_ANDROID_E2E_WEB_BASE_URL").replace(/\/$/, "");
 let remoteDeviceId = process.env.RUA_ANDROID_E2E_REMOTE_DEVICE_ID;
 let hostApiToken;
 const artifactDir = requiredEnv("RUA_ANDROID_E2E_ARTIFACT_DIR");
@@ -54,7 +51,9 @@ async function requestJson(base, method, requestPath, body) {
     method,
     headers: {
       ...(body === undefined ? {} : { "Content-Type": "application/json" }),
-      ...(base === hostApiUrl && hostApiToken ? { Authorization: `Bearer ${hostApiToken}` } : {}),
+      ...(base === hostApiUrl && hostApiToken
+        ? { Authorization: `Bearer ${hostApiToken}` }
+        : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
@@ -484,7 +483,10 @@ async function createSession(client, placement) {
     'document.querySelector(".rua-terminal-page-header button:has(.lucide-plus)")?.disabled === false',
     "terminal profiles did not enable session creation",
   );
-  await clickSelector(client, ".rua-terminal-page-header button:has(.lucide-plus)");
+  await clickSelector(
+    client,
+    ".rua-terminal-page-header button:has(.lucide-plus)",
+  );
 
   const dialogDeadline = Date.now() + 2_000;
   while (Date.now() < dialogDeadline) {
@@ -511,7 +513,10 @@ async function createSession(client, placement) {
         'document.querySelector(".rua-ui-select-option:not(.rua-ui-select-option--disabled)") !== null',
         "terminal profile options did not load",
       );
-      await clickSelector(client, ".rua-ui-select-option:not(.rua-ui-select-option--disabled)");
+      await clickSelector(
+        client,
+        ".rua-ui-select-option:not(.rua-ui-select-option--disabled)",
+      );
       await waitFor(
         client,
         `(() => {
@@ -1079,7 +1084,9 @@ async function assertRouteContinuity(client, session) {
   );
   const after = (await readDiagnostics(client)).filter(
     (item) =>
-      item.at >= switchedAt && item.event === "attach_start" && item.session_id === session.sessionId,
+      item.at >= switchedAt &&
+      item.event === "attach_start" &&
+      item.session_id === session.sessionId,
   ).length;
   assert.equal(after, 0, "route switch reattached the active terminal");
 }
@@ -1200,7 +1207,9 @@ async function assertBackgroundRecovery(client, session, remoteId) {
         // visibility alone, asks the runtime to recover from a snapshot.
         if (
           window.__ruaInjectedActivityFailures < window.__ruaActivityFailureLimit &&
-          url.includes("/api/terminal/sessions/" + ${JSON.stringify(session.sessionId)} + "/activity?")
+          url.includes("/api/terminal/sessions/" + ${JSON.stringify(
+            session.sessionId,
+          )} + "/activity?")
         ) {
           window.__ruaInjectedActivityFailures += 1;
           return new Response("acceptance transport unavailable", { status: 503 });
@@ -1298,7 +1307,11 @@ async function assertBackgroundRecovery(client, session, remoteId) {
   );
 
   await adb("shell", "input", "keyevent", "3");
-  await waitFor(client, "document.hidden === true", "fault recovery did not hide the document");
+  await waitFor(
+    client,
+    "document.hidden === true",
+    "fault recovery did not hide the document",
+  );
   const secondSuspended = await waitForApi(
     "/api/platform/device-network-availability",
     (snapshot) =>
@@ -1308,7 +1321,11 @@ async function assertBackgroundRecovery(client, session, remoteId) {
   );
   await evaluate(client, "window.__ruaActivityFailureLimit = 2");
   await adb("shell", "am", "start", "-n", androidActivity);
-  await waitFor(client, "document.hidden === false", "fault recovery did not resume the document");
+  await waitFor(
+    client,
+    "document.hidden === false",
+    "fault recovery did not resume the document",
+  );
   const secondReady = await waitForApi(
     "/api/platform/device-network-availability",
     (snapshot) =>
@@ -1397,7 +1414,10 @@ async function assertBackgroundRecovery(client, session, remoteId) {
     first_ready_revision: firstReady.revision,
     second_ready_revision: secondReady.revision,
     injected_runtime_not_ready: 1,
-    injected_transport_failures: await evaluate(client, "window.__ruaInjectedActivityFailures"),
+    injected_transport_failures: await evaluate(
+      client,
+      "window.__ruaInjectedActivityFailures",
+    ),
     recovery_start_count: diagnostics.filter(
       (item) => item.event === "recovery_start",
     ).length,
@@ -1526,7 +1546,13 @@ async function startChatRecoveryMock() {
         await Promise.race([
           replaySent,
           new Promise((_, reject) => {
-            timer = setTimeout(() => reject(new Error("Chat fixture did not receive the recovery turn")), 60_000);
+            timer = setTimeout(
+              () =>
+                reject(
+                  new Error("Chat fixture did not receive the recovery turn"),
+                ),
+              60_000,
+            );
           }),
         ]);
       } finally {
@@ -1613,7 +1639,10 @@ async function assertChatRecovery(client, mobileDeviceId) {
       allow_background_runtime: false,
       allow_background_scheduled_sync: false,
     });
-    await navigate(client, `${baseUrl}/agents/default/chats/${encodeURIComponent(chatId)}`);
+    await navigate(
+      client,
+      `${baseUrl}/agents/default/chats/${encodeURIComponent(chatId)}`,
+    );
     await waitFor(
       client,
       `document.querySelector(".rua-owned-chat-page") !== null &&
@@ -1932,7 +1961,8 @@ const client = await connectPageTarget();
 try {
   // The production WebView receives its private resident token at document start.
   // Raw harness fetches must use the same authenticated HTTP boundary as the UI.
-  await client.send("Page.addScriptToEvaluateOnNewDocument", { source: `
+  await client.send("Page.addScriptToEvaluateOnNewDocument", {
+    source: `
     (() => {
       const original = window.fetch;
       window.fetch = (input, init = {}) => {
@@ -1946,20 +1976,39 @@ try {
         return original.call(window, input, init);
       };
     })();
-  ` });
+  `,
+  });
   await navigate(client, baseUrl);
-  hostApiToken = await evaluate(client, "localStorage.getItem('rua_auth_token')");
+  hostApiToken = await evaluate(
+    client,
+    "localStorage.getItem('rua_auth_token')",
+  );
   assert(hostApiToken, "Private WebView authentication missing");
   if (!remoteDeviceId) {
     await requestJson(remoteApiUrl, "POST", "/api/sync/enable");
     await apiJson("POST", "/api/sync/enable");
     const remote = await requestJson(remoteApiUrl, "GET", "/api/sync/devices");
-    remoteDeviceId = remote.devices.find(device => device.is_self)?.device_id;
+    remoteDeviceId = remote.devices.find((device) => device.is_self)?.device_id;
     assert(remoteDeviceId, "Host peer identity missing");
-    const invitation = await requestJson(remoteApiUrl, "POST", "/api/sync/pairing/initiate");
+    const invitation = await requestJson(
+      remoteApiUrl,
+      "POST",
+      "/api/sync/pairing/initiate",
+    );
     await apiJson("POST", "/api/sync/pairing/join", { pin: invitation.pin });
-    await waitForApi("/api/sync/devices", value => value.devices.some(device => device.device_id === remoteDeviceId), "Host peer did not pair");
-    await waitForApi(`/api/terminal/profiles?execution_device=${encodeURIComponent(remoteDeviceId)}`, value => !!value, "Remote terminal placement unavailable");
+    await waitForApi(
+      "/api/sync/devices",
+      (value) =>
+        value.devices.some((device) => device.device_id === remoteDeviceId),
+      "Host peer did not pair",
+    );
+    await waitForApi(
+      `/api/terminal/profiles?execution_device=${encodeURIComponent(
+        remoteDeviceId,
+      )}`,
+      (value) => !!value,
+      "Remote terminal placement unavailable",
+    );
   }
   await evaluate(
     client,
@@ -2127,11 +2176,19 @@ try {
 } catch (error) {
   await writeFile(
     path.join(artifactDir, "terminal-failure-responses.json"),
-    JSON.stringify(await evaluate(client, "window.__ruaBackgroundResponses ?? []"), null, 2),
+    JSON.stringify(
+      await evaluate(client, "window.__ruaBackgroundResponses ?? []"),
+      null,
+      2,
+    ),
   );
   await writeFile(
     path.join(artifactDir, "terminal-failure-diagnostics.json"),
-    `${JSON.stringify(safeDiagnostics(await readDiagnostics(client)), null, 2)}\n`,
+    `${JSON.stringify(
+      safeDiagnostics(await readDiagnostics(client)),
+      null,
+      2,
+    )}\n`,
   );
   throw error;
 } finally {

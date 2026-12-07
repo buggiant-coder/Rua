@@ -214,9 +214,9 @@ export default function Slider({
 
   return (
     <div
-      className={`rua-ui-slider${
-        disabled ? " rua-ui-slider--disabled" : ""
-      }${className ? ` ${className}` : ""}`}
+      className={`rua-ui-slider${disabled ? " rua-ui-slider--disabled" : ""}${
+        className ? ` ${className}` : ""
+      }`}
       style={style}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}

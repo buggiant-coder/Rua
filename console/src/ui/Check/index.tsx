@@ -11,12 +11,7 @@ export default forwardRef<
         className ? ` ${className}` : ""
       }`}
     >
-      <input
-        ref={ref}
-        type="checkbox"
-        className="rua-check-input"
-        {...props}
-      />
+      <input ref={ref} type="checkbox" className="rua-check-input" {...props} />
       <span className="rua-check-box" />
       {children && <span className="rua-check-label">{children}</span>}
     </label>

@@ -325,10 +325,7 @@ describe("HooksPage", () => {
   });
 
   it("opens Project Hooks on the Project most recently used by Project Chat", async () => {
-    localStorage.setItem(
-      "rua_project_last_project",
-      secondProject.project_id,
-    );
+    localStorage.setItem("rua_project_last_project", secondProject.project_id);
     listProjectDefinitions.mockResolvedValue([]);
     const initialData: HooksInitialData = {
       agentId: "agent-1",

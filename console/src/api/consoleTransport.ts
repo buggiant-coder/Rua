@@ -213,28 +213,25 @@ export class ConsoleTransport {
         /\/(?:activity|conversation-activity|live|events)(?:\?|$)/.test(path);
       const deadline = persistent
         ? undefined
-        : setTimeout(
-            () => {
-              // Independent client-side timer: the server has its own 30s
-              // deadline and reports [server-deadline]. This one fires when
-              // the reply never arrived, including a reply the server already
-              // dropped on its side.
-              console.warn("[console-transport] client request deadline", {
-                channelId: id,
-                path,
-              });
-              this.finish(
-                id,
-                Object.assign(
-                  new Error(
-                    "Console request deadline exceeded [client-deadline]; the page gave up waiting for this operation (the server has its own independent timer)",
-                  ),
-                  { code: "client_request_deadline", channelId: id, path },
+        : setTimeout(() => {
+            // Independent client-side timer: the server has its own 30s
+            // deadline and reports [server-deadline]. This one fires when
+            // the reply never arrived, including a reply the server already
+            // dropped on its side.
+            console.warn("[console-transport] client request deadline", {
+              channelId: id,
+              path,
+            });
+            this.finish(
+              id,
+              Object.assign(
+                new Error(
+                  "Console request deadline exceeded [client-deadline]; the page gave up waiting for this operation (the server has its own independent timer)",
                 ),
-              );
-            },
-            CLIENT_DEADLINE_MS,
-          );
+                { code: "client_request_deadline", channelId: id, path },
+              ),
+            );
+          }, CLIENT_DEADLINE_MS);
       const channel: Channel = {
         frame: {
           type: "open",

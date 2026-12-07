@@ -37,9 +37,7 @@ export default function InfoBox({
       }`}
       style={style}
     >
-      {displayIcon && (
-        <span className="rua-infobox__icon">{displayIcon}</span>
-      )}
+      {displayIcon && <span className="rua-infobox__icon">{displayIcon}</span>}
       <div className="rua-infobox__body">
         {title && <div className="rua-infobox__title">{title}</div>}
         {children && <div className="rua-infobox__content">{children}</div>}

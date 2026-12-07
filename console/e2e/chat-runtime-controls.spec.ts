@@ -856,8 +856,6 @@ test.describe("chat runtime controls", () => {
     await expect(page.getByText("Run background task")).toBeVisible();
     await expect(page.getByText("Bash")).toBeVisible();
     await expect(page.getByText("completed", { exact: true })).toBeVisible();
-    await expect(
-      page.getByText("rua-background-e2e completed"),
-    ).toBeVisible();
+    await expect(page.getByText("rua-background-e2e completed")).toBeVisible();
   });
 });

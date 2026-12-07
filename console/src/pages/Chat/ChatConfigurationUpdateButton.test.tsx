@@ -49,7 +49,9 @@ describe("ChatConfigurationUpdateButton", () => {
     fireEvent.click(
       screen.getByRole("button", { name: "tools.selectionPolicy.updateChat" }),
     );
-    expect(await screen.findByRole("alert")).toHaveTextContent("save timed out");
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      "save timed out",
+    );
     expect(onApplied).not.toHaveBeenCalled();
   });
 

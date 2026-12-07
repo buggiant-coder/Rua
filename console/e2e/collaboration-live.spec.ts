@@ -1,8 +1,6 @@
 import { expect, test } from "@playwright/test";
 
-const chats: string[] = JSON.parse(
-  process.env.RUA_COLLABORATION_CHATS ?? "[]",
-);
+const chats: string[] = JSON.parse(process.env.RUA_COLLABORATION_CHATS ?? "[]");
 const turns = JSON.parse(process.env.RUA_COLLABORATION_TURNS ?? "[]");
 const sources: string[] = JSON.parse(
   process.env.RUA_BACKGROUND_SOURCES ?? "[]",
@@ -75,8 +73,7 @@ for (const [index, width] of [390, 1440].entries()) {
     await expect(relation).not.toContainText("chat.collaborationExecutorAgent");
     expect((await relation.boundingBox())!.height).toBeLessThan(100);
     expect(
-      (await page.locator(".rua-owned-surface-messages").boundingBox())!
-        .height,
+      (await page.locator(".rua-owned-surface-messages").boundingBox())!.height,
     ).toBeGreaterThan(300);
     const input = page.locator(".rua-owned-composer textarea");
     await input.fill("Direct participation remains available");

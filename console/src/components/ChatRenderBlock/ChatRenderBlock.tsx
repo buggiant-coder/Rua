@@ -47,16 +47,11 @@ export function ChatRenderBlock({
       data-collapsed={collapsed ? "true" : "false"}
     >
       <div
-        className={classNames(
-          "rua-render-block-bar",
-          hasTitle && "has-title",
-        )}
+        className={classNames("rua-render-block-bar", hasTitle && "has-title")}
       >
         {hasTitle && <div className="rua-render-block-title">{title}</div>}
         <div className="rua-render-block-controls">
-          {actions && (
-            <div className="rua-render-block-actions">{actions}</div>
-          )}
+          {actions && <div className="rua-render-block-actions">{actions}</div>}
           <button
             type="button"
             className="rua-render-block-toggle"
