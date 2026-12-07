@@ -91,6 +91,8 @@ pub struct RootConfig {
     pub observability: ObservabilityConfig,
     #[serde(default, deserialize_with = "deserialize_null_default")]
     pub task_runtime: TaskRuntimeConfig,
+    #[serde(default, deserialize_with = "deserialize_null_default")]
+    pub llm_transport: LlmTransportConfig,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub security: Option<security::ProcessSecurityConfig>,
     #[serde(default)]
@@ -184,4 +186,66 @@ impl Default for TaskRuntimeConfig {
             extra: Default::default(),
         }
     }
+}
+
+/// Global model-transport deadline policy (ADR-0064).
+///
+/// A missing field uses the documented default; `0` explicitly disables the
+/// corresponding optional deadline instead of silently becoming unlimited.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LlmTransportConfig {
+    #[serde(default = "LlmTransportConfig::default_connect_timeout_secs")]
+    pub connect_timeout_secs: u64,
+    #[serde(default = "LlmTransportConfig::default_first_response_timeout_secs")]
+    pub first_response_timeout_secs: u64,
+    #[serde(default = "LlmTransportConfig::default_non_stream_timeout_secs")]
+    pub non_stream_timeout_secs: u64,
+    #[serde(flatten)]
+    pub extra: serde_json::Map<String, serde_json::Value>,
+}
+
+impl LlmTransportConfig {
+    pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
+    pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_SECS: u64 = 120;
+    pub const DEFAULT_NON_STREAM_TIMEOUT_SECS: u64 = 120;
+
+    fn default_connect_timeout_secs() -> u64 {
+        Self::DEFAULT_CONNECT_TIMEOUT_SECS
+    }
+
+    fn default_first_response_timeout_secs() -> u64 {
+        Self::DEFAULT_FIRST_RESPONSE_TIMEOUT_SECS
+    }
+
+    fn default_non_stream_timeout_secs() -> u64 {
+        Self::DEFAULT_NON_STREAM_TIMEOUT_SECS
+    }
+
+    /// `None` means the connect deadline is explicitly disabled (`0`).
+    pub fn connect_timeout(&self) -> Option<std::time::Duration> {
+        duration_from_secs(self.connect_timeout_secs)
+    }
+
+    pub fn first_response_timeout(&self) -> Option<std::time::Duration> {
+        duration_from_secs(self.first_response_timeout_secs)
+    }
+
+    pub fn non_stream_timeout(&self) -> Option<std::time::Duration> {
+        duration_from_secs(self.non_stream_timeout_secs)
+    }
+}
+
+impl Default for LlmTransportConfig {
+    fn default() -> Self {
+        Self {
+            connect_timeout_secs: Self::default_connect_timeout_secs(),
+            first_response_timeout_secs: Self::default_first_response_timeout_secs(),
+            non_stream_timeout_secs: Self::default_non_stream_timeout_secs(),
+            extra: Default::default(),
+        }
+    }
+}
+
+fn duration_from_secs(secs: u64) -> Option<std::time::Duration> {
+    (secs > 0).then(|| std::time::Duration::from_secs(secs))
 }

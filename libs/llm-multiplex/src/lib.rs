@@ -15,7 +15,7 @@ pub mod traits;
 pub mod transport;
 
 pub use capability_baseline::CapabilityBaseline;
-pub use error::LlmError;
+pub use error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
 pub use key_selector::KeySelector;
 pub use probing::{MultimodalProber, ProbeConfig, ProbeResult};
 pub use rate_limiter::{LlmRateLimiter, RateLimitChatModel, RateLimitConfig, RateLimiterStats};

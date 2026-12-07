@@ -402,8 +402,11 @@ impl CaptureTrace {
             LlmError::Auth { .. } => "auth",
             LlmError::RateLimit { .. } => "rate_limit",
             LlmError::Server { .. } => "server",
-            LlmError::Timeout { .. } => "timeout",
-            LlmError::RetryDeadlineExceeded { .. } => "retry_deadline",
+            LlmError::Deadline(deadline) => match deadline.kind {
+                crate::error::DeadlineKind::Connect => "connect_deadline",
+                _ => "deadline",
+            },
+            LlmError::ProviderTimeout { .. } => "provider_timeout",
             LlmError::Connection { .. } => "connection",
             LlmError::InvalidResponse { .. } => "invalid_response",
             LlmError::ModelNotFound { .. } => "model_not_found",

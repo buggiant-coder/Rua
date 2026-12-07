@@ -70,3 +70,7 @@ path = "tests/unit_cron_config.rs"
 [[test]]
 name = "task_runtime_config"
 path = "tests/task_runtime_config.rs"
+
+[[test]]
+name = "unit_llm_transport"
+path = "tests/unit_llm_transport.rs"

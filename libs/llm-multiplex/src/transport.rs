@@ -8,29 +8,47 @@ use futures::{FutureExt, Stream};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use tracing::{debug, warn};
 
-use crate::error::LlmError;
+use crate::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
 
 pub(crate) mod timing;
 
-fn map_request_error(provider: &str, timeout: Duration, error: reqwest::Error) -> LlmError {
-    if error.is_timeout() {
-        return LlmError::Timeout {
-            provider: provider.to_string(),
-            timeout,
-        };
+/// Classify a transport failure without inventing a phase.
+///
+/// Only a request that timed out while establishing the connection is a
+/// `Connect` deadline. `elapsed` is the real wall time observed for this
+/// attempt; the configured limit is reported separately and is never used as
+/// the elapsed value.
+fn map_request_error(
+    model: &ModelIdentity,
+    connect_timeout: Option<Duration>,
+    started_at: tokio::time::Instant,
+    error: reqwest::Error,
+) -> LlmError {
+    if error.is_timeout() && error.is_connect() {
+        return LlmError::Deadline(DeadlineExceeded {
+            model: model.clone(),
+            kind: DeadlineKind::Connect,
+            limit: connect_timeout.unwrap_or(Duration::ZERO),
+            elapsed: started_at.elapsed(),
+            attempt: None,
+            request_id: None,
+        });
     }
     let transient_request_failure = error.is_request()
         && !error.is_builder()
         && !error.is_redirect()
         && std::error::Error::source(&error).is_some();
-    if error.is_connect() || error.is_body() || transient_request_failure {
+    // A timeout outside connect establishment is not yet owned by a typed
+    // deadline in this slice; keep it a connection failure instead of
+    // mislabelling it with a configuration value.
+    if error.is_timeout() || error.is_connect() || error.is_body() || transient_request_failure {
         return LlmError::Connection {
-            provider: provider.to_string(),
+            provider: model.provider_id.clone(),
             message: error.to_string(),
         };
     }
     LlmError::Unknown {
-        provider: provider.to_string(),
+        provider: model.provider_id.clone(),
         message: error.to_string(),
     }
 }
@@ -43,20 +61,59 @@ pub struct TransportConfig {
 
     pub headers: HeaderMap,
 
+    /// Legacy provider-level timeout label retained until provider timeout
+    /// plumbing is removed. It is no longer read by the transport and never
+    /// contributes to an error's elapsed or limit.
     pub timeout: Duration,
+
+    /// DNS + TCP + TLS establishment budget for one attempt. `None` disables
+    /// the connect deadline explicitly.
+    pub connect_timeout: Option<Duration>,
+
+    /// Identity reported on typed transport deadlines.
+    pub model: ModelIdentity,
 
     pub provider_name: String,
 }
 
 impl TransportConfig {
     pub fn new(base_url: impl Into<String>, provider_name: impl Into<String>) -> Self {
+        let provider_id = provider_name.into();
         Self {
             base_url: base_url.into(),
             api_key: None,
             headers: HeaderMap::new(),
             timeout: Duration::from_secs(60),
-            provider_name: provider_name.into(),
+            connect_timeout: Some(Duration::from_secs(10)),
+            model: ModelIdentity {
+                provider_id: provider_id.clone(),
+                model_id: String::new(),
+            },
+            provider_name: provider_id,
         }
+    }
+
+    pub fn with_connect_timeout(mut self, timeout: Duration) -> Self {
+        self.connect_timeout = Some(timeout);
+        self
+    }
+
+    /// Explicitly disable the connect deadline (`connect_timeout_secs = 0`).
+    pub fn without_connect_timeout(mut self) -> Self {
+        self.connect_timeout = None;
+        self
+    }
+
+    pub fn with_model_identity(
+        mut self,
+        provider_id: impl Into<String>,
+        model_id: impl Into<String>,
+    ) -> Self {
+        self.model = ModelIdentity {
+            provider_id: provider_id.into(),
+            model_id: model_id.into(),
+        };
+        self
     }
 
     pub fn with_api_key(mut self, key: impl Into<String>) -> Self {
@@ -121,7 +178,7 @@ const MAX_SHARED_CLIENTS: usize = 64;
 /// cache is scoped per runtime as well as per endpoint. Without the runtime
 /// scope, a client (and its dead keep-alive sockets) would leak into the next
 /// runtime and requests could hang on a pool that belongs to a stopped runtime.
-type CacheKey = (Option<tokio::runtime::Id>, String);
+type CacheKey = (Option<tokio::runtime::Id>, String, Option<Duration>);
 type ClientCache = (HashMap<CacheKey, SharedClient>, VecDeque<CacheKey>);
 
 fn shared_clients() -> &'static Mutex<ClientCache> {
@@ -129,19 +186,23 @@ fn shared_clients() -> &'static Mutex<ClientCache> {
     CLIENTS.get_or_init(|| Mutex::new((HashMap::new(), VecDeque::new())))
 }
 
-fn cache_key(base_url: &str) -> CacheKey {
+fn cache_key(base_url: &str, connect_timeout: Option<Duration>) -> CacheKey {
     (
         tokio::runtime::Handle::try_current()
             .ok()
             .map(|handle| handle.id()),
         base_url.to_string(),
+        // The client bakes connect_timeout in, so a runtime configuration
+        // change must not reuse a client built with the previous limit.
+        connect_timeout,
     )
 }
 
 fn shared_client(
     base_url: &str,
+    connect_timeout: Option<Duration>,
 ) -> Result<(Arc<reqwest::Client>, Arc<timing::ConnectionRegistry>), LlmError> {
-    let key = cache_key(base_url);
+    let key = cache_key(base_url, connect_timeout);
     let mut cache = shared_clients()
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -150,11 +211,13 @@ fn shared_client(
     }
 
     let connections = Arc::new(timing::ConnectionRegistry::default());
-    let builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
+    let mut builder = reqwest::Client::builder()
         .read_timeout(Duration::from_secs(600))
         .connector_layer(timing::ConnectionTimingLayer(Arc::clone(&connections)))
         .dns_resolver(Arc::new(timing::TimedResolver));
+    if let Some(connect_timeout) = connect_timeout {
+        builder = builder.connect_timeout(connect_timeout);
+    }
     let client = Arc::new(
         rua_http::build_client(builder).map_err(|e| LlmError::Config {
             message: format!("failed to build HTTP client: {e}"),
@@ -205,7 +268,7 @@ impl HttpTransport {
         validate_url(&config.base_url)?;
         // Fail fast on an unrepresentable key instead of at request time.
         let _ = request_headers(&config)?;
-        let (client, connections) = shared_client(&config.base_url)?;
+        let (client, connections) = shared_client(&config.base_url, config.connect_timeout)?;
 
         Ok(Self {
             client,
@@ -222,6 +285,7 @@ impl HttpTransport {
         let url = format!("{}{}", self.config.base_url, path);
         debug!(provider = %self.config.provider_name, path, "POST request");
 
+        let started_at = tokio::time::Instant::now();
         let response = self
             .client
             .post(&url)
@@ -230,7 +294,12 @@ impl HttpTransport {
             .send()
             .await
             .map_err(|error| {
-                map_request_error(&self.config.provider_name, self.config.timeout, error)
+                map_request_error(
+                    &self.config.model,
+                    self.config.connect_timeout,
+                    started_at,
+                    error,
+                )
             })?;
 
         let status = response.status().as_u16();
@@ -286,7 +355,7 @@ impl HttpTransport {
             .json(body)
             .build()
             .map_err(|error| {
-                map_request_error(&self.config.provider_name, self.config.timeout, error)
+                map_request_error(&self.config.model, None, tokio::time::Instant::now(), error)
             })?;
         self.send_stream_request_traced(path, request, trace).await
     }
@@ -307,7 +376,7 @@ impl HttpTransport {
             .body(body)
             .build()
             .map_err(|error| {
-                map_request_error(&self.config.provider_name, self.config.timeout, error)
+                map_request_error(&self.config.model, None, tokio::time::Instant::now(), error)
             })?;
         trace.set("request_body_pre_serialized", true);
         self.send_stream_request_traced(path, request, trace).await
@@ -334,8 +403,14 @@ impl HttpTransport {
         );
 
         trace.checkpoint("http_send_started");
+        let started_at = tokio::time::Instant::now();
         let response = self.execute_traced(request, trace).await.map_err(|error| {
-            map_request_error(&self.config.provider_name, self.config.timeout, error)
+            map_request_error(
+                &self.config.model,
+                self.config.connect_timeout,
+                started_at,
+                error,
+            )
         })?;
 
         let status = response.status().as_u16();
@@ -454,6 +529,7 @@ impl HttpTransport {
         let url = format!("{}{}", self.config.base_url, path);
         debug!(provider = %self.config.provider_name, path, "GET request");
 
+        let started_at = tokio::time::Instant::now();
         let response = self
             .client
             .get(&url)
@@ -461,7 +537,12 @@ impl HttpTransport {
             .send()
             .await
             .map_err(|error| {
-                map_request_error(&self.config.provider_name, self.config.timeout, error)
+                map_request_error(
+                    &self.config.model,
+                    self.config.connect_timeout,
+                    started_at,
+                    error,
+                )
             })?;
 
         let status = response.status().as_u16();

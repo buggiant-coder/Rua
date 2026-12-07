@@ -4,7 +4,7 @@ use tracing::{debug, warn};
 
 use agent_types::{ChatRequest, ContentPart, ModelDialogueItem, Role};
 
-use crate::error::LlmError;
+use crate::error::{DeadlineExceeded, DeadlineKind, LlmError, ModelIdentity};
 use crate::traits::{ChatModel, ModelInfo};
 
 const RED_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAIAAAD8GO2jAAAAJ0lEQVR42u3NsQkAAAjAsP7/tF7hIASyp6lTCQQCgUAgEAgEgi/BAjLD/C5w/SM9AAAAAElFTkSuQmCC";
@@ -160,6 +160,7 @@ impl MultimodalProber {
 
         let request = ChatRequest::new(vec![message]).with_max_tokens(self.config.max_tokens);
 
+        let started_at = tokio::time::Instant::now();
         let response = tokio::time::timeout(self.config.timeout, model.chat(request)).await;
 
         match response {
@@ -202,10 +203,17 @@ impl MultimodalProber {
             Ok(Err(e)) => Err(e),
             Err(_elapsed) => {
                 warn!(timeout = ?self.config.timeout, "probe timed out");
-                Err(LlmError::Timeout {
-                    provider: "probe".into(),
-                    timeout: self.config.timeout,
-                })
+                Err(LlmError::Deadline(DeadlineExceeded {
+                    model: ModelIdentity {
+                        provider_id: "probe".into(),
+                        model_id: model.model_info().id.clone(),
+                    },
+                    kind: DeadlineKind::Probe,
+                    limit: self.config.timeout,
+                    elapsed: started_at.elapsed(),
+                    attempt: None,
+                    request_id: None,
+                }))
             }
         }
     }
