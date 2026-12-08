@@ -404,3 +404,63 @@ mod network_merge_contract {
         assert!(!display.short_network_id.is_empty());
     }
 }
+
+/// feat-22 — the self-removal fact is a replayable tombstone.
+///
+/// B was offline while C left, so B's projection still lists A/B/C. Applying
+/// the Device List removal fact that C published must drop C from that stale
+/// copy: the fact survives in the replica log and does not depend on B having
+/// adopted the epoch that omits C.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn device_list_removal_fact_drops_the_departed_device_from_a_stale_copy() {
+    use rua_sync::device_list::DeviceList;
+    use rua_sync::device_list_adapter::DeviceListSyncAdapter;
+    use rua_sync::hlc::HlcTimestamp;
+    use rua_sync::merge_store::MergeStore;
+    use rua_sync::sync_registry::DomainSyncAdapter;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let store = rua_sync::control_store::SyncControlStore::from_data_dir(tmp.path());
+    let entry = |id: u8, friendly_name: &str| rua_sync::device_list::DeviceEntry {
+        device_id: [id; 8],
+        public_key: [id; 32],
+        label: "test".to_string(),
+        friendly_name: friendly_name.to_string(),
+        added_at_ms: 1,
+        last_seen_ms: 1,
+        direct_addrs: Vec::new(),
+    };
+    store
+        .write_device_list(&DeviceList {
+            devices: vec![entry(1, "host"), entry(2, "offline"), entry(3, "leaver")],
+            ..Default::default()
+        })
+        .expect("seed the stale Device List");
+
+    let adapter = DeviceListSyncAdapter::new(tmp.path().to_path_buf(), "device-b");
+    let merge_store = MergeStore::open(&tmp.path().join("merge")).expect("merge store");
+    let removal = DeviceListSyncAdapter::remove_change(
+        "leave-self-removal",
+        hex::encode([3u8; 8]),
+        hex::encode([3u8; 8]),
+        HlcTimestamp {
+            wall_ms: 10,
+            counter: 0,
+            device_id: [3; 8],
+        },
+    );
+    adapter
+        .apply_change(&removal, &merge_store)
+        .await
+        .expect("apply the removal fact");
+
+    let list = store.read_device_list().expect("Device List");
+    assert_eq!(
+        list.devices.len(),
+        2,
+        "the departed Device is gone: {list:#?}"
+    );
+    assert!(!list.contains_device(&[3u8; 8]));
+    assert!(list.contains_device(&[1u8; 8]));
+    assert!(list.contains_device(&[2u8; 8]));
+}

@@ -2924,3 +2924,273 @@ async fn leaving_requires_the_device_group_password() {
         "a wrong password must not disable sync"
     );
 }
+
+fn record_peer_direct_addrs(root: &std::path::Path, peer_id: [u8; 8], addrs: Vec<String>) {
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(root.join("sync"));
+    let mut list = store.read_device_list().expect("read Device List");
+    let mut recorded = false;
+    for entry in list.devices.iter_mut() {
+        if entry.device_id == peer_id {
+            entry.direct_addrs = addrs.clone();
+            recorded = true;
+        }
+    }
+    assert!(
+        recorded,
+        "peer row {peer_id:?} must exist in the Device List"
+    );
+    store.write_device_list(&list).expect("write Device List");
+}
+
+/// feat-22 — leaving must publish a Device List removal fact, not only an epoch.
+///
+/// A stays online, B stays offline, and C leaves. Before the fix C published
+/// only the new epoch, so a peer that never adopts that epoch (and whose
+/// entries from C are discarded once the epoch is adopted) kept C's row
+/// forever. The removal fact is a CRDT tombstone: it lives in the replica log
+/// and replays to peers that come back later, exactly like `remove_device`'s
+/// fact does.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn leaving_device_publishes_a_removal_fact_peers_replay() {
+    use rua_sync::control_store::SyncControlStore;
+
+    let host_tmp = TempDir::new().expect("host tempdir");
+    let leaver_tmp = TempDir::new().expect("leaver tempdir");
+    for root in [host_tmp.path(), leaver_tmp.path()] {
+        std::fs::create_dir_all(root.join("agents/default")).expect("seed dir");
+    }
+
+    let offline_identity = DeviceIdentity::generate();
+    let offline_id = offline_identity.device_id_short();
+    let leaver_identity = DeviceIdentity::generate();
+    let leaver_id = leaver_identity.device_id_short();
+    // `DeviceIdentity` is not `Clone`: persist the leaver identity where its
+    // AppState will load it, then hand the in-memory copy to the seeder.
+    std::fs::write(
+        leaver_tmp.path().join("device_identity.json"),
+        serde_json::to_vec_pretty(&leaver_identity).expect("serialize leaver identity"),
+    )
+    .expect("write leaver identity");
+    sync_network::seed_sync_network_with_peers(
+        host_tmp.path(),
+        &[offline_identity, leaver_identity],
+        TEST_GROUP_PASSWORD,
+    );
+    let leaver_identity =
+        DeviceIdentity::generate_or_load(leaver_tmp.path()).expect("leaver identity");
+    let host_store = SyncControlStore::from_sync_dir(host_tmp.path().join("sync"));
+    let shared_list = host_store.read_device_list().expect("host Device List");
+    assert_eq!(
+        shared_list.devices.len(),
+        3,
+        "fixture starts with the A/B/C Device List"
+    );
+    sync_network::copy_network_state_with_list(
+        host_tmp.path(),
+        leaver_tmp.path(),
+        &leaver_identity,
+        &shared_list,
+    );
+
+    let host_state = AppState::from_tempdir(
+        host_tmp.path().to_path_buf(),
+        rua_server::ServerProfile::Test,
+    );
+    let leaver_state = AppState::from_tempdir(
+        leaver_tmp.path().to_path_buf(),
+        rua_server::ServerProfile::Test,
+    );
+    for state in [&host_state, &leaver_state] {
+        state
+            .ensure_device_network_runtime()
+            .await
+            .expect("start Device Network Runtime");
+        state
+            .ensure_sync_runtime_active()
+            .await
+            .expect("start Sync Runtime");
+    }
+    let host_node = host_state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .cloned()
+        .expect("host SyncNode");
+    let leaver_node = leaver_state
+        .sync_node
+        .lock()
+        .await
+        .as_ref()
+        .cloned()
+        .expect("leaver SyncNode");
+    host_node
+        .register_peer(local_endpoint_addr(&leaver_node))
+        .await
+        .expect("host registers the leaver");
+    leaver_node
+        .register_peer(local_endpoint_addr(&host_node))
+        .await
+        .expect("leaver registers the host");
+
+    // Production publishes every epoch manifest into the namespace as it is
+    // created; the seed writes the chain to disk only. Republish the seeded
+    // epochs so the host can verify the chain the leaver is about to extend.
+    let seeded_chain = host_store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("seeded chain");
+    for manifest in &seeded_chain.manifests {
+        let publication =
+            rua_server::sync_publication::publish_epoch_manifest(&host_state, manifest).await;
+        assert_eq!(
+            publication.appended, 1,
+            "seeded epoch {} must reach the namespace",
+            manifest.epoch
+        );
+    }
+
+    // The Device List fan-out addresses peers from `direct_addrs`, so the live
+    // nodes record each other there before the leaver pushes its last facts.
+    let host_device_id = host_state
+        .sync_device
+        .read()
+        .unwrap()
+        .as_ref()
+        .expect("host Device")
+        .device_id_short();
+    record_peer_direct_addrs(
+        host_tmp.path(),
+        leaver_id,
+        local_endpoint_addr(&leaver_node)
+            .ip_addrs()
+            .map(ToString::to_string)
+            .collect(),
+    );
+    record_peer_direct_addrs(
+        leaver_tmp.path(),
+        host_device_id,
+        local_endpoint_addr(&host_node)
+            .ip_addrs()
+            .map(ToString::to_string)
+            .collect(),
+    );
+
+    let leaver_app = Router::new()
+        .nest("/api", sync_router())
+        .nest("/api", devices_router())
+        .with_state(leaver_state.clone());
+    let leaver_addr = local_endpoint_addr(&leaver_node);
+    let leave_request = post_json(
+        &leaver_app,
+        "/api/sync/devices/leave",
+        serde_json::json!({ "password": TEST_GROUP_PASSWORD }),
+    );
+    tokio::pin!(leave_request);
+    // A stays online while C leaves: keep pulling so the host also picks up C's
+    // last facts through its own cycle instead of depending on a single
+    // best-effort push from the Device that is tearing itself down.
+    let resp = loop {
+        tokio::select! {
+            resp = &mut leave_request => break resp,
+            _ = tokio::time::sleep(Duration::from_millis(150)) => {
+                let _ = rua_sync::transport::sync_now(
+                    &host_node,
+                    leaver_addr.clone(),
+                    Duration::from_secs(5),
+                )
+                .await;
+            }
+        }
+    };
+    let status = resp.status();
+    let body = json_body(resp).await;
+    assert_eq!(status, StatusCode::OK, "leave response: {body}");
+    assert_eq!(body["left"], true);
+
+    // Adopting the leave epoch rebinds the host SyncNode in the background, so
+    // a host cycle can briefly observe an unbound network while the Content
+    // Key rotation settles. Retry until the host finishes its own cycle.
+    let mut drain_error = None;
+    for _ in 0..50 {
+        match host_state.repair_scan_and_drain_sync_inbox().await {
+            Ok(_) => {
+                drain_error = None;
+                break;
+            }
+            Err(error) => {
+                drain_error = Some(error);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+        }
+    }
+    assert!(
+        drain_error.is_none(),
+        "host adopts the leave epoch and drains the removal fact: {drain_error:?}"
+    );
+
+    let host_list = host_store.read_device_list().expect("host Device List");
+    assert_eq!(
+        host_list.devices.len(),
+        2,
+        "the host Device List drops the departed Device: {host_list:#?}"
+    );
+    assert!(
+        !host_list.contains_device(&leaver_id),
+        "the departed Device must not stay in the host Device List"
+    );
+    assert!(host_list.contains_device(&host_device_id));
+    assert!(host_list.contains_device(&offline_id));
+
+    let changes = collect_v4_changes(&host_state).await;
+    assert!(
+        changes.iter().any(|change| {
+            change.domain == "device_list"
+                && change.kind == "remove"
+                && change.record_id == hex::encode(leaver_id)
+                && change.device_id == hex::encode(leaver_id)
+        }),
+        "leaving must publish a Device List removal fact authored by the leaving Device; got {changes:#?}"
+    );
+
+    host_state.clear_sync_node().await;
+    leaver_state.clear_sync_node().await;
+}
+
+/// feat-22 — a failed self-removal publication must not tear local sync down.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leave_keeps_local_sync_when_the_removal_fact_cannot_be_published() {
+    let (app, tmp, state) = build_app();
+    state
+        .sync_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let peer = DeviceIdentity::generate();
+    seed_credentialed_group(&state, &[&peer], TEST_GROUP_PASSWORD);
+    // No SyncNode is bound in this fixture, so nothing this handler publishes
+    // can reach the replica log.
+    let store = rua_sync::control_store::SyncControlStore::from_sync_dir(tmp.path().join("sync"));
+
+    let resp = post_json(
+        &app,
+        "/api/sync/devices/leave",
+        serde_json::json!({ "password": TEST_GROUP_PASSWORD }),
+    )
+    .await;
+    assert_eq!(resp.status(), StatusCode::INTERNAL_SERVER_ERROR);
+
+    assert!(
+        state.sync_enabled.load(std::sync::atomic::Ordering::SeqCst),
+        "a leave that could not publish its removal fact must not stop syncing"
+    );
+    let chain = store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("a failed leave must keep the local epoch chain");
+    chain.verify().expect("the preserved chain still verifies");
+    assert_eq!(chain.active_epoch().expect("active epoch"), 2);
+    assert_eq!(
+        read_device_list(tmp.path()).devices.len(),
+        2,
+        "a failed leave must keep the local Device List untouched"
+    );
+}
