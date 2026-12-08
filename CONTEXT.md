@@ -582,6 +582,9 @@ Details: [pairing proposal](docs/adr/0036-master-identity-device-list-and-pairin
 | **Remote Turn Result Priority Sync** | Prioritized publication/replication of committed results, not replication of live execution state or a command-delivery queue. |
 | **Local Authority Delivery Short-Circuit** | Local adapter for the same authority validation/acceptance contract, avoiding a network loop without bypassing it. |
 | **Pairing / Pairing PIN / Pairing Rendezvous** | Authenticated network joining via one-time Magic Wormhole/SPAKE2 rendezvous and PIN. Ongoing traffic uses Device networking; bare “mailbox” is reserved for this rendezvous, not User Inbox. |
+| **Pairing Membership Commit** | Durable write of Device List, Device Group metadata, Network Epoch Manifest chain/ring, and NetworkSecret that makes the joining Device a member; displayed as Paired. |
+| **Pairing Sync Finalization** | Post-membership work that clears/rebinds the SyncNode, publishes epoch manifests, captures the Bootstrap Full Export, and starts the sync runtime; it must finish before Sync Ready. |
+| **Sync Ready** | The sync runtime is active and the first sync cycle may begin; distinct from Paired. |
 | **Transport (iroh)** | Peer transport/discovery plus docs/blob replication infrastructure hidden behind Device Network Runtime and Sync. Public relays/rendezvous do not own canonical user data. |
 | **Always-Online Assumption / Sync Mode** | User operations expect internet and Relay-style device handoff. Peer unreachability still fails bounded operations; concurrent portable edits use domain merge rules rather than silent blanket overwrite. |
 
