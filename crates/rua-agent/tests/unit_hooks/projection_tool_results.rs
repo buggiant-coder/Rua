@@ -795,6 +795,7 @@ fn runtime_notifications_follow_the_complete_parallel_tool_group() {
     assert_eq!(projected[5].tool_calls()[0].name, "Task_Notification");
     let provider =
         llm_multiplex::OpenAiResponsesProvider::new(llm_multiplex::OpenAiCompatibleConfig {
+            deadlines: Default::default(),
             provider_id: "responses".into(),
             provider_name: "Responses".into(),
             base_url: "http://127.0.0.1:9/v1".into(),

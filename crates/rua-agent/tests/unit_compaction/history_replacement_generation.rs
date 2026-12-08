@@ -231,6 +231,7 @@ async fn summary_preserves_history_roles_and_tool_protocol_without_serializing_i
     assert!(request.messages[0].text_content().contains("historical"));
     let provider =
         llm_multiplex::OpenAiResponsesProvider::new(llm_multiplex::OpenAiCompatibleConfig {
+            deadlines: Default::default(),
             provider_id: "offline".into(),
             provider_name: "Offline".into(),
             base_url: "http://127.0.0.1:9".into(),

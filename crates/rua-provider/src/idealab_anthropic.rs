@@ -29,7 +29,8 @@ pub struct IdealabAnthropicProvider {
 impl IdealabAnthropicProvider {
     pub fn new(config: AnthropicConfig) -> Result<Self, LlmError> {
         let mut tc = TransportConfig::new(&config.base_url, &config.provider_id)
-            .with_display_name(config.provider_name.clone());
+            .with_display_name(config.provider_name.clone())
+            .with_deadlines(config.deadlines.clone());
         if let Some(ref key) = config.api_key {
             tc = tc.with_header("Authorization", &format!("Bearer {key}"));
         }

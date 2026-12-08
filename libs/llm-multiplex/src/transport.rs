@@ -53,6 +53,10 @@ fn map_request_error(
     }
 }
 
+/// Default DNS + TCP + TLS establishment budget for one attempt. Mirrors
+/// `RootConfig.llm_transport.connect_timeout_secs` (`0` disables).
+pub const DEFAULT_CONNECT_TIMEOUT_SECS: u64 = 10;
+
 /// Default bound for one non-stream request, from sending through reading the
 /// complete response body. Mirrors
 /// `RootConfig.llm_transport.non_stream_timeout_secs` (`0` disables).
@@ -62,6 +66,43 @@ pub const DEFAULT_NON_STREAM_TIMEOUT_SECS: u64 = 120;
 /// receiving response headers. Mirrors
 /// `RootConfig.llm_transport.first_response_timeout_secs` (`0` disables).
 pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_SECS: u64 = 120;
+
+/// Resolved transport deadline policy for every provider construction path.
+///
+/// Providers copy this from their configuration instead of hardcoding limits,
+/// so `RootConfig.llm_transport` truly controls the wire deadlines. `None`
+/// means the corresponding deadline is explicitly disabled (config value `0`).
+#[derive(Debug, Clone)]
+pub struct TransportDeadlines {
+    /// DNS + TCP + TLS establishment budget for one attempt.
+    pub connect: Option<Duration>,
+    /// Sending a streaming request through receiving response headers.
+    pub first_response: Option<Duration>,
+    /// Sending a non-stream request through reading the complete body.
+    pub non_stream: Option<Duration>,
+}
+
+impl Default for TransportDeadlines {
+    fn default() -> Self {
+        Self {
+            connect: Some(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS)),
+            first_response: Some(Duration::from_secs(DEFAULT_FIRST_RESPONSE_TIMEOUT_SECS)),
+            non_stream: Some(Duration::from_secs(DEFAULT_NON_STREAM_TIMEOUT_SECS)),
+        }
+    }
+}
+
+impl TransportDeadlines {
+    /// Map configured seconds to optional deadlines. `0` disables each deadline
+    /// instead of silently becoming an immediate or unlimited one.
+    pub fn from_secs(connect: u64, first_response: u64, non_stream: u64) -> Self {
+        Self {
+            connect: (connect > 0).then(|| Duration::from_secs(connect)),
+            first_response: (first_response > 0).then(|| Duration::from_secs(first_response)),
+            non_stream: (non_stream > 0).then(|| Duration::from_secs(non_stream)),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct TransportConfig {
@@ -104,11 +145,9 @@ impl TransportConfig {
             base_url: base_url.into(),
             api_key: None,
             headers: HeaderMap::new(),
-            connect_timeout: Some(Duration::from_secs(10)),
+            connect_timeout: Some(Duration::from_secs(DEFAULT_CONNECT_TIMEOUT_SECS)),
             non_stream_timeout: Some(Duration::from_secs(DEFAULT_NON_STREAM_TIMEOUT_SECS)),
-            first_response_timeout: Some(Duration::from_secs(
-                DEFAULT_FIRST_RESPONSE_TIMEOUT_SECS,
-            )),
+            first_response_timeout: Some(Duration::from_secs(DEFAULT_FIRST_RESPONSE_TIMEOUT_SECS)),
             // A transport is built before any model is selected, so the
             // identity starts provider-level. Request-scoped callers attach the
             // concrete model through `post_with_model`.
@@ -161,6 +200,14 @@ impl TransportConfig {
     /// Explicitly disable the first-response deadline.
     pub fn without_first_response_timeout(mut self) -> Self {
         self.first_response_timeout = None;
+        self
+    }
+
+    /// Overwrite all three wire deadlines at once from a resolved policy.
+    pub fn with_deadlines(mut self, deadlines: TransportDeadlines) -> Self {
+        self.connect_timeout = deadlines.connect;
+        self.first_response_timeout = deadlines.first_response;
+        self.non_stream_timeout = deadlines.non_stream;
         self
     }
 

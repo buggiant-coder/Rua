@@ -13,7 +13,9 @@ use agent_types::{
 use crate::error::{CallIdentity, LlmError};
 use crate::event_parser::{extract_reasoning_tokens, parse_anthropic_event};
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
-use crate::transport::{parse_anthropic_sse, HttpTransport, TransportConfig, Utf8StreamBuffer};
+use crate::transport::{
+    parse_anthropic_sse, HttpTransport, TransportConfig, TransportDeadlines, Utf8StreamBuffer,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum AuthMode {
@@ -44,6 +46,9 @@ pub struct AnthropicConfig {
     pub api_version: String,
 
     pub auth_mode: AuthMode,
+
+    /// Wire deadline policy resolved from `RootConfig.llm_transport`.
+    pub deadlines: TransportDeadlines,
 }
 
 impl Default for AnthropicConfig {
@@ -59,6 +64,7 @@ impl Default for AnthropicConfig {
             support_connection_check: true,
             api_version: "2023-06-01".into(),
             auth_mode: AuthMode::default(),
+            deadlines: TransportDeadlines::default(),
         }
     }
 }
@@ -78,6 +84,7 @@ impl AnthropicConfig {
         }
         tc = tc
             .with_display_name(self.provider_name.clone())
+            .with_deadlines(self.deadlines.clone())
             .with_header("anthropic-version", &self.api_version)
             .with_headers_from_map(&self.headers);
         tc

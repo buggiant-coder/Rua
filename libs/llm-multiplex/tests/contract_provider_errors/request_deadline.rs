@@ -91,6 +91,7 @@ async fn provider_http_408_is_provider_timeout_with_model_identity() {
         server_with_status(408, r#"{"error":{"message":"upstream timed out"}}"#).await;
 
     let provider = OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "fake-openai".into(),
         provider_name: "Fake OpenAI".into(),
         base_url,

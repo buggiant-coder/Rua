@@ -28,7 +28,8 @@ impl IdealabVertexProvider {
     pub fn new(config: GeminiConfig) -> Result<Self, LlmError> {
         let is_custom = !config.base_url.is_empty() && !config.base_url.contains("googleapis.com");
         let mut tc = TransportConfig::new(&config.base_url, &config.provider_id)
-            .with_display_name(config.provider_name.clone());
+            .with_display_name(config.provider_name.clone())
+            .with_deadlines(config.deadlines.clone());
         if let Some(ref key) = config.api_key {
             if is_custom {
                 tc = tc.with_api_key(key.clone());

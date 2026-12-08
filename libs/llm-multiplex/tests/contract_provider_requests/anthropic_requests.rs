@@ -9,6 +9,7 @@ fn provider_with_kwargs(
     generate_kwargs: serde_json::Map<String, serde_json::Value>,
 ) -> AnthropicProvider {
     AnthropicProvider::new(AnthropicConfig {
+        deadlines: Default::default(),
         provider_id: "anthropic".into(),
         provider_name: "Anthropic".into(),
         base_url: "https://mock-anthropic.local".into(),

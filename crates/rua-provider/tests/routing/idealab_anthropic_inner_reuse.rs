@@ -12,6 +12,7 @@ use tokio::sync::oneshot;
 
 fn test_config() -> AnthropicConfig {
     AnthropicConfig {
+        deadlines: Default::default(),
         provider_id: "idealab-anthropic-test".into(),
         provider_name: "Test".into(),
         base_url: "http://localhost:1".into(),
@@ -193,6 +194,7 @@ async fn streaming_tool_use_emits_one_call_with_the_provider_identity() {
     .collect::<String>();
     let (base_url, release_server, _) = fake_anthropic_sse_server(sse).await;
     let provider = IdealabAnthropicProvider::new(AnthropicConfig {
+        deadlines: Default::default(),
         provider_id: "idealab-anthropic-test".into(),
         provider_name: "Test".into(),
         base_url,
@@ -270,6 +272,7 @@ async fn streaming_error_terminates_without_waiting_for_http_eof() {
     .to_string();
     let (base_url, release_server, _) = fake_anthropic_sse_server(sse).await;
     let provider = IdealabAnthropicProvider::new(AnthropicConfig {
+        deadlines: Default::default(),
         provider_id: "idealab-anthropic-test".into(),
         provider_name: "Test".into(),
         base_url,

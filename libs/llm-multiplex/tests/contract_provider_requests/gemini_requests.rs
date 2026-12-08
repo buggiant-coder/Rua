@@ -11,6 +11,7 @@ fn provider_with_kwargs(
     generate_kwargs: serde_json::Map<String, serde_json::Value>,
 ) -> GeminiProvider {
     GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "gemini".into(),
         provider_name: "Gemini".into(),
         base_url: "https://generativelanguage.googleapis.com".into(),

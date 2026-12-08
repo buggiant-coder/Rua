@@ -216,6 +216,7 @@ async fn assert_phase_persistence(complete: bool) {
     }
     let projected = project_message_log_entries_for_model(&entries);
     let provider = OpenAiResponsesProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "responses".into(),
         provider_name: "Responses".into(),
         base_url: "http://127.0.0.1:9/v1".into(),

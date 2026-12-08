@@ -18,6 +18,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let request: ChatRequest =
         serde_json::from_slice(&std::fs::read(call_dir.join("logical-request.json"))?)?;
     let provider = OpenAiResponsesProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "dashscope".into(),
         provider_name: "DashScope offline benchmark".into(),
         base_url: "http://127.0.0.1:1".into(),

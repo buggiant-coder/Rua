@@ -16,6 +16,7 @@ fn provider_with_kwargs(
     generate_kwargs: serde_json::Map<String, serde_json::Value>,
 ) -> OpenAiCompatibleProvider {
     OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "openai-compatible".into(),
         provider_name: "OpenAI-compatible".into(),
         base_url: "https://llm.example.test/v1".into(),
@@ -36,6 +37,7 @@ fn provider_with_id_and_kwargs(
     generate_kwargs: serde_json::Map<String, serde_json::Value>,
 ) -> OpenAiCompatibleProvider {
     OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: provider_id.into(),
         provider_name: provider_id.into(),
         base_url: "https://llm.example.test/v1".into(),
@@ -53,6 +55,7 @@ fn provider_with_id_and_kwargs(
 
 fn provider_with_model(model: ModelInfo) -> OpenAiCompatibleProvider {
     OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "openai-compatible".into(),
         provider_name: "OpenAI-compatible".into(),
         base_url: "https://llm.example.test/v1".into(),
@@ -79,6 +82,7 @@ fn responses_provider_with_id_and_kwargs(
     generate_kwargs: serde_json::Map<String, serde_json::Value>,
 ) -> OpenAiResponsesProvider {
     OpenAiResponsesProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: provider_id.into(),
         provider_name: "OpenAI (Responses API)".into(),
         base_url: "https://llm.example.test/v1".into(),
