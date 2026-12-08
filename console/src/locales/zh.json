@@ -3739,6 +3739,7 @@
     "groupPassword": "密码",
     "groupPasswordConfirm": "确认密码",
     "hidePassword": "隐藏",
+    "hidePasswordLabel": "隐藏密码",
     "joinGroup": "加入设备组",
     "leaveConfirm": "退出设备组",
     "leaveDeviceGroup": "退出设备组",
@@ -3774,6 +3775,7 @@
     "retryFailedSuccess": "正在重试 {{count}} 个失败项",
     "revealPassword": "显示",
     "saveCredentials": "保存凭据",
+    "showPassword": "显示密码",
     "startOnboarding": "设置设备同步"
   },
   "devices": {

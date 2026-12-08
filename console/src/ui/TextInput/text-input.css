@@ -37,7 +37,12 @@
   padding-right: 34px;
 }
 
-.rua-input-clear {
+.rua-input-clearable.has-clear.has-reveal .rua-input {
+  padding-right: 62px;
+}
+
+.rua-input-clear,
+.rua-input-reveal {
   position: absolute;
   top: 50%;
   right: 8px;
@@ -55,12 +60,18 @@
   transform: translateY(-50%);
 }
 
-.rua-input-clear:hover {
+.rua-input-clearable.has-clear.has-reveal .rua-input-clear {
+  right: 36px;
+}
+
+.rua-input-clear:hover,
+.rua-input-reveal:hover {
   color: var(--text);
   background: var(--bg-hover);
 }
 
-.rua-input-clear:focus-visible {
+.rua-input-clear:focus-visible,
+.rua-input-reveal:focus-visible {
   outline: 2px solid var(--primary);
   outline-offset: 1px;
 }

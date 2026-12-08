@@ -3101,6 +3101,7 @@
     "groupPassword": "Пароль",
     "groupPasswordConfirm": "Подтвердите пароль",
     "hidePassword": "Скрыть",
+    "hidePasswordLabel": "Скрыть пароль",
     "joinGroup": "Присоединиться к группе устройств",
     "leaveConfirm": "Выйти из группы",
     "leaveDeviceGroup": "Выйти из группы устройств",
@@ -3137,6 +3138,7 @@
     "retryFailedSuccess": "Повторная попытка для неудачных элементов ({{count}})",
     "revealPassword": "Показать",
     "saveCredentials": "Сохранить учётные данные",
+    "showPassword": "Показать пароль",
     "startOnboarding": "Настроить синхронизацию устройств",
     "target": "Объект",
     "time": "Время"
