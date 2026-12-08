@@ -605,7 +605,7 @@ async fn handle_pairing_outcome(
         let device_list = match &mut outcome {
             PairingOutcome::Joined { device_list, .. }
             | PairingOutcome::Shared { device_list, .. }
-            | PairingOutcome::PeerAdded { device_list } => device_list,
+            | PairingOutcome::PeerAdded { device_list, .. } => device_list,
             PairingOutcome::NeedsDirection { .. } => {
                 return Err("pairing direction was not chosen".to_string());
             }
@@ -616,6 +616,40 @@ async fn handle_pairing_outcome(
         if let Err(e) = store.write_device_list(device_list) {
             tracing::warn!("[pairing] failed to persist device_list.json: {e}");
             return Err(format!("persist device_list.json: {e}"));
+        }
+
+        // A Device that just joined (or re-paired into) a network adopts the
+        // Device Group metadata from the peer that owns it. Without this file
+        // the Device is a member but the UI still offers to create a group, and
+        // leave/remove fail with "device group credential is missing".
+        let adopted_device_group = match &outcome {
+            PairingOutcome::Joined { device_group, .. }
+            | PairingOutcome::PeerAdded { device_group, .. } => device_group.as_ref(),
+            PairingOutcome::Shared { .. } | PairingOutcome::NeedsDirection { .. } => None,
+        };
+        if let Some(adopted) = adopted_device_group {
+            let local = store.read_device_group().map_err(|error| {
+                tracing::warn!(%error, "[pairing] failed to read device_group.json");
+                format!("read device_group.json: {error}")
+            })?;
+            let persist = rua_sync::pairing_orchestrator::should_persist_adopted_device_group(
+                local.as_ref(),
+                adopted,
+            )
+            .map_err(|error| {
+                tracing::error!(%error, "[pairing] device group metadata conflict");
+                error.to_string()
+            })?;
+            if persist {
+                store.write_device_group(adopted).map_err(|error| {
+                    tracing::warn!(%error, "[pairing] failed to persist device_group.json");
+                    format!("persist device_group.json: {error}")
+                })?;
+            } else {
+                tracing::info!(
+                    "[pairing] keeping existing device_group.json; adopted metadata already matches"
+                );
+            }
         }
     }
 

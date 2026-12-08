@@ -14,7 +14,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::control_store::SyncControlStore;
 use crate::crypto::ContentKey;
-use crate::device_group_credential::{derive_recovery_signing_key, DeviceGroupMetadata};
+use crate::device_group_credential::{
+    derive_recovery_signing_key, short_network_id, DeviceGroupMetadata,
+};
 use crate::device_list::{DeviceEntry, DeviceList};
 use crate::identity::{DeviceIdentity, NetworkSecret};
 use crate::network_epoch::{
@@ -79,6 +81,8 @@ pub enum PairingOutcome {
     Joined {
         network_secret: Box<NetworkSecret>,
         device_list: DeviceList,
+        /// Device Group metadata adopted from the peer that owns the network.
+        device_group: Option<DeviceGroupMetadata>,
     },
 
     Shared {
@@ -88,6 +92,9 @@ pub enum PairingOutcome {
 
     PeerAdded {
         device_list: DeviceList,
+        /// Device Group metadata this Device must hold after pairing. `None`
+        /// when the peer advertised none and nothing has to be adopted.
+        device_group: Option<DeviceGroupMetadata>,
     },
 
     /// Two existing networks met. Nothing has been written; the caller must
@@ -484,15 +491,24 @@ async fn symmetric_exchange(
                     ));
                 }
             };
-            let ns = NetworkSecret::from_bytes(&ticket.namespace_secret_bytes);
+            let EpochTicketMsg {
+                namespace_secret_bytes,
+                epoch_chain,
+            } = ticket;
             // A Device joining a network it does not belong to must not carry
             // any historical epoch key: adopt a single active-epoch ring.
-            let epoch_state = accept_epoch_grant(current_device, ticket.epoch_chain, None)?;
-            persist_epoch_state(sync_dir, &epoch_state)?;
-            ns.save(sync_dir)?;
+            let device_group = adopt_offered_epoch(
+                sync_dir,
+                current_device,
+                &namespace_secret_bytes,
+                epoch_chain,
+                None,
+                peer_payload.device_group.as_ref(),
+            )?;
             Ok(PairingOutcome::Joined {
-                network_secret: Box::new(ns),
+                network_secret: Box::new(NetworkSecret::from_bytes(&namespace_secret_bytes)),
                 device_list,
+                device_group: Some(device_group),
             })
         }
         PairingAction::AddPeers => {
@@ -511,7 +527,11 @@ async fn symmetric_exchange(
                         }),
                     )
                     .await?;
-                    return Ok(PairingOutcome::PeerAdded { device_list });
+                    return Ok(PairingOutcome::PeerAdded {
+                        device_list,
+                        // This Device owns the authoritative group metadata.
+                        device_group: my_device_group.clone(),
+                    });
                 }
 
                 let password = password.ok_or_else(|| {
@@ -542,20 +562,34 @@ async fn symmetric_exchange(
             } else {
                 match recv_wire(channel).await? {
                     JoinWireMsg::Namespace(ticket) => {
+                        let device_group = validate_device_group_against_local_chain(
+                            sync_dir,
+                            peer_payload.device_group.as_ref(),
+                        )?;
                         let received = NetworkSecret::from_bytes(&ticket.namespace_secret_bytes);
                         received.save(sync_dir)?;
-                        Ok(PairingOutcome::PeerAdded { device_list })
+                        Ok(PairingOutcome::PeerAdded {
+                            device_list,
+                            device_group: Some(device_group),
+                        })
                     }
                     JoinWireMsg::EpochTicket(ticket) => {
-                        let ns = NetworkSecret::from_bytes(&ticket.namespace_secret_bytes);
-                        let epoch_state = accept_epoch_grant(
+                        let EpochTicketMsg {
+                            namespace_secret_bytes,
+                            epoch_chain,
+                        } = ticket;
+                        let device_group = adopt_offered_epoch(
+                            sync_dir,
                             current_device,
-                            ticket.epoch_chain,
+                            &namespace_secret_bytes,
+                            epoch_chain,
                             read_existing_ring(sync_dir).ok().flatten(),
+                            peer_payload.device_group.as_ref(),
                         )?;
-                        persist_epoch_state(sync_dir, &epoch_state)?;
-                        ns.save(sync_dir)?;
-                        Ok(PairingOutcome::PeerAdded { device_list })
+                        Ok(PairingOutcome::PeerAdded {
+                            device_list,
+                            device_group: Some(device_group),
+                        })
                     }
                     JoinWireMsg::Error(error) => Err(SyncError::Pairing(error)),
                 }
@@ -797,6 +831,120 @@ pub fn accept_epoch_grant(
         ring,
         rotated: true,
     })
+}
+
+/// Validate the peer's Device Group metadata against the epoch manifest this
+/// Device is about to adopt (or already belongs to).
+///
+/// The group name is not covered by the epoch manifest, so it is accepted as
+/// display data. The recovery key, KDF inputs and short network id are covered
+/// by the manifest and must agree with it, otherwise the peer is describing a
+/// different group than the one being joined.
+pub fn validate_device_group_metadata(
+    metadata: &DeviceGroupMetadata,
+    manifest: &NetworkEpochManifest,
+) -> Result<(), SyncError> {
+    if metadata.recovery_public_key != manifest.recovery_public_key {
+        return Err(SyncError::Pairing(
+            "peer device group recovery key is inconsistent with the offered epoch".into(),
+        ));
+    }
+    if metadata.kdf_salt_hex != manifest.kdf_salt_hex || metadata.kdf != manifest.kdf {
+        return Err(SyncError::Pairing(
+            "peer device group KDF parameters are inconsistent with the offered epoch".into(),
+        ));
+    }
+    if metadata.short_network_id != short_network_id(&metadata.recovery_public_key) {
+        return Err(SyncError::Pairing(
+            "peer device group short network id is inconsistent with its recovery key".into(),
+        ));
+    }
+    if metadata.group_name.trim().is_empty() {
+        return Err(SyncError::Pairing("peer device group name is empty".into()));
+    }
+    Ok(())
+}
+
+fn required_peer_device_group(
+    peer_device_group: Option<&DeviceGroupMetadata>,
+) -> Result<&DeviceGroupMetadata, SyncError> {
+    peer_device_group.ok_or_else(|| {
+        SyncError::Pairing(
+            "peer did not provide device group metadata; refusing to join without it".into(),
+        )
+    })
+}
+
+/// Complete the adopting side of a join: verify the offered epoch chain, check
+/// the peer's Device Group metadata against it, then persist the epoch state and
+/// network secret.
+///
+/// Nothing is written until both the chain and the metadata are accepted, so a
+/// rejected metadata payload cannot leave the Device as a member that lacks a
+/// Device Group.
+pub fn adopt_offered_epoch(
+    sync_dir: &Path,
+    current_device: &DeviceIdentity,
+    namespace_secret_bytes: &[u8; 32],
+    manifests: Vec<NetworkEpochManifest>,
+    existing_ring: Option<ContentKeyRing>,
+    peer_device_group: Option<&DeviceGroupMetadata>,
+) -> Result<DeviceGroupMetadata, SyncError> {
+    let epoch_state = accept_epoch_grant(current_device, manifests, existing_ring)?;
+    let manifest = epoch_state
+        .chain
+        .active()
+        .map_err(|error| SyncError::Pairing(format!("offered epoch chain is empty: {error}")))?;
+    let metadata = required_peer_device_group(peer_device_group)?;
+    validate_device_group_metadata(metadata, manifest)?;
+
+    persist_epoch_state(sync_dir, &epoch_state)?;
+    NetworkSecret::from_bytes(namespace_secret_bytes).save(sync_dir)?;
+    Ok(metadata.clone())
+}
+
+/// Validate the peer's Device Group metadata against the local active epoch.
+///
+/// Used when re-pairing a Device that already belongs to the network: the peer
+/// sends a namespace ticket instead of an epoch grant, so there is no new chain
+/// to adopt, but the local metadata may still be missing.
+pub fn validate_device_group_against_local_chain(
+    sync_dir: &Path,
+    peer_device_group: Option<&DeviceGroupMetadata>,
+) -> Result<DeviceGroupMetadata, SyncError> {
+    let store = SyncControlStore::from_sync_dir(sync_dir);
+    let chain = store.read_epoch_chain()?.ok_or_else(|| {
+        SyncError::Pairing("local epoch chain is missing; cannot adopt a device group".into())
+    })?;
+    chain
+        .verify()
+        .map_err(|error| SyncError::Pairing(format!("local epoch chain is invalid: {error}")))?;
+    let active = chain
+        .active()
+        .map_err(|error| SyncError::Pairing(format!("local epoch chain is empty: {error}")))?;
+    let metadata = required_peer_device_group(peer_device_group)?;
+    validate_device_group_metadata(metadata, active)?;
+    Ok(metadata.clone())
+}
+
+/// Decide whether adopted Device Group metadata has to be written to disk.
+///
+/// Returns `Ok(true)` when no local copy exists, `Ok(false)` when the local copy
+/// already describes the same group (recovery key and KDF agree, so local
+/// display data wins), and `Err` when the two contradict each other.
+pub fn should_persist_adopted_device_group(
+    local: Option<&DeviceGroupMetadata>,
+    adopted: &DeviceGroupMetadata,
+) -> Result<bool, SyncError> {
+    let Some(local) = local else {
+        return Ok(true);
+    };
+    if local.recovery_public_key != adopted.recovery_public_key || local.kdf != adopted.kdf {
+        return Err(SyncError::Pairing(
+            "local device group metadata contradicts the device group that was joined".into(),
+        ));
+    }
+    Ok(false)
 }
 
 pub fn persist_epoch_state(sync_dir: &Path, state: &PairingEpochState) -> Result<(), SyncError> {
