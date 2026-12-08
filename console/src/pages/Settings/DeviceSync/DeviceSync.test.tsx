@@ -126,6 +126,12 @@ function renderPage() {
   );
 }
 
+async function openGroupMenu() {
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Device group actions" }),
+  );
+}
+
 function makeDiagnostics(
   overrides: Partial<SyncDiagnosticsResponse> = {},
 ): SyncDiagnosticsResponse {
@@ -384,26 +390,41 @@ describe("DeviceSyncPage", () => {
     ).toHaveAttribute("aria-expanded", "false");
   });
 
-  it("shows a one-line diagnostics summary and reveals details on demand", async () => {
+  it("offers a page refresh from the header more menu", async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByRole("button", { name: "More" }));
+
+    expect(
+      await screen.findByRole("menuitem", { name: "Refresh page" }),
+    ).toBeInTheDocument();
+  });
+
+  it("shows a compact status strip and reveals details on demand", async () => {
     renderPage();
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/Last sync .* · 0 pending · 0 failed/),
-      ).toBeInTheDocument();
+      expect(screen.getByText("Up to date")).toBeInTheDocument();
     });
-
-    expect(screen.queryByText("Cumulative exchange")).not.toBeVisible();
+    expect(screen.getByText(/Last sync /)).toBeInTheDocument();
+    expect(screen.queryByText("Transfer")).not.toBeVisible();
+    expect(screen.getByRole("button", { name: /details/i })).toHaveTextContent(
+      "Details ▸",
+    );
 
     fireEvent.click(screen.getByRole("button", { name: /details/i }));
 
-    expect(await screen.findByText("Cumulative exchange")).toBeVisible();
-    expect(screen.getByText("Apply queue")).toBeVisible();
+    expect(screen.getByRole("button", { name: /details/i })).toHaveTextContent(
+      "Details ▾",
+    );
+    expect(await screen.findByText("Transfer")).toBeVisible();
+    expect(screen.getByText("Queue")).toBeVisible();
     expect(screen.getByText(/3 received \/ 1 sent/)).toBeInTheDocument();
-    expect(screen.getByText("Direct ratio")).toBeInTheDocument();
+    expect(screen.getByText("Nothing pending")).toBeInTheDocument();
+    expect(screen.getByText(/100% direct · 3\.0 KB/)).toBeInTheDocument();
   });
 
-  it("reflects pending apply work in the diagnostics summary", async () => {
+  it("shows pending apply work in details", async () => {
     mockGetDiagnostics.mockResolvedValue(
       makeDiagnostics({
         inbox: {
@@ -430,13 +451,14 @@ describe("DeviceSyncPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(
-        screen.getByText(/Last sync .* · 3 pending · 0 failed/),
-      ).toBeInTheDocument();
+      expect(screen.getByText("Applying changes")).toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByRole("button", { name: /details/i }));
+    expect(screen.getByText("3 pending")).toBeInTheDocument();
   });
 
-  it("keeps dormant content out of the pending summary", async () => {
+  it("shows dormant content as waiting, not pending", async () => {
     mockGetDiagnostics.mockResolvedValue(
       makeDiagnostics({
         inbox: {
@@ -463,11 +485,12 @@ describe("DeviceSyncPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getByText(/0 pending/)).toBeInTheDocument();
+      expect(screen.getByText("Waiting for content")).toBeInTheDocument();
     });
 
     fireEvent.click(screen.getByRole("button", { name: /details/i }));
     expect(screen.getByText(/328 waiting for content/)).toBeInTheDocument();
+    expect(screen.queryByText("Nothing pending")).not.toBeInTheDocument();
   });
 
   it("shows needs attention with failed and conflicting work", async () => {
@@ -504,9 +527,8 @@ describe("DeviceSyncPage", () => {
     await waitFor(() => {
       expect(screen.getAllByText("Needs attention").length).toBeGreaterThan(0);
     });
-    expect(
-      screen.getByText(/Last sync .* · 0 pending · 1 failed/),
-    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /details/i }));
+    expect(screen.getByText("1 failed · 2 conflicts")).toBeInTheDocument();
     await waitFor(() => {
       expect(
         screen.getByRole("button", { name: /Sync & conflicts/ }),
@@ -569,7 +591,7 @@ describe("DeviceSyncPage", () => {
     });
   });
 
-  it("renders mixed route and direct-heavy traffic ratio", async () => {
+  it("renders direct-heavy traffic ratio", async () => {
     mockGetDiagnostics.mockResolvedValue(
       makeDiagnostics({
         transport: {
@@ -627,12 +649,11 @@ describe("DeviceSyncPage", () => {
     renderPage();
 
     await waitFor(() => {
-      expect(screen.getAllByText("Mixed").length).toBeGreaterThan(0);
-      expect(screen.getByText("25%")).toBeInTheDocument();
-      expect(
-        screen.getByText(/1.0 KB direct \/ 4.0 KB total/),
-      ).toBeInTheDocument();
+      expect(screen.getByText("Up to date")).toBeInTheDocument();
     });
+
+    fireEvent.click(screen.getByRole("button", { name: /details/i }));
+    expect(screen.getByText(/25% direct · 1\.0 KB/)).toBeInTheDocument();
   });
 
   it("shows never-synced devices with their connectivity state", async () => {
@@ -763,7 +784,7 @@ describe("DeviceSyncPage", () => {
       expect(screen.getByText("Sync Power Policy")).toBeInTheDocument();
     });
 
-    expect(await screen.findByText(/mobile-apk/)).toBeInTheDocument();
+    expect(await screen.findByLabelText("Realtime")).toBeInTheDocument();
   });
 
   it("devices table renders device list", async () => {
@@ -1074,8 +1095,9 @@ describe("DeviceSyncPage", () => {
 
     renderPage();
 
+    await openGroupMenu();
     fireEvent.click(
-      await screen.findByRole("button", { name: "Join a device group" }),
+      await screen.findByRole("menuitem", { name: "Join a device group" }),
     );
     fireEvent.change(await screen.findByPlaceholderText("00000000"), {
       target: { value: "12345678" },
@@ -1495,8 +1517,9 @@ describe("DeviceSyncPage", () => {
       expect(document.querySelectorAll('input[type="password"]')).toHaveLength(
         0,
       );
+      await openGroupMenu();
       expect(
-        screen.getByRole("button", { name: "Join a device group" }),
+        screen.getByRole("menuitem", { name: "Join a device group" }),
       ).toBeInTheDocument();
       expect(
         screen.getByRole("button", { name: /add device/i }),
@@ -1506,8 +1529,9 @@ describe("DeviceSyncPage", () => {
     it("warns that joining merges the device group before showing the pairing code", async () => {
       renderPage();
 
+      await openGroupMenu();
       fireEvent.click(
-        await screen.findByRole("button", { name: "Join a device group" }),
+        await screen.findByRole("menuitem", { name: "Join a device group" }),
       );
       const warning = await screen.findByTestId("merge-warning");
       expect(warning).toHaveTextContent("Home devices");
@@ -1533,8 +1557,9 @@ describe("DeviceSyncPage", () => {
       });
       renderPage();
 
+      await openGroupMenu();
       fireEvent.click(
-        await screen.findByRole("button", { name: "Reset device group" }),
+        await screen.findByRole("menuitem", { name: "Reset device group" }),
       );
       fireEvent.change(screen.getByLabelText("New group name"), {
         target: { value: "New home" },
@@ -1573,8 +1598,9 @@ describe("DeviceSyncPage", () => {
       });
       renderPage();
 
+      await openGroupMenu();
       fireEvent.click(
-        await screen.findByRole("button", { name: "Leave device group" }),
+        await screen.findByRole("menuitem", { name: "Leave device group" }),
       );
       expect(
         screen.getByRole("button", { name: "Leave group" }),

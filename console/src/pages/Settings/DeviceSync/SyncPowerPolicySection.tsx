@@ -8,7 +8,8 @@ import {
   type SyncPowerPolicyResponse,
   type SyncRuntimeHostProfile,
 } from "../../../api/modules/sync";
-import { Btn, Radio, RadioGroup, Tag, toast } from "@/ui";
+import { Btn, toast } from "@/ui";
+import styles from "./SyncPowerPolicySection.module.less";
 
 /**
  * Desktop keeps the sync runtime alive no matter which preset is stored, so
@@ -44,6 +45,12 @@ function initialModeForPolicy(
   return "power_saver";
 }
 
+function storedModeForPolicy(
+  response: SyncPowerPolicyResponse,
+): SyncPowerPolicyMode {
+  return response.stored_policy?.mode ?? response.effective_policy.mode;
+}
+
 function modeLabel(t: TFunction, mode: SyncPowerPolicyMode): string {
   switch (mode) {
     case "power_saver":
@@ -64,12 +71,12 @@ function modeDetail(
     case "power_saver":
       return t(
         "deviceSync.powerSaverDetail",
-        "Syncs every 10 minutes · Disconnects from devices after 1 minute idle",
+        "Syncs every 10 minutes · Disconnects when idle",
       );
     case "balanced":
       return t(
         "deviceSync.balancedDetail",
-        "Syncs every 10 minutes · Keeps devices connected · Allows scheduled background sync",
+        "Syncs every 10 minutes · Keeps devices connected",
       );
     default:
       return mobile
@@ -88,15 +95,25 @@ export default function SyncPowerPolicySection() {
   const { t } = useTranslation();
   const [policy, setPolicy] = useState<SyncPowerPolicyResponse | null>(null);
   const [mode, setMode] = useState<SyncPowerPolicyMode | null>(null);
+  const [savedMode, setSavedMode] = useState<SyncPowerPolicyMode | null>(null);
+  const [storedMode, setStoredMode] = useState<SyncPowerPolicyMode | null>(
+    null,
+  );
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+
+  const applyResponse = useCallback((response: SyncPowerPolicyResponse) => {
+    const displayed = initialModeForPolicy(response);
+    setPolicy(response);
+    setMode(displayed);
+    setSavedMode(displayed);
+    setStoredMode(storedModeForPolicy(response));
+  }, []);
 
   const loadPolicy = useCallback(async () => {
     setLoading(true);
     try {
-      const response = await syncApi.getPowerPolicy();
-      setPolicy(response);
-      setMode(initialModeForPolicy(response));
+      applyResponse(await syncApi.getPowerPolicy());
     } catch (err) {
       toast.error(
         err instanceof Error ? err.message : "Failed to load sync power policy",
@@ -104,7 +121,7 @@ export default function SyncPowerPolicySection() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [applyResponse]);
 
   useEffect(() => {
     void loadPolicy();
@@ -114,9 +131,7 @@ export default function SyncPowerPolicySection() {
     if (!mode) return;
     setSaving(true);
     try {
-      const response = await syncApi.updatePowerPolicy({ mode });
-      setPolicy(response);
-      setMode(initialModeForPolicy(response));
+      applyResponse(await syncApi.updatePowerPolicy({ mode }));
       toast.success(t("deviceSync.powerPolicySaved", "Power policy saved"));
     } catch (err) {
       toast.error(
@@ -128,114 +143,52 @@ export default function SyncPowerPolicySection() {
   };
 
   const mobile = policy?.host_profile === "mobile-apk";
-  const effective = policy?.effective_policy;
+  const modes = policy ? visibleModesForHost(policy.host_profile) : [];
+  const dirty =
+    mode !== null &&
+    (mode !== savedMode || (storedMode !== null && storedMode !== mode));
 
   return (
     <>
-      <h3 style={{ margin: "0 0 4px" }}>
+      <h3 className={styles.title}>
         {t("deviceSync.powerPolicyTitle", "Sync Power Policy")}
       </h3>
-      <span
-        style={{ color: "var(--text-2)", display: "block", marginBottom: 12 }}
-      >
-        {t(
-          "deviceSync.powerPolicyHint",
-          "Controls how this device balances sync freshness with battery and background limits.",
-        )}
-      </span>
-      <div
-        style={{
-          display: "flex",
-          flexDirection: "column",
-          gap: "var(--space-3)",
-        }}
-      >
+      {modes.length > 0 && (
         <div
-          style={{
-            display: "flex",
-            flexWrap: "wrap",
-            gap: "var(--space-2)",
-            alignItems: "center",
-          }}
+          className={styles.modeGrid}
+          role="radiogroup"
+          aria-label={t("deviceSync.powerPolicyTitle", "Sync Power Policy")}
         >
-          <Tag>
-            {t("deviceSync.hostProfile", "Host profile")}:{" "}
-            {policy?.host_profile ?? "-"}
-          </Tag>
-          <Tag>
-            {t("deviceSync.currentMode", "Current mode")}:{" "}
-            {mode ? modeLabel(t, mode) : "-"}
-          </Tag>
-          {loading && <Tag>{t("common.loading", "Loading")}</Tag>}
-        </div>
-
-        {policy && (
-          <RadioGroup
-            value={mode ?? undefined}
-            onChange={(value) => setMode(value as SyncPowerPolicyMode)}
-            disabled={saving || loading}
-          >
-            <div
-              style={{
-                display: "flex",
-                flexDirection: "column",
-                gap: "var(--space-2)",
-              }}
-            >
-              {visibleModesForHost(policy.host_profile).map((preset) => (
-                <Radio
-                  key={preset}
+          {modes.map((preset) => {
+            const selected = mode === preset;
+            return (
+              <label
+                key={preset}
+                className={`${styles.modeOption} ${
+                  selected ? styles.modeOptionSelected : ""
+                }`.trim()}
+              >
+                <input
+                  className={styles.modeInput}
+                  type="radio"
+                  name="sync-power-policy"
                   value={preset}
+                  checked={selected}
+                  onChange={() => setMode(preset)}
+                  disabled={saving || loading}
                   aria-label={modeLabel(t, preset)}
-                >
-                  <span style={{ fontWeight: 600 }}>
-                    {modeLabel(t, preset)}
-                  </span>
-                  <br />
-                  <span style={{ color: "var(--text-2)", fontSize: 12 }}>
-                    {modeDetail(t, preset, mobile)}
-                  </span>
-                </Radio>
-              ))}
-            </div>
-          </RadioGroup>
-        )}
-
-        {effective && (
-          <div style={{ color: "var(--text-2)", fontSize: 13 }}>
-            <strong style={{ color: "var(--text-1)" }}>
-              {t("deviceSync.effectivePolicy", "Effective policy")}
-            </strong>
-            {" · "}
-            {t("deviceSync.effectiveInterval", "Interval: {{seconds}}s", {
-              seconds: effective.periodic_interval_secs,
-            })}
-            {" · "}
-            {t("deviceSync.effectiveFlushGrace", "Flush grace: {{seconds}}s", {
-              seconds: effective.background_flush_grace_secs,
-            })}
-            {" · "}
-            {t(
-              effective.allow_background_runtime
-                ? "deviceSync.backgroundRuntimeOn"
-                : "deviceSync.backgroundRuntimeOff",
-              effective.allow_background_runtime
-                ? "Background runtime on"
-                : "Background runtime off",
-            )}
-            {" · "}
-            {t(
-              effective.allow_background_scheduled_sync
-                ? "deviceSync.scheduledSyncOn"
-                : "deviceSync.scheduledSyncOff",
-              effective.allow_background_scheduled_sync
-                ? "Scheduled sync on"
-                : "Scheduled sync off",
-            )}
-          </div>
-        )}
-
-        <div>
+                />
+                <span className={styles.modeTitle}>{modeLabel(t, preset)}</span>
+                <span className={styles.modeDesc}>
+                  {modeDetail(t, preset, mobile)}
+                </span>
+              </label>
+            );
+          })}
+        </div>
+      )}
+      {dirty && (
+        <div className={styles.saveRow}>
           <Btn
             onClick={handleSave}
             loading={saving}
@@ -244,7 +197,7 @@ export default function SyncPowerPolicySection() {
             {t("deviceSync.savePowerPolicy", "Save policy")}
           </Btn>
         </div>
-      </div>
+      )}
     </>
   );
 }

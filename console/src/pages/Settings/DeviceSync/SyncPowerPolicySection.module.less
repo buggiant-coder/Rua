@@ -1,0 +1,94 @@
+.title {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-sm);
+  font-weight: 600;
+}
+
+.modeGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--space-2);
+  max-width: 760px;
+}
+
+.modeOption {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  cursor: pointer;
+  transition:
+    border-color 0.15s,
+    background 0.15s;
+}
+
+.modeOption:hover {
+  border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+}
+
+.modeOptionSelected {
+  border-color: var(--primary);
+  background: var(--primary-bg);
+}
+
+.modeInput {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.modeTitle {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-sm);
+  font-weight: 600;
+}
+
+.modeTitle::before {
+  content: "";
+  flex: none;
+  width: 14px;
+  height: 14px;
+  border: 1.5px solid var(--border);
+  border-radius: 50%;
+  background: var(--surface);
+}
+
+.modeOptionSelected .modeTitle::before {
+  border: 4px solid var(--primary);
+  background: var(--surface);
+}
+
+.modeInput:focus-visible ~ .modeTitle {
+  border-radius: 2px;
+  outline: 2px solid var(--primary);
+  outline-offset: 4px;
+}
+
+.modeDesc {
+  padding-left: 22px;
+  color: var(--text-mute);
+  font-size: var(--font-xs);
+  line-height: 1.5;
+}
+
+.modeOptionSelected .modeDesc {
+  color: var(--text-2);
+}
+
+.saveRow {
+  margin-top: var(--space-3);
+}
+
+@media (max-width: 640px) {
+  .modeGrid {
+    grid-template-columns: 1fr;
+  }
+}

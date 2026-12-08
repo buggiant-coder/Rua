@@ -1,7 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { TFunction } from "i18next";
 import { useTranslation } from "react-i18next";
-import { Pencil, Plus, RefreshCw } from "lucide-react";
+import {
+  ArrowRightLeft,
+  LogOut,
+  MoreVertical,
+  Pencil,
+  Plus,
+  RefreshCw,
+  RotateCcw,
+} from "lucide-react";
 
 import {
   syncApi,
@@ -9,13 +17,12 @@ import {
   pairingApi,
   type DeviceGroupInfo,
   type DeviceDto,
-  type DeviceSessionPath,
   type MergeDirection,
   type NetworkDisplay,
   type PeerHealthDiagnosticEntry,
   type SyncDiagnosticsResponse,
   type SyncErrorReason,
-  type SyncRouteKind,
+  type SyncProgressDiagnostics,
 } from "../../../api/modules/sync";
 import { notifyMultiDeviceFeaturesChanged } from "../../../hooks/useMultiDeviceFeatureAvailability";
 import { usePresenceLease } from "@/hooks/usePresenceLease";
@@ -23,6 +30,7 @@ import { useRouteViewerVisible } from "@/routes/RouteActivity";
 import { DeviceConnectivityTag } from "@/components/DeviceConnectivity";
 import {
   Btn,
+  Dropdown,
   Loading,
   Modal,
   Radio,
@@ -30,7 +38,9 @@ import {
   Tag,
   TextInput,
   toast,
+  type MenuProps,
 } from "@/ui";
+import styles from "./DeviceSyncStatusCard.module.less";
 
 function formatBytes(bytes?: number): string {
   const value = bytes ?? 0;
@@ -77,24 +87,6 @@ function formatAgo(ms: number | undefined, t: TFunction): string {
   return new Date(ms).toLocaleString();
 }
 
-function routeLabel(
-  route: SyncRouteKind | DeviceSessionPath | undefined,
-  t: TFunction,
-): string {
-  switch (route) {
-    case "direct":
-      return t("deviceSync.routeDirect", "Direct");
-    case "relay":
-      return t("deviceSync.routeRelay", "Relay");
-    case "mixed":
-      return t("deviceSync.routeMixed", "Mixed");
-    case "other":
-    case "unknown":
-    default:
-      return t("deviceSync.routeNotMeasured", "Not measured");
-  }
-}
-
 function totalDirectBytes(
   diagnostics?: SyncDiagnosticsResponse | null,
 ): number {
@@ -120,355 +112,228 @@ function totalInboundEntries(
   );
 }
 
-function DiagnosticsDetails({
+type StatusTone = "primary" | "success" | "warning" | "danger" | "muted";
+
+function stateLabel(
+  t: TFunction,
+  progress: SyncProgressDiagnostics | undefined,
+): { tone: StatusTone; label: string } {
+  if (!progress) {
+    return {
+      tone: "muted",
+      label: t("deviceSync.progressLoading", "Loading sync progress"),
+    };
+  }
+  switch (progress.state) {
+    case "disabled":
+      return {
+        tone: "muted",
+        label: t("deviceSync.progressDisabled", "Disabled"),
+      };
+    case "syncing":
+      return {
+        tone: "primary",
+        label: t("deviceSync.progressSyncing", "Syncing"),
+      };
+    case "not_paired":
+      return {
+        tone: "muted",
+        label: t("deviceSync.progressNotPaired", "Not paired"),
+      };
+    case "identity_mismatch":
+      return {
+        tone: "danger",
+        label: t("deviceSync.progressIdentityMismatch", "Identity mismatch"),
+      };
+    case "up_to_date":
+      return {
+        tone: "success",
+        label: t("deviceSync.progressUpToDate", "Up to date"),
+      };
+    case "applying_changes":
+      return {
+        tone: "warning",
+        label: t("deviceSync.progressApplying", "Applying changes"),
+      };
+    case "waiting_for_content":
+      return {
+        tone: "warning",
+        label: t("deviceSync.progressWaitingContent", "Waiting for content"),
+      };
+    case "waiting_for_device":
+      return {
+        tone: "warning",
+        label: t(
+          "deviceSync.progressWaitingDevice",
+          "Waiting for another device",
+        ),
+      };
+    case "needs_attention":
+    default:
+      return {
+        tone: "danger",
+        label: t("deviceSync.progressNeedsAttention", "Needs attention"),
+      };
+  }
+}
+
+function stateHintFor(
+  t: TFunction,
+  progress: SyncProgressDiagnostics | undefined,
+): string | null {
+  if (progress?.state === "identity_mismatch") {
+    return t(
+      "deviceSync.progressIdentityMismatchCopy",
+      "This device's local identity does not match the bound sync network.",
+    );
+  }
+  if (progress?.state === "needs_attention") {
+    return t(
+      "deviceSync.progressNeedsAttentionCopy",
+      "There is failed inbound data, a conflict, or a recently failed sync cycle.",
+    );
+  }
+  return null;
+}
+
+function SyncDetails({
+  open,
   diagnostics,
-  enabled,
+  failedCount,
+  retryingFailed,
+  onRetryFailed,
 }: {
-  diagnostics: SyncDiagnosticsResponse | null;
-  enabled?: boolean | null;
+  open: boolean;
+  diagnostics: SyncDiagnosticsResponse;
+  failedCount: number;
+  retryingFailed: boolean;
+  onRetryFailed: () => void;
 }) {
   const { t } = useTranslation();
-  if (!diagnostics && enabled === false) {
-    return (
-      <div
-        style={{
-          border: "1px solid var(--border)",
-          borderRadius: "var(--radius-md)",
-          padding: "var(--space-3)",
-          background: "var(--surface)",
-          display: "flex",
-          flexDirection: "column",
-          gap: 8,
-        }}
-      >
-        <Tag>{t("deviceSync.progressDisabled", "Disabled")}</Tag>
-        <div style={{ fontWeight: 700, fontSize: 16 }}>
-          {t("deviceSync.progressDisabledTitle", "多设备同步未启用")}
-        </div>
-        <div style={{ color: "var(--text-2)", fontSize: 13 }}>
-          {t(
-            "deviceSync.progressDisabledCopy",
-            "启用同步后才会开始连接设备、传输和应用变更。",
-          )}
-        </div>
-      </div>
-    );
-  }
-  if (!diagnostics) {
-    return (
-      <div
-        style={{
-          border: "1px solid var(--border)",
-          borderRadius: "var(--radius-md)",
-          padding: "var(--space-3)",
-          background: "var(--surface)",
-        }}
-      >
-        <Tag>{t("deviceSync.progressLoading", "Loading sync progress")}</Tag>
-      </div>
-    );
-  }
-
   const progress = diagnostics.progress;
-  const lastCycle = diagnostics.transport.last_cycle;
   const rolling = diagnostics.transport.rolling;
   const direct = totalDirectBytes(diagnostics);
   const relay = totalRelayBytes(diagnostics);
   const total = direct + relay;
   const directRatio = total > 0 ? Math.round((direct / total) * 100) : 0;
-  const totalReceived = totalInboundEntries(diagnostics);
-  const totalSent = rolling.events_sent ?? 0;
-  const applyPending = progress.pending_inbound + progress.retryable_inbound;
-  const waitingContent = progress.dormant_inbound;
-  const relayStatus =
-    diagnostics.peers.total_peers > 0
-      ? t("deviceSync.relayReady", "ready")
-      : t("deviceSync.relayNoPeers", "no peers");
-  const routeTiming = lastCycle?.direct_rtt_ms
-    ? tr(t, "deviceSync.directRtt", "{{ms}}ms direct", {
-        ms: lastCycle.direct_rtt_ms,
-      })
-    : lastCycle?.relay_rtt_ms
-    ? tr(t, "deviceSync.relayRtt", "{{ms}}ms relay", {
-        ms: lastCycle.relay_rtt_ms,
-      })
-    : t("deviceSync.notMeasuredLower", "not measured");
-  const stateMeta = (() => {
-    switch (progress.state) {
-      case "disabled":
-        return {
-          color: "default" as const,
-          label: t("deviceSync.progressDisabled", "Disabled"),
-          title: t("deviceSync.progressDisabledTitle", "多设备同步未启用"),
-          copy: t(
-            "deviceSync.progressDisabledCopy",
-            "启用同步后才会开始连接设备、传输和应用变更。",
-          ),
-        };
-      case "syncing":
-        return {
-          color: "primary" as const,
-          label: t("deviceSync.progressSyncing", "Syncing"),
-          title: t("deviceSync.progressSyncingTitle", "正在和设备交换数据"),
-          copy: t(
-            "deviceSync.progressSyncingCopy",
-            "Sync is transferring data. Local apply may continue after transfer completes.",
-          ),
-        };
-      case "not_paired":
-        return {
-          color: "default" as const,
-          label: t("deviceSync.progressNotPaired", "Not paired"),
-          title: t(
-            "deviceSync.progressNotPairedTitle",
-            "No paired devices yet",
-          ),
-          copy: t(
-            "deviceSync.progressNotPairedCopy",
-            "Add or join a device before multi-device sync has peers to exchange data with.",
-          ),
-        };
-      case "identity_mismatch":
-        return {
-          color: "danger" as const,
-          label: t("deviceSync.progressIdentityMismatch", "Identity mismatch"),
-          title: t(
-            "deviceSync.progressIdentityMismatchTitle",
-            "Sync identity needs repair",
-          ),
-          copy: t(
-            "deviceSync.progressIdentityMismatchCopy",
-            "This device's local identity does not match the bound sync network.",
-          ),
-        };
-      case "up_to_date":
-        return {
-          color: "success" as const,
-          label: t("deviceSync.progressUpToDate", "Up to date"),
-          title: t("deviceSync.progressUpToDateTitle", "本设备当前已补全"),
-          copy: t(
-            "deviceSync.progressUpToDateCopy",
-            "本设备当前没有待应用、失败或冲突的同步数据；不表示其他设备已完成本地应用。",
-          ),
-        };
-      case "applying_changes":
-        return {
-          color: "warning" as const,
-          label: t("deviceSync.progressApplying", "Applying changes"),
-          title: t("deviceSync.progressApplyingTitle", "还有数据正在本机应用"),
-          copy: t(
-            "deviceSync.progressApplyingCopy",
-            "传输可能已经完成，但本地文件写入和索引刷新还没有全部落地。",
-          ),
-        };
-      case "waiting_for_content":
-        return {
-          color: "warning" as const,
-          label: t("deviceSync.progressWaitingContent", "Waiting for content"),
-          title: t(
-            "deviceSync.progressWaitingContentTitle",
-            "有入站数据正在等待内容",
-          ),
-          copy: t(
-            "deviceSync.progressWaitingContentCopy",
-            "本机已看到远端变更索引，但对应内容还没有读到；等其他设备在线补齐后会继续应用。",
-          ),
-        };
-      case "waiting_for_device":
-        return {
-          color: "warning" as const,
-          label: t(
-            "deviceSync.progressWaitingDevice",
-            "Waiting for another device",
-          ),
-          title: t(
-            "deviceSync.progressWaitingDeviceTitle",
-            "本设备当前已补全，正在等待其他设备上线",
-          ),
-          copy: t(
-            "deviceSync.progressWaitingDeviceCopy",
-            "本机没有待应用、失败或冲突的数据；最近一次传输未能连接到其他设备，设备上线后会自动继续同步。",
-          ),
-        };
-      case "needs_attention":
-      default:
-        return {
-          color: "danger" as const,
-          label: t("deviceSync.progressNeedsAttention", "Needs attention"),
-          title: t("deviceSync.progressNeedsAttentionTitle", "同步需要处理"),
-          copy: t(
-            "deviceSync.progressNeedsAttentionCopy",
-            "存在失败的入站数据、冲突或最近失败的同步周期。",
-          ),
-        };
-    }
-  })();
+  const pending = progress.pending_inbound + progress.retryable_inbound;
+  const waiting = progress.dormant_inbound;
+  const failed = progress.failed_inbound;
+  const conflicts = progress.pending_conflicts;
+  const queueParts: string[] = [];
+
+  if (pending > 0) {
+    queueParts.push(
+      tr(t, "deviceSync.applyPendingCount", "{{count}} pending", {
+        count: pending,
+      }),
+    );
+  }
+  if (waiting > 0) {
+    queueParts.push(
+      tr(
+        t,
+        "deviceSync.applyWaitingContentCount",
+        "{{count}} waiting for content",
+        { count: waiting },
+      ),
+    );
+  }
+  if (failed > 0) {
+    queueParts.push(
+      tr(t, "deviceSync.applyFailedCount", "{{count}} failed", {
+        count: failed,
+      }),
+    );
+  }
+  if (conflicts > 0) {
+    queueParts.push(
+      tr(t, "deviceSync.applyConflictCount", "{{count}} conflicts", {
+        count: conflicts,
+      }),
+    );
+  }
 
   return (
-    <div
-      style={{
-        border: "1px solid var(--border)",
-        borderRadius: "var(--radius-md)",
-        padding: "var(--space-3)",
-        background: "var(--surface)",
-        display: "flex",
-        flexDirection: "column",
-        gap: "var(--space-3)",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          gap: "var(--space-3)",
-          flexWrap: "wrap",
-        }}
-      >
-        <div>
-          <Tag color={stateMeta.color}>{stateMeta.label}</Tag>
-          <div style={{ fontWeight: 700, fontSize: 16, marginTop: 8 }}>
-            {stateMeta.title}
-          </div>
-          <div style={{ color: "var(--text-2)", fontSize: 13, marginTop: 4 }}>
-            {stateMeta.copy}
-          </div>
-        </div>
-        <div
-          style={{ display: "flex", gap: "var(--space-2)", flexWrap: "wrap" }}
-        >
-          <Tag>
-            {t("deviceSync.lastSync", "Last sync")}:{" "}
-            {formatAgo(lastCycle?.completed_at_ms, t)}
-          </Tag>
-          <Tag>
-            {t("deviceSync.homeRelay", "Relay")}: {relayStatus}
-          </Tag>
-        </div>
-      </div>
-
-      <div
-        style={{
-          display: "grid",
-          gridTemplateColumns: "repeat(auto-fit, minmax(150px, 1fr))",
-          gap: "var(--space-2)",
-        }}
-      >
-        <div
-          style={{
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-md)",
-            padding: "var(--space-2)",
-            background: "var(--surface-2)",
-          }}
-        >
-          <div style={{ color: "var(--text-2)", fontSize: 12 }}>
-            {t("deviceSync.cumulativeExchange", "Cumulative exchange")}
-          </div>
-          <div style={{ fontWeight: 700, marginTop: 4 }}>
+    <div className={styles.details} hidden={!open}>
+      <dl className={styles.kv}>
+        <div className={styles.kvRow}>
+          <dt>{t("deviceSync.transfer", "Transfer")}</dt>
+          <dd>
+            <strong>
+              {tr(
+                t,
+                "deviceSync.transferSummary",
+                "{{received}} received / {{sent}} sent",
+                {
+                  received: totalInboundEntries(diagnostics),
+                  sent: rolling.events_sent ?? 0,
+                },
+              )}
+            </strong>
+            <span className={styles.separator}>·</span>
             {tr(
               t,
-              "deviceSync.cumulativeEventCounts",
-              "{{received}} received / {{sent}} sent",
+              "deviceSync.directSummary",
+              "{{ratio}}% direct · {{bytes}}",
               {
-                received: totalReceived,
-                sent: totalSent,
+                ratio: directRatio,
+                bytes: formatBytes(direct),
               },
             )}
-          </div>
-          <div style={{ color: "var(--text-2)", fontSize: 12, marginTop: 4 }}>
-            {tr(
-              t,
-              "deviceSync.cumulativeCycleCounts",
-              "{{cycles}} sync attempts, {{failures}} failed",
-              {
-                cycles: rolling.cycles,
-                failures: rolling.failures,
-              },
-            )}
-          </div>
+          </dd>
         </div>
-        <div
-          style={{
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-md)",
-            padding: "var(--space-2)",
-            background: "var(--surface-2)",
-          }}
-        >
-          <div style={{ color: "var(--text-2)", fontSize: 12 }}>
-            {t("deviceSync.applyQueue", "Apply queue")}
-          </div>
-          <div style={{ fontWeight: 700, marginTop: 4 }}>
-            {tr(t, "deviceSync.applyPendingCount", "{{count}} pending", {
-              count: applyPending,
+        <div className={styles.kvRow}>
+          <dt>{t("deviceSync.queue", "Queue")}</dt>
+          <dd className={queueParts.length === 0 ? styles.ok : undefined}>
+            {queueParts.length === 0
+              ? t("deviceSync.queueClear", "Nothing pending")
+              : queueParts.join(" · ")}
+          </dd>
+        </div>
+        <div className={styles.kvRow}>
+          <dt>{t("deviceSync.cycles", "Cycles")}</dt>
+          <dd>
+            {tr(t, "deviceSync.cyclesSummary", "{{count}} cycles", {
+              count: rolling.cycles,
             })}
-          </div>
-          <div style={{ color: "var(--text-2)", fontSize: 12, marginTop: 4 }}>
+            {rolling.failures > 0 && (
+              <>
+                <span className={styles.separator}>·</span>
+                <span className={styles.warn}>
+                  {tr(t, "deviceSync.cyclesFailed", "{{count}} failed", {
+                    count: rolling.failures,
+                  })}
+                </span>
+              </>
+            )}
+          </dd>
+        </div>
+      </dl>
+      {failedCount > 0 && (
+        <div className={styles.retryRow}>
+          <Btn
+            size="sm"
+            variant="outline"
+            icon={
+              <RefreshCw
+                size={14}
+                className={retryingFailed ? "icon-spin" : undefined}
+              />
+            }
+            loading={retryingFailed}
+            onClick={onRetryFailed}
+            disabled={retryingFailed}
+          >
             {tr(
               t,
-              "deviceSync.applyWaitingContentCount",
-              "{{count}} waiting for content",
-              {
-                count: waitingContent,
-              },
+              "deviceSync.retryFailedItems",
+              "Retry {{count}} failed items",
+              { count: failedCount },
             )}
-          </div>
-          <div style={{ color: "var(--text-2)", fontSize: 12, marginTop: 4 }}>
-            {tr(
-              t,
-              "deviceSync.applyFailureConflictCounts",
-              "{{failed}} failed, {{conflicts}} conflicts",
-              {
-                failed: progress.failed_inbound,
-                conflicts: progress.pending_conflicts,
-              },
-            )}
-          </div>
+          </Btn>
         </div>
-        <div
-          style={{
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-md)",
-            padding: "var(--space-2)",
-            background: "var(--surface-2)",
-          }}
-        >
-          <div style={{ color: "var(--text-2)", fontSize: 12 }}>
-            {t("deviceSync.lastRoute", "Last route")}
-          </div>
-          <div style={{ fontWeight: 700, marginTop: 4 }}>
-            {routeLabel(lastCycle?.route, t)}
-          </div>
-          <div style={{ color: "var(--text-2)", fontSize: 12, marginTop: 4 }}>
-            {routeTiming}
-          </div>
-        </div>
-        <div
-          style={{
-            border: "1px solid var(--border)",
-            borderRadius: "var(--radius-md)",
-            padding: "var(--space-2)",
-            background: "var(--surface-2)",
-          }}
-        >
-          <div style={{ color: "var(--text-2)", fontSize: 12 }}>
-            {t("deviceSync.directRatio", "Direct ratio")}
-          </div>
-          <div style={{ fontWeight: 700, marginTop: 4 }}>{directRatio}%</div>
-          <div style={{ color: "var(--text-2)", fontSize: 12, marginTop: 4 }}>
-            {tr(
-              t,
-              "deviceSync.directTotalBytes",
-              "{{direct}} direct / {{total}} total",
-              {
-                direct: formatBytes(direct),
-                total: formatBytes(total),
-              },
-            )}
-          </div>
-        </div>
-      </div>
+      )}
     </div>
   );
 }
@@ -559,11 +424,23 @@ export default function DeviceSyncStatusCard({
         peer.device_id_hex === device.device_id.replace(/-/g, ""),
     );
 
-  const lastCycle = diagnostics?.transport.last_cycle;
   const progress = diagnostics?.progress;
-  const pendingCount =
-    (progress?.pending_inbound ?? 0) + (progress?.retryable_inbound ?? 0);
+  const lastCycle = diagnostics?.transport.last_cycle;
   const failedCount = progress?.failed_inbound ?? 0;
+  const stateMeta = stateLabel(t, progress);
+  const statusHint = stateHintFor(t, progress);
+  const dotClass = {
+    primary: styles.dotPrimary,
+    success: styles.dotSuccess,
+    warning: styles.dotWarning,
+    danger: styles.dotDanger,
+    muted: styles.dotMuted,
+  }[stateMeta.tone];
+  const lastSyncText = lastCycle?.completed_at_ms
+    ? tr(t, "deviceSync.lastSyncValue", "Last sync {{time}}", {
+        time: formatAgo(lastCycle.completed_at_ms, t),
+      })
+    : null;
 
   const reasonLabels: Record<SyncErrorReason, string> = {
     not_paired: t("sync.notPaired", "No paired devices"),
@@ -717,307 +594,221 @@ export default function DeviceSyncStatusCard({
     );
   }
 
+  const groupMenuItems: MenuProps["items"] = [
+    {
+      key: "join",
+      icon: <ArrowRightLeft size={14} aria-hidden="true" />,
+      label: t("deviceSync.joinGroup", "Join a device group"),
+      onClick: () => onJoinOpenChange(true),
+    },
+    { type: "divider" },
+    {
+      key: "reset",
+      icon: <RotateCcw size={14} aria-hidden="true" />,
+      label: t("deviceSync.resetDeviceGroup", "Reset device group"),
+      danger: true,
+      onClick: () => setResetOpen(true),
+    },
+    {
+      key: "leave",
+      icon: <LogOut size={14} aria-hidden="true" />,
+      label: t("deviceSync.leaveDeviceGroup", "Leave device group"),
+      danger: true,
+      onClick: () => setLeaveOpen(true),
+    },
+  ];
+
   return (
-    <section
-      aria-label={t("deviceSync.deviceGroup", "Device group")}
-      style={{
-        border: "1px solid var(--border)",
-        borderRadius: "var(--radius-lg)",
-        background: "var(--surface)",
-        overflow: "hidden",
-      }}
-    >
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          alignItems: "flex-start",
-          gap: "var(--space-3)",
-          padding: "var(--space-4) var(--space-4) var(--space-2)",
-        }}
-      >
-        <div style={{ minWidth: 0 }}>
-          <div style={{ fontWeight: 600, fontSize: 15 }}>{group.name}</div>
-          <div
-            style={{
-              color: "var(--text-muted)",
-              fontSize: 12,
-              marginTop: 2,
-              fontFamily: "var(--font-mono)",
-            }}
-          >
-            {group.short_network_id}
+    <section aria-label={t("deviceSync.deviceGroup", "Device group")}>
+      <div className={styles.card}>
+        <div className={styles.groupHead}>
+          <div className={styles.groupTitle}>
+            <div className={styles.groupName}>{group.name}</div>
+            <div className={styles.groupSubId}>{group.short_network_id}</div>
+          </div>
+          <div className={styles.actions}>
+            <Btn
+              variant="outline"
+              icon={<Plus />}
+              onClick={() => setAddModalOpen(true)}
+            >
+              {t("deviceSync.addDevice", "Add device")}
+            </Btn>
+            <Btn
+              icon={<RefreshCw />}
+              onClick={() => void handleSyncNow()}
+              loading={syncing}
+              disabled={syncing}
+            >
+              {syncing
+                ? t("deviceSync.syncing", "Syncing")
+                : t("deviceSync.syncNow", "Sync now")}
+            </Btn>
+            <Dropdown menu={{ items: groupMenuItems }} trigger={["click"]}>
+              <Btn
+                variant="outline"
+                icon={<MoreVertical />}
+                aria-label={t(
+                  "deviceSync.groupActions",
+                  "Device group actions",
+                )}
+              />
+            </Dropdown>
           </div>
         </div>
-        <Btn
-          onClick={() => void handleSyncNow()}
-          loading={syncing}
-          disabled={syncing}
-        >
-          {syncing
-            ? t("deviceSync.syncing", "Syncing")
-            : t("deviceSync.syncNow", "Sync now")}
-        </Btn>
-      </div>
 
-      {syncError && (
-        <div
-          role="alert"
-          style={{
-            color: "var(--danger-fg)",
-            fontSize: 13,
-            padding: "0 var(--space-4) var(--space-2)",
-          }}
-        >
-          {syncError}
-        </div>
-      )}
-
-      <div style={{ padding: "0 var(--space-4)" }}>
-        {devices.length === 0 ? (
-          <div
-            style={{
-              color: "var(--text-muted)",
-              fontSize: 13,
-              padding: "var(--space-3) 0",
-            }}
-          >
-            {t("devices.empty", "No paired devices")}
+        {syncError && (
+          <div role="alert" className={styles.syncError}>
+            {syncError}
           </div>
-        ) : (
-          <div style={{ opacity: loading ? 0.7 : 1 }}>
-            {devices.map((device) => {
-              const peer = findPeerDiagnostics(device);
-              const lastSynced = peer?.last_success_ms
-                ? formatAgo(peer.last_success_ms, t)
-                : t("devices.neverSynced", "Never synced");
-              return (
-                <div
-                  key={device.device_id}
-                  style={{
-                    display: "flex",
-                    alignItems: "center",
-                    gap: "var(--space-2)",
-                    padding: "10px 0",
-                    borderTop: "1px solid var(--border-soft)",
-                  }}
-                >
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    {editingId === device.device_id ? (
-                      <div
-                        style={{
-                          display: "flex",
-                          gap: "var(--space-2)",
-                          flexWrap: "wrap",
-                        }}
-                      >
-                        <TextInput
-                          value={editName}
-                          onChange={(e) => setEditName(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === "Enter")
-                              handleSaveEdit(device.device_id);
-                          }}
-                          autoFocus
-                        />
-                        <Btn
-                          size="sm"
-                          onClick={() => handleSaveEdit(device.device_id)}
-                        >
-                          {t("common.save", "Save")}
-                        </Btn>
-                        <Btn size="sm" onClick={handleCancelEdit}>
-                          {t("common.cancel", "Cancel")}
-                        </Btn>
-                      </div>
-                    ) : (
-                      <>
-                        <div style={{ fontWeight: 600 }}>
-                          {device.friendly_name || device.device_id.slice(0, 8)}
-                          {device.is_self && (
-                            <Tag style={{ marginLeft: 8 }}>
-                              {t("devices.this_device", "This Device")}
-                            </Tag>
-                          )}
-                          {!device.is_self && (
-                            <span style={{ marginLeft: 8, fontWeight: 400 }}>
+        )}
+
+        <div className={styles.deviceList}>
+          {devices.length === 0 ? (
+            <div className={styles.emptyDevices}>
+              {t("devices.empty", "No paired devices")}
+            </div>
+          ) : (
+            <div style={{ opacity: loading ? 0.7 : 1 }}>
+              {devices.map((device) => {
+                const peer = findPeerDiagnostics(device);
+                const lastSynced = device.is_self
+                  ? null
+                  : peer?.last_success_ms
+                  ? tr(t, "devices.lastSyncedAgo", "Last synced {{time}}", {
+                      time: formatAgo(peer.last_success_ms, t),
+                    })
+                  : t("devices.neverSynced", "Never synced");
+                return (
+                  <div key={device.device_id} className={styles.deviceRow}>
+                    <div className={styles.deviceMain}>
+                      {editingId === device.device_id ? (
+                        <div className={styles.editRow}>
+                          <TextInput
+                            value={editName}
+                            onChange={(e) => setEditName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === "Enter")
+                                handleSaveEdit(device.device_id);
+                            }}
+                            autoFocus
+                          />
+                          <Btn
+                            size="sm"
+                            onClick={() => handleSaveEdit(device.device_id)}
+                          >
+                            {t("common.save", "Save")}
+                          </Btn>
+                          <Btn size="sm" onClick={handleCancelEdit}>
+                            {t("common.cancel", "Cancel")}
+                          </Btn>
+                        </div>
+                      ) : (
+                        <>
+                          <div className={styles.deviceName}>
+                            <span className={styles.deviceNameText}>
+                              {device.friendly_name ||
+                                device.device_id.slice(0, 8)}
+                            </span>
+                            {device.is_self ? (
+                              <Tag>
+                                {t("devices.this_device", "This Device")}
+                              </Tag>
+                            ) : (
                               <DeviceConnectivityTag
                                 state={device.connectivity_state}
                               />
-                            </span>
+                            )}
+                          </div>
+                          {device.label && device.label !== "-" && (
+                            <div className={styles.deviceSub}>
+                              {device.label}
+                            </div>
                           )}
-                        </div>
-                        <div
-                          style={{
-                            color: "var(--text-2)",
-                            fontSize: 12,
-                            marginTop: 3,
-                          }}
-                        >
-                          {device.label || "-"}
+                        </>
+                      )}
+                    </div>
+                    {editingId !== device.device_id && (
+                      <>
+                        {lastSynced && (
+                          <span className={styles.deviceMeta}>
+                            {lastSynced}
+                          </span>
+                        )}
+                        <div className={styles.deviceActions}>
+                          <Btn
+                            size="sm"
+                            variant="ghost"
+                            data-testid={`edit-device-${device.device_id}`}
+                            aria-label={t(
+                              "devices.renameDevice",
+                              "Rename device",
+                            )}
+                            icon={<Pencil />}
+                            onClick={() => handleStartEdit(device)}
+                          />
+                          {!device.is_self && (
+                            <Btn
+                              size="sm"
+                              variant="ghost"
+                              className={styles.removeButton}
+                              data-testid={`remove-device-${device.device_id}`}
+                              aria-label={t(
+                                "devices.removeDevice",
+                                "Remove device",
+                              )}
+                              onClick={() => handleRemove(device)}
+                            >
+                              {t("devices.removeShort", "Remove")}
+                            </Btn>
+                          )}
                         </div>
                       </>
                     )}
                   </div>
-                  <span
-                    style={{
-                      color: "var(--text-muted)",
-                      fontSize: 12,
-                      whiteSpace: "nowrap",
-                    }}
-                  >
-                    {lastSynced}
-                  </span>
-                  <div
-                    style={{
-                      display: "flex",
-                      gap: "var(--space-1)",
-                      justifyContent: "flex-end",
-                    }}
-                  >
-                    <Btn
-                      size="sm"
-                      data-testid={`edit-device-${device.device_id}`}
-                      aria-label={t("devices.renameDevice", "Rename device")}
-                      icon={<Pencil />}
-                      onClick={() => handleStartEdit(device)}
-                    />
-                    {!device.is_self && (
-                      <Btn
-                        size="sm"
-                        variant="ghost"
-                        data-testid={`remove-device-${device.device_id}`}
-                        aria-label={t("devices.removeDevice", "Remove device")}
-                        onClick={() => handleRemove(device)}
-                      >
-                        {t("devices.removeShort", "Remove")}
-                      </Btn>
-                    )}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-        )}
-      </div>
-
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "var(--space-2)",
-          padding: "10px var(--space-4)",
-          borderTop: "1px solid var(--border-soft)",
-          background: "var(--surface-2)",
-          flexWrap: "wrap",
-        }}
-      >
-        <span style={{ color: "var(--text-muted)", fontSize: 12 }}>
-          {tr(
-            t,
-            "deviceSync.diagnosticsSummary",
-            "Last sync {{time}} · {{pending}} pending · {{failed}} failed",
-            {
-              time: formatAgo(lastCycle?.completed_at_ms, t),
-              pending: pendingCount,
-              failed: failedCount,
-            },
+                );
+              })}
+            </div>
           )}
-        </span>
+        </div>
+
         <button
           type="button"
+          className={styles.statusStrip}
           aria-expanded={detailsOpen}
           onClick={() => setDetailsOpen((open) => !open)}
-          style={{
-            marginLeft: "auto",
-            border: 0,
-            background: "none",
-            color: "var(--text-2)",
-            cursor: "pointer",
-            fontSize: 12,
-            padding: 0,
-          }}
         >
-          {detailsOpen
-            ? t("deviceSync.detailsHide", "Details \u25BE")
-            : t("deviceSync.detailsShow", "Details \u25B8")}
+          <span className={styles.statusLeft}>
+            <span className={`${styles.dot} ${dotClass}`} aria-hidden="true" />
+            <span className={styles.statusLabel}>{stateMeta.label}</span>
+            {lastSyncText && (
+              <span className={styles.statusSub}>{lastSyncText}</span>
+            )}
+          </span>
+          <span className={styles.statusAction}>
+            {detailsOpen
+              ? t("deviceSync.detailsHide", "Details ▾")
+              : t("deviceSync.detailsShow", "Details ▸")}
+          </span>
         </button>
-      </div>
 
-      <div
-        hidden={!detailsOpen}
-        style={{
-          padding: "var(--space-3) var(--space-4)",
-          borderTop: "1px solid var(--border-soft)",
-          display: "flex",
-          flexDirection: "column",
-          gap: "var(--space-3)",
-        }}
-      >
-        <DiagnosticsDetails diagnostics={diagnostics} enabled />
-        {failedCount > 0 && (
-          <div>
-            <Btn
-              icon={
-                <RefreshCw
-                  size={14}
-                  className={retryingFailed ? "icon-spin" : ""}
-                />
-              }
-              loading={retryingFailed}
-              onClick={() => void handleRetryFailed()}
-              disabled={retryingFailed || syncing}
-            >
-              {tr(
-                t,
-                "deviceSync.retryFailedItems",
-                "Retry {{count}} failed items",
-                { count: failedCount },
-              )}
-            </Btn>
+        {statusHint && <div className={styles.statusHint}>{statusHint}</div>}
+
+        {diagnostics ? (
+          <SyncDetails
+            open={detailsOpen}
+            diagnostics={diagnostics}
+            failedCount={failedCount}
+            retryingFailed={retryingFailed}
+            onRetryFailed={() => void handleRetryFailed()}
+          />
+        ) : (
+          <div className={styles.details} hidden={!detailsOpen}>
+            <div className={styles.emptyDevices}>
+              {t("deviceSync.progressLoading", "Loading sync progress")}
+            </div>
           </div>
         )}
-      </div>
-
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: "var(--space-2)",
-          padding: "12px var(--space-4)",
-          borderTop: "1px solid var(--border-soft)",
-          flexWrap: "wrap",
-        }}
-      >
-        <Btn
-          variant="danger"
-          aria-label={t("deviceSync.resetDeviceGroup", "Reset device group")}
-          onClick={() => setResetOpen(true)}
-        >
-          {t("deviceSync.resetShort", "Reset")}
-        </Btn>
-        <Btn
-          variant="danger"
-          aria-label={t("deviceSync.leaveDeviceGroup", "Leave device group")}
-          onClick={() => setLeaveOpen(true)}
-        >
-          {t("deviceSync.leaveShort", "Leave")}
-        </Btn>
-        <div
-          style={{
-            marginLeft: "auto",
-            display: "flex",
-            gap: "var(--space-2)",
-            flexWrap: "wrap",
-          }}
-        >
-          <Btn variant="outline" onClick={() => onJoinOpenChange(true)}>
-            {t("deviceSync.joinGroup", "Join a device group")}
-          </Btn>
-          <Btn icon={<Plus />} onClick={() => setAddModalOpen(true)}>
-            {t("deviceSync.addDevice", "Add device")}
-          </Btn>
-        </div>
       </div>
 
       <ResetGroupModal

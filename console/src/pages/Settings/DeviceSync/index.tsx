@@ -194,73 +194,6 @@ function CollapsibleSection({
   );
 }
 
-function SyncStateIndicator({
-  diagnostics,
-  syncing,
-  enabled,
-}: {
-  diagnostics: SyncDiagnosticsResponse | null;
-  syncing: boolean;
-  enabled: boolean;
-}) {
-  const { t } = useTranslation();
-  if (!enabled) return null;
-  const progress = diagnostics?.progress;
-  const pending =
-    (progress?.pending_inbound ?? 0) +
-    (progress?.retryable_inbound ?? 0) +
-    (progress?.failed_inbound ?? 0) +
-    (progress?.pending_conflicts ?? 0);
-
-  let color = "var(--success)";
-  let label = t("deviceSync.stateUpToDate", "Up to date");
-  if (syncing) {
-    color = "var(--primary)";
-    label = t("deviceSync.stateSyncing", "Syncing…");
-  } else if (!progress) {
-    color = "var(--text-muted)";
-    label = t("deviceSync.stateLoading", "Loading…");
-  } else if (progress.state === "identity_mismatch") {
-    color = "var(--danger)";
-    label = t("deviceSync.stateIdentityMismatch", "Identity mismatch");
-  } else if (progress.state === "not_paired") {
-    color = "var(--text-muted)";
-    label = t("deviceSync.stateNotPaired", "Not paired");
-  } else if (pending > 0) {
-    color = "var(--warning)";
-    label = t("deviceSync.stateNeedsAttention", "Needs attention");
-  } else if (progress.state === "waiting_for_device") {
-    color = "var(--text-muted)";
-    label = t("deviceSync.stateWaitingForDevice", "Waiting for another device");
-  } else if (!progress.is_caught_up) {
-    color = "var(--warning)";
-    label = t("deviceSync.stateApplying", "Applying changes");
-  }
-
-  return (
-    <span
-      style={{
-        display: "inline-flex",
-        alignItems: "center",
-        gap: 6,
-        fontSize: 12,
-        color: "var(--text-2)",
-      }}
-    >
-      <span
-        aria-hidden
-        style={{
-          width: 7,
-          height: 7,
-          borderRadius: "var(--radius-full)",
-          background: color,
-        }}
-      />
-      {label}
-    </span>
-  );
-}
-
 function SyncDisabledState({ onEnable }: { onEnable: () => void }) {
   const { t } = useTranslation();
   return (
@@ -468,16 +401,7 @@ export default function DeviceSyncPage() {
 
   return (
     <Page>
-      <PageHeader
-        current={t("deviceSync.title", "Device Sync")}
-        extra={
-          <SyncStateIndicator
-            diagnostics={diagnostics}
-            syncing={false}
-            enabled={syncEnabled === true}
-          />
-        }
-      />
+      <PageHeader current={t("deviceSync.title", "Device Sync")} />
       <PageBody>
         <div
           style={{

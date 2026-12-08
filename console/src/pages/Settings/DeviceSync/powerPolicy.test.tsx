@@ -159,14 +159,10 @@ describe("DeviceSyncPage power policy", () => {
     expect(screen.getByLabelText("Realtime")).toBeInTheDocument();
     expect(screen.queryByLabelText("Custom")).not.toBeInTheDocument();
     expect(
-      screen.getByText(
-        "Syncs every 10 minutes · Disconnects from devices after 1 minute idle",
-      ),
+      screen.getByText("Syncs every 10 minutes · Disconnects when idle"),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(
-        "Syncs every 10 minutes · Keeps devices connected · Allows scheduled background sync",
-      ),
+      screen.getByText("Syncs every 10 minutes · Keeps devices connected"),
     ).toBeInTheDocument();
     expect(
       screen.getByText(
