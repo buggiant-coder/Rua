@@ -388,10 +388,12 @@ struct LeaveGroupResponse {
 
 /// Voluntarily leave the device group.
 ///
-/// This Device appends one epoch that no longer lists itself, seals the new
-/// Content Key for every remaining member, publishes it, nudges the remaining
-/// peers, and only then drops its own namespace and keys. Remaining Devices
-/// adopt the epoch on their next sync without any manual action.
+/// This Device publishes the fact that it left the Device List, appends one
+/// epoch that no longer lists itself, seals the new Content Key for every
+/// remaining member, publishes the epoch, nudges the remaining peers, and only
+/// then drops its own namespace and keys. Remaining Devices drop the row from
+/// the replayed removal fact and adopt the epoch on their next sync without any
+/// manual action.
 async fn leave_device(
     state: axum::extract::State<AppState>,
     Json(body): Json<LeaveGroupRequest>,
@@ -410,6 +412,9 @@ async fn leave_device(
     let Some(local_device) = local_device else {
         return ApiError::Internal("local Device identity is unavailable".into()).into_response();
     };
+    // Captured before the plan runs on the blocking pool: the fact below must
+    // only ever name this Device.
+    let local_device_id_hex = hex::encode(local_device.device_id_short());
 
     let sync_dir = state.rua_root.join("sync");
     let store = rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
@@ -486,6 +491,27 @@ async fn leave_device(
     let Some(manifest) = leaving.active_manifest().cloned() else {
         return ApiError::Internal("leave epoch has no active manifest".into()).into_response();
     };
+
+    // Publish the Device List removal before the epoch. Remaining Devices read
+    // the Device List projection directly, and the fact is a CRDT tombstone
+    // that replays even to a peer that only syncs after this Device is gone.
+    // A Device can only remove itself here; the epoch rotation below is what
+    // revokes its write access. If the fact cannot be appended, stop before any
+    // teardown so the leave stays retryable.
+    let removal_publication = crate::sync_publication::publish_sync_fact(
+        &state,
+        crate::sync_publication::SyncPublicationFact::DeviceListDeviceRemoved {
+            device_id_hex: local_device_id_hex,
+        },
+    )
+    .await;
+    if removal_publication.appended == 0 {
+        return ApiError::Internal(format!(
+            "failed to publish the self-removal Device List fact: {}",
+            removal_publication.errors.join("; ")
+        ))
+        .into_response();
+    }
 
     // Publish while the old namespace is still bound; the new epoch is the last
     // thing this Device writes into it.
