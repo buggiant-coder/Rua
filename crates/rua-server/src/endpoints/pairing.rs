@@ -20,6 +20,27 @@ use rua_sync::network_merge::NetworkDisplay;
 use rua_sync::pairing::PairingPin;
 use rua_sync::pairing_orchestrator::{self, PairingOutcome};
 
+/// Stable phase names shared by the durable `pairing_finalization.json`
+/// marker and the `[pairing] pairing finalization phase` log line.
+///
+/// The marker's `last_phase` and the log both take these exact strings, so an
+/// operator reconstructs one trace by grepping a single vocabulary ("one set of
+/// names, not two"). The phases that fence inbound apply are
+/// `clear_sync_node`, `rebind_runtime`, `publish_export`, and
+/// `capture_full_export`, in that order.
+pub(crate) mod pairing_finalization_phase {
+    pub(crate) const VERIFY_EPOCH_CHAIN: &str = "verify_epoch_chain";
+    pub(crate) const LOAD_CREDENTIALS: &str = "load_credentials";
+    pub(crate) const CLEAR_SYNC_NODE: &str = "clear_sync_node";
+    pub(crate) const REBIND_RUNTIME: &str = "rebind_runtime";
+    pub(crate) const PUBLISH_EXPORT: &str = "publish_export";
+    pub(crate) const CAPTURE_FULL_EXPORT: &str = "capture_full_export";
+    pub(crate) const RESTART_RUNTIME: &str = "restart_runtime";
+    pub(crate) const SCHEDULE_FIRST_SYNC: &str = "schedule_first_sync";
+}
+
+use pairing_finalization_phase as finalization_phase;
+
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/sync/pairing/initiate", post(initiate_pairing))
@@ -845,6 +866,10 @@ fn record_pairing_finalization_phase(
     marker: &mut Option<PairingFinalizationMarker>,
     phase: &str,
 ) {
+    // Emit the same string the marker persists so a single grep follows one
+    // finalization across logs and `pairing_finalization.json`. `phase` always
+    // comes from `pairing_finalization_phase`, never a second literal.
+    tracing::info!(phase = %phase, "[pairing] pairing finalization phase");
     let Some(current) = marker.as_ref() else {
         return;
     };
@@ -886,11 +911,11 @@ async fn pairing_finalization_steps(
 ) -> Result<(), String> {
     let sync_dir = state.rua_root.join("sync");
 
-    record_pairing_finalization_phase(store, marker, "verify_epoch_chain");
+    record_pairing_finalization_phase(store, marker, finalization_phase::VERIFY_EPOCH_CHAIN);
     let epoch_chain = state.read_verified_epoch_chain()?;
     state.ensure_epoch_ring_matches_chain(&epoch_chain)?;
 
-    record_pairing_finalization_phase(store, marker, "load_credentials");
+    record_pairing_finalization_phase(store, marker, finalization_phase::LOAD_CREDENTIALS);
 
     let new_ns = match rua_sync::identity::NetworkSecret::load(&sync_dir) {
         Ok(Some(ns)) => Arc::new(ns),
@@ -912,12 +937,12 @@ async fn pairing_finalization_steps(
         }
     };
 
-    record_pairing_finalization_phase(store, marker, "clear_sync_node");
+    record_pairing_finalization_phase(store, marker, finalization_phase::CLEAR_SYNC_NODE);
     state.clear_sync_node().await;
     let freeze_guard = state.inbound_apply_lock.lock().await;
     // The admission fence stays held until the Bootstrap Full Export is
     // captured; only then may inbound applies and the new runtime start.
-    record_pairing_finalization_phase(store, marker, "rebind_runtime");
+    record_pairing_finalization_phase(store, marker, finalization_phase::REBIND_RUNTIME);
 
     *state.sync_device.write().unwrap() = Some(Arc::clone(&new_device));
     let command_handler = state
@@ -983,10 +1008,10 @@ async fn pairing_finalization_steps(
 
     // Epoch manifests live at a namespace-derived plaintext key so Devices
     // still on an older epoch can enumerate and verify the chain.
-    record_pairing_finalization_phase(store, marker, "publish_epoch_manifests");
+    record_pairing_finalization_phase(store, marker, finalization_phase::PUBLISH_EXPORT);
     state.publish_epoch_manifests(&epoch_chain).await;
 
-    record_pairing_finalization_phase(store, marker, "capture_full_export");
+    record_pairing_finalization_phase(store, marker, finalization_phase::CAPTURE_FULL_EXPORT);
     let frozen_export = match frozen_export {
         Some(snapshot) => snapshot,
         None => crate::services::sync_ops::capture_full_export_v4_bootstrap(state)
@@ -995,7 +1020,7 @@ async fn pairing_finalization_steps(
     };
     drop(freeze_guard);
 
-    record_pairing_finalization_phase(store, marker, "restart_runtime");
+    record_pairing_finalization_phase(store, marker, finalization_phase::RESTART_RUNTIME);
     state.sync_runtime.shutdown_unavailable().await;
     if let Err(e) = state.ensure_sync_runtime_active().await {
         tracing::warn!(
@@ -1011,7 +1036,7 @@ async fn pairing_finalization_steps(
 
     tracing::info!("[pairing] sync subsystem reinitialized after pairing");
 
-    record_pairing_finalization_phase(store, marker, "schedule_first_sync");
+    record_pairing_finalization_phase(store, marker, finalization_phase::SCHEDULE_FIRST_SYNC);
     schedule_post_pairing_full_export(state, reason, frozen_export);
 
     Ok(())

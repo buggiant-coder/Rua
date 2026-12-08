@@ -52,20 +52,34 @@ fn pairing_freezes_full_export_before_starting_inbound_apply() {
         .expect("reinit_sync_after_pairing function should exist");
 
     assert!(
-        handle_pairing_outcome.contains("reinit_sync_after_pairing(state, None"),
-        "pairing outcome handling must rebind the sync runtime instead of leaving a stale in-memory SyncNode on the old namespace"
+        handle_pairing_outcome.contains("tokio::spawn")
+            && handle_pairing_outcome.contains("reinit_sync_after_pairing(state, None"),
+        "pairing outcome handling must dispatch sync finalization to a background task instead of awaiting it on the synchronous membership path"
     );
 
+    // The admission fence is the safety argument for returning Paired early:
+    // it must stay held for the whole capture and be released only before the
+    // new runtime starts. We assert the ordering directly rather than trusting
+    // elapsed time or any "eventually consistent" argument.
+    let lock = reinit_sync_after_pairing
+        .find("inbound_apply_lock.lock()")
+        .expect("finalization must take the admission fence before altering inbound state");
     let capture = reinit_sync_after_pairing
         .find("capture_full_export_v4_bootstrap(state)")
         .expect("First Sync must capture pre-pair state");
+    let release = reinit_sync_after_pairing
+        .find("drop(freeze_guard)")
+        .expect("finalization must release the admission fence after capture");
     let start_runtime = reinit_sync_after_pairing
         .find("ensure_sync_runtime_active()")
         .expect("First Sync must restart runtime");
     assert!(
-        capture < start_runtime
-            && reinit_sync_after_pairing.contains("schedule_post_pairing_full_export("),
-        "First Sync must freeze export input before LiveActor can apply inbound state, then publish the frozen snapshot in the background"
+        lock < capture && capture < release && release < start_runtime,
+        "inbound apply must stay blocked until the Bootstrap Full Export is captured, and the new sync runtime must start only after the fence is released"
+    );
+    assert!(
+        reinit_sync_after_pairing.contains("schedule_post_pairing_full_export("),
+        "First Sync must publish the frozen snapshot from a background task, not inline"
     );
 
     let scheduler = src

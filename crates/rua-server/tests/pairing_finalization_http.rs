@@ -6,6 +6,16 @@
 //! contract is asserted against the endpoint source; the marker lifecycle,
 //! `/sync/status` projection, and the retry endpoint are exercised over HTTP
 //! with a real seeded sync network root.
+//!
+//! Scenario coverage (grep these labels):
+//! - early-return: `join_response_returns_paired_before_finalization`
+//! - success: `retry_runs_finalization_to_ready_and_removes_the_marker`
+//! - failure: `failed_finalization_keeps_the_marker_without_rolling_back_membership`
+//! - retry tri-state: `retry_without_marker_is_a_noop` (200),
+//!   `retry_conflicts_while_finalization_is_running` (409),
+//!   `retry_runs_finalization_to_ready_and_removes_the_marker` (202)
+//! - restart interruption: `restart_with_a_pending_marker_reports_failed_and_stops_the_runtime`
+//! - local availability: `local_config_read_remains_available_while_finalizing`
 
 #![allow(clippy::duplicate_mod)]
 
@@ -17,9 +27,10 @@ use axum::extract::Request;
 use axum::http::{Method, StatusCode};
 use axum::Router;
 use http_body_util::BodyExt;
+use rua_server::endpoints::config::agent_scoped_config_router;
 use rua_server::endpoints::pairing::router as pairing_router;
-use rua_server::middleware::agent_context_middleware;
 use rua_server::endpoints::sync::router as sync_router;
+use rua_server::middleware::agent_context_middleware;
 use rua_server::{AppState, ServerProfile};
 use rua_sync::control_store::{
     PairingFinalizationMarker, PairingFinalizationState, SyncControlStore,
@@ -40,6 +51,7 @@ fn build_app(root: &std::path::Path) -> (Router, AppState) {
     let app = Router::new()
         .nest("/api", sync_router())
         .nest("/api", pairing_router())
+        .nest("/api", agent_scoped_config_router())
         .layer(axum::middleware::from_fn_with_state(
             state.clone(),
             agent_context_middleware,
@@ -103,11 +115,7 @@ async fn sync_status(app: &Router) -> Value {
     read_json(resp).await
 }
 
-async fn wait_for_finalization_state(
-    app: &Router,
-    expected: &str,
-    timeout: Duration,
-) -> Value {
+async fn wait_for_finalization_state(app: &Router, expected: &str, timeout: Duration) -> Value {
     let deadline = Instant::now() + timeout;
     loop {
         let status = sync_status(app).await;
@@ -154,8 +162,7 @@ fn join_response_returns_paired_before_finalization() {
         "durable membership must be followed by the pending finalization marker before returning"
     );
     assert!(
-        handle.contains("tokio::spawn")
-            && handle.contains("reinit_sync_after_pairing(state, None"),
+        handle.contains("tokio::spawn") && handle.contains("reinit_sync_after_pairing(state, None"),
         "the existing finalization steps must run in a spawned background task"
     );
 }
@@ -189,7 +196,8 @@ fn finalization_steps_keep_capture_before_runtime_and_own_the_marker() {
         "the admission fence must be held until the Full Export is captured and released before the runtime starts"
     );
     assert!(
-        steps.contains("record_pairing_finalization_phase") && steps.contains("\"capture_full_export\""),
+        steps.contains("record_pairing_finalization_phase")
+            && steps.contains("finalization_phase::CAPTURE_FULL_EXPORT"),
         "each finalization step must update the marker phase for diagnostics"
     );
 
@@ -318,7 +326,9 @@ async fn retry_conflicts_while_finalization_is_running() {
     store
         .write_pairing_finalization(&marker)
         .expect("write finalizing marker");
-    state.pairing_finalization_running.store(true, Ordering::SeqCst);
+    state
+        .pairing_finalization_running
+        .store(true, Ordering::SeqCst);
 
     let resp = request(
         &app,
@@ -341,7 +351,8 @@ async fn retry_runs_finalization_to_ready_and_removes_the_marker() {
     let store = control_store(&state);
     store
         .write_pairing_finalization(
-            &PairingFinalizationMarker::pending().failed(Some("capture_full_export"), "previous failure"),
+            &PairingFinalizationMarker::pending()
+                .failed(Some("capture_full_export"), "previous failure"),
         )
         .expect("write failed marker");
 
@@ -420,4 +431,82 @@ async fn failed_finalization_keeps_the_marker_without_rolling_back_membership() 
     )
     .await;
     assert_eq!(resp.status(), StatusCode::ACCEPTED);
+}
+
+#[test]
+fn finalization_phase_vocabulary_is_single_sourced() {
+    let src = include_str!("../src/endpoints/pairing.rs");
+    // The durable marker (`last_phase`) and the phase log both consume this one
+    // vocabulary; there must not be a second naming scheme to reconcile.
+    assert!(
+        src.contains("mod pairing_finalization_phase"),
+        "finalization phases must be declared as one shared constant module"
+    );
+    for phase in [
+        "\"clear_sync_node\"",
+        "\"rebind_runtime\"",
+        "\"publish_export\"",
+        "\"capture_full_export\"",
+    ] {
+        assert!(
+            src.contains(phase),
+            "the shared phase vocabulary must define {phase}"
+        );
+    }
+    assert!(
+        !src.contains("\"publish_epoch_manifests\""),
+        "the stale publish_epoch_manifests phase name must be replaced by publish_export"
+    );
+    assert!(
+        src.contains("tracing::info!(phase = %phase") && src.contains("current.entering(phase)"),
+        "the phase log line and the durable marker must both use the caller's string"
+    );
+}
+
+/// Scenario: local availability. Finalization is local work, so a plain local
+/// config read must keep answering while it is outstanding instead of being
+/// fenced behind `sync_finalizing`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn local_config_read_remains_available_while_finalizing() {
+    let (app, _tmp, state) = build_seeded_app();
+    let store = control_store(&state);
+    store
+        .write_pairing_finalization(
+            &PairingFinalizationMarker::pending().entering("capture_full_export"),
+        )
+        .expect("write in-progress marker");
+    state
+        .pairing_finalization_running
+        .store(true, Ordering::SeqCst);
+
+    // The sync surface still reports the outstanding finalization...
+    let status = sync_status(&app).await;
+    assert_eq!(status["pairing_finalization"]["state"], "finalizing");
+    assert_eq!(
+        status["paired"], true,
+        "membership is independent of finalization"
+    );
+
+    // ...while a local read-only config endpoint is not intercepted.
+    let resp = request(
+        &app,
+        Method::GET,
+        "/api/agents/default/config/heartbeat",
+        None,
+    )
+    .await;
+    assert_eq!(
+        resp.status(),
+        StatusCode::OK,
+        "local config reads must stay available while sync is finalizing"
+    );
+    let body = read_json(resp).await;
+    assert!(
+        body.is_object(),
+        "the heartbeat config read should return a JSON object: {body}"
+    );
+
+    state
+        .pairing_finalization_running
+        .store(false, Ordering::SeqCst);
 }

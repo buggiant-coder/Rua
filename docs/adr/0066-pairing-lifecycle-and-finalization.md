@@ -161,6 +161,6 @@ admission fence exists to close.
 - Membership and sync readiness can be observed independently: `paired` is
   never derived from runtime state, and `ready` is never derived from the
   marker.
-- The phase split, marker, and retry endpoint are implementation follow-ups.
-  Until they land, this record is the normative target and the current
-  synchronous join path is a known conformance gap, not an alternate decision.
+- The phase split, marker, and retry endpoint have landed. The join path now
+  returns at Paired and no longer awaits post-membership finalization; this
+  record stays the normative target for the pairing lifecycle.
