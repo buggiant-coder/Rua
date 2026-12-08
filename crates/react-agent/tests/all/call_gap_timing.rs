@@ -492,6 +492,7 @@ async fn responses_http_capture_links_provider_iteration_and_tool_timings() {
     });
     let mut ctx = context(&capture, Vec::new(), Arc::new(DelayedHook));
     let provider = OpenAiResponsesProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "dashscope".into(),
         provider_name: "DashScope test".into(),
         base_url,

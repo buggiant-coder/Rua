@@ -596,7 +596,8 @@ impl AppState {
                     secret_dir.clone(),
                     device_key_bytes,
                 ),
-            ));
+            )
+            .with_llm_transport(root_config.llm_transport.clone()));
         let cell_store = Arc::new(cell_store::FileSystemCellStore::new());
         let project_catalog = Arc::new(
             rua_project::ProjectCatalog::open(data_dir.join("projects"))

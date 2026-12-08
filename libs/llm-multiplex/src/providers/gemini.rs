@@ -14,7 +14,7 @@ use agent_types::{
 use crate::error::{CallIdentity, LlmError};
 use crate::event_parser::parse_gemini_chunk;
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
-use crate::transport::{HttpTransport, TransportConfig, Utf8StreamBuffer};
+use crate::transport::{HttpTransport, TransportConfig, TransportDeadlines, Utf8StreamBuffer};
 
 pub use super::gemini_schema::{
     lower_tool_parameters as lower_gemini_tool_parameters,
@@ -106,6 +106,9 @@ pub struct GeminiConfig {
     pub headers: serde_json::Map<String, serde_json::Value>,
     pub models: Vec<ModelInfo>,
     pub generate_kwargs: serde_json::Map<String, serde_json::Value>,
+
+    /// Wire deadline policy resolved from `RootConfig.llm_transport`.
+    pub deadlines: TransportDeadlines,
 }
 
 pub struct GeminiProvider {
@@ -121,7 +124,8 @@ impl GeminiProvider {
 
     pub fn new(config: GeminiConfig) -> Result<Self, LlmError> {
         let mut transport_config = TransportConfig::new(&config.base_url, &config.provider_id)
-            .with_display_name(config.provider_name.clone());
+            .with_display_name(config.provider_name.clone())
+            .with_deadlines(config.deadlines.clone());
 
         if let Some(ref key) = config.api_key {
             if Self::is_custom_endpoint(&config.base_url) {

@@ -3,6 +3,7 @@ use llm_multiplex::providers::ollama::{OllamaConfig, OllamaProvider};
 
 fn make_provider() -> OllamaProvider {
     OllamaProvider::new(OllamaConfig {
+        deadlines: Default::default(),
         provider_id: "test-ollama".into(),
         provider_name: "Test Ollama".into(),
         base_url: "http://localhost:11434".into(),

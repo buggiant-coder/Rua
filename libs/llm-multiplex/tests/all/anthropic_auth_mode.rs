@@ -3,6 +3,7 @@ use llm_multiplex::providers::anthropic::{AnthropicConfig, AuthMode};
 #[test]
 fn api_key_mode_sets_x_api_key_header() {
     let config = AnthropicConfig {
+        deadlines: Default::default(),
         api_key: Some("sk-test-key".into()),
         auth_mode: AuthMode::ApiKey,
         ..Default::default()
@@ -18,6 +19,7 @@ fn api_key_mode_sets_x_api_key_header() {
 #[test]
 fn auth_token_mode_sets_bearer_header() {
     let config = AnthropicConfig {
+        deadlines: Default::default(),
         api_key: Some("sk-test-key".into()),
         auth_mode: AuthMode::AuthToken,
         ..Default::default()
@@ -33,6 +35,7 @@ fn auth_token_mode_sets_bearer_header() {
 #[test]
 fn default_auth_mode_is_api_key() {
     let config = AnthropicConfig {
+        deadlines: Default::default(),
         api_key: Some("my-key".into()),
         ..Default::default()
     };
@@ -47,6 +50,7 @@ fn default_auth_mode_is_api_key() {
 #[test]
 fn no_api_key_sets_no_auth_headers() {
     let config = AnthropicConfig {
+        deadlines: Default::default(),
         api_key: None,
         auth_mode: AuthMode::AuthToken,
         ..Default::default()

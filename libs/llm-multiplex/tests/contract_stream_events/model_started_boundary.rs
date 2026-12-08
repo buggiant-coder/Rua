@@ -39,6 +39,7 @@ fn model_info(id: &str) -> ModelInfo {
 
 fn openai_compatible_config(base_url: &str) -> OpenAiCompatibleConfig {
     OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "openai-compatible".into(),
         provider_name: "OpenAI compatible".into(),
         base_url: base_url.to_string(),
@@ -71,6 +72,7 @@ fn streaming_providers() -> Vec<StreamingProvider> {
                  \n",
             build: |base_url| {
                 let config = AnthropicConfig {
+                    deadlines: Default::default(),
                     base_url: base_url.to_string(),
                     api_key: Some("test-key".into()),
                     models: vec![model_info("test-model")],
@@ -103,6 +105,7 @@ fn streaming_providers() -> Vec<StreamingProvider> {
                 "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello\"}]}}]}\n\n",
             build: |base_url| {
                 let config = GeminiConfig {
+                    deadlines: Default::default(),
                     provider_id: "gemini".into(),
                     provider_name: "Gemini".into(),
                     base_url: base_url.to_string(),
@@ -122,6 +125,7 @@ fn streaming_providers() -> Vec<StreamingProvider> {
             content_body: "{\"message\":{\"content\":\"hello\"},\"done\":false}\n",
             build: |base_url| {
                 let config = OllamaConfig {
+                    deadlines: Default::default(),
                     base_url: base_url.to_string(),
                     models: vec![model_info("test-model")],
                     ..OllamaConfig::default()

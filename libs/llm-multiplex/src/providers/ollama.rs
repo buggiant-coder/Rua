@@ -14,7 +14,7 @@ use agent_types::{
 use crate::error::{CallIdentity, LlmError};
 use crate::event_parser::parse_ollama_chunk;
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
-use crate::transport::{HttpTransport, TransportConfig, Utf8StreamBuffer};
+use crate::transport::{HttpTransport, TransportConfig, TransportDeadlines, Utf8StreamBuffer};
 
 pub const OLLAMA_DEFAULT_URL: &str = "http://localhost:11434";
 
@@ -25,6 +25,9 @@ pub struct OllamaConfig {
     pub base_url: String,
     pub models: Vec<ModelInfo>,
     pub generate_kwargs: serde_json::Map<String, serde_json::Value>,
+
+    /// Wire deadline policy resolved from `RootConfig.llm_transport`.
+    pub deadlines: TransportDeadlines,
 }
 
 impl Default for OllamaConfig {
@@ -35,6 +38,7 @@ impl Default for OllamaConfig {
             base_url: OLLAMA_DEFAULT_URL.into(),
             models: vec![],
             generate_kwargs: serde_json::Map::new(),
+            deadlines: TransportDeadlines::default(),
         }
     }
 }
@@ -49,7 +53,8 @@ impl OllamaProvider {
     pub fn new(mut config: OllamaConfig) -> Result<Self, LlmError> {
         config.base_url = normalize_ollama_base_url(&config.base_url);
         let transport_config = TransportConfig::new(&config.base_url, &config.provider_id)
-            .with_display_name(config.provider_name.clone());
+            .with_display_name(config.provider_name.clone())
+            .with_deadlines(config.deadlines.clone());
 
         let transport = Arc::new(HttpTransport::new(transport_config)?);
 

@@ -91,6 +91,7 @@ async fn flaky_provider_server(delay: Duration) -> (String, Arc<AtomicU32>) {
 
 fn provider_config(base_url: String) -> OpenAiCompatibleConfig {
     OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "network-retry".into(),
         provider_name: "Network Retry".into(),
         base_url,

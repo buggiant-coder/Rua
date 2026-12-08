@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tracing::{debug, info, warn};
 
 use agent_types::{ChatRequest, ModelDialogueItem, Role};
+use llm_multiplex::transport::TransportDeadlines;
 use llm_multiplex::{
     CapabilityBaseline, ChatModel, ConnectionStatus, LlmError, ModelInfo, MultimodalProber,
     OpenAiCompatibleConfig, OpenAiCompatibleProvider, ProbeResult, Provider, ProviderInfo,
@@ -450,6 +451,10 @@ impl ProviderSource for InMemoryProviderSource {
 pub struct ProviderManager {
     config_store: Option<ProviderConfigLoader>,
     injected: Option<Arc<dyn ProviderSource>>,
+    /// Global wire deadline policy applied to every provider this manager
+    /// builds. Defaults to the compiled-in limits; production wires
+    /// `RootConfig.llm_transport` in through [`Self::with_llm_transport`].
+    llm_transport: rua_config::types::LlmTransportConfig,
 }
 
 impl ProviderManager {
@@ -457,6 +462,7 @@ impl ProviderManager {
         Self {
             config_store: None,
             injected: None,
+            llm_transport: rua_config::types::LlmTransportConfig::default(),
         }
     }
 
@@ -464,6 +470,7 @@ impl ProviderManager {
         Self {
             config_store: Some(loader),
             injected: None,
+            llm_transport: rua_config::types::LlmTransportConfig::default(),
         }
     }
 
@@ -473,7 +480,18 @@ impl ProviderManager {
         Self {
             config_store: None,
             injected: Some(source),
+            llm_transport: rua_config::types::LlmTransportConfig::default(),
         }
+    }
+
+    /// Apply the deployment's global model-transport deadline policy
+    /// (`RootConfig.llm_transport`) to every provider this manager builds.
+    pub fn with_llm_transport(
+        mut self,
+        llm_transport: rua_config::types::LlmTransportConfig,
+    ) -> Self {
+        self.llm_transport = llm_transport;
+        self
     }
 
     /// Build a provider from the provider's current configuration.
@@ -482,7 +500,7 @@ impl ProviderManager {
             return source.provider(provider_id);
         }
         let config = self.loader()?.load_provider_sync(provider_id)?;
-        create_provider_from_config(&config)
+        create_provider_with_transport_config(&config, &self.llm_transport)
     }
 
     /// Whether the provider currently has a configuration entry. A deleted
@@ -683,7 +701,7 @@ impl ProviderManager {
 
         // Validate before persisting so a broken plugin declaration never
         // leaves an unusable configuration behind.
-        create_provider_from_config(&config)?;
+        create_provider_with_transport_config(&config, &self.llm_transport)?;
 
         let loader = self.loader()?;
         loader.save_provider(&config).await?;
@@ -712,7 +730,7 @@ impl ProviderManager {
     /// this only validates that the stored configuration is usable.
     pub async fn reload_provider(&self, provider_id: &str) -> Result<(), LlmError> {
         let config = self.loader()?.load_provider(provider_id).await?;
-        create_provider_from_config(&config)?;
+        create_provider_with_transport_config(&config, &self.llm_transport)?;
         Ok(())
     }
 
@@ -1142,15 +1160,37 @@ fn config_with_runtime_capabilities(config: &ProviderConfig) -> ProviderConfig {
     enriched
 }
 
+/// Build a provider from configuration using the compiled-in wire deadlines.
+///
+/// Prefer [`create_provider_with_transport_config`] wherever a
+/// `RootConfig.llm_transport` is available; this wrapper keeps existing callers
+/// (validation, tests, embedded paths) on the historical default behavior.
 pub fn create_provider_from_config(config: &ProviderConfig) -> Result<Arc<dyn Provider>, LlmError> {
+    create_provider_with_transport_config(config, &rua_config::types::LlmTransportConfig::default())
+}
+
+/// Build a provider from configuration, applying the deployment's global model
+/// transport deadline policy (`RootConfig.llm_transport`).
+pub fn create_provider_with_transport_config(
+    config: &ProviderConfig,
+    llm_transport: &rua_config::types::LlmTransportConfig,
+) -> Result<Arc<dyn Provider>, LlmError> {
+    let deadlines = TransportDeadlines {
+        connect: llm_transport.connect_timeout(),
+        first_response: llm_transport.first_response_timeout(),
+        non_stream: llm_transport.non_stream_timeout(),
+    };
     let config = config_with_runtime_capabilities(config);
-    let provider = create_protocol_provider(&config)?;
+    let provider = create_protocol_provider(&config, &deadlines)?;
     Ok(Arc::new(crate::configured::ConfiguredProvider::new(
         provider, config,
     )))
 }
 
-fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>, LlmError> {
+fn create_protocol_provider(
+    config: &ProviderConfig,
+    deadlines: &TransportDeadlines,
+) -> Result<Arc<dyn Provider>, LlmError> {
     let chat_model_type = config.chat_model.as_deref().unwrap_or("OpenAIChatModel");
     let provider_adapter = config
         .extra
@@ -1176,7 +1216,9 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
             }
 
             if config.template_id() == "openrouter" {
-                return crate::openrouter::create_openrouter_provider(config);
+                return crate::openrouter::create_openrouter_provider_with_deadlines(
+                    config, deadlines,
+                );
             }
 
             let api_keys = if !config.api_keys.is_empty() {
@@ -1211,6 +1253,7 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                 support_model_discovery: config.support_model_discovery,
                 support_connection_check: config.support_connection_check,
                 is_local: config.is_local,
+                deadlines: deadlines.clone(),
             };
             let provider = OpenAiCompatibleProvider::new(provider_config)?;
             Ok(Arc::new(provider))
@@ -1262,6 +1305,7 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                 support_model_discovery: config.support_model_discovery,
                 support_connection_check: config.support_connection_check,
                 is_local: config.is_local,
+                deadlines: deadlines.clone(),
             };
             let provider = llm_multiplex::OpenAiResponsesProvider::new(provider_config)?;
             Ok(Arc::new(provider))
@@ -1290,6 +1334,7 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                     Some("auth_token") => llm_multiplex::providers::anthropic::AuthMode::AuthToken,
                     _ => llm_multiplex::providers::anthropic::AuthMode::ApiKey,
                 },
+                deadlines: deadlines.clone(),
             };
             match provider_adapter {
                 None => {
@@ -1322,6 +1367,7 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                 headers: config.effective_headers(),
                 models: config.to_model_infos(),
                 generate_kwargs: config.generate_kwargs.clone(),
+                deadlines: deadlines.clone(),
             };
             match provider_adapter {
                 None => {
@@ -1362,10 +1408,13 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                     support_model_discovery: config.support_model_discovery,
                     support_connection_check: config.support_connection_check,
                     is_local: config.is_local,
+                    deadlines: deadlines.clone(),
                 })?;
             Ok(Arc::new(provider))
         }
-        "OpenRouterChatModel" => crate::openrouter::create_openrouter_provider(config),
+        "OpenRouterChatModel" => {
+            crate::openrouter::create_openrouter_provider_with_deadlines(config, deadlines)
+        }
         #[cfg(feature = "ollama")]
         "OllamaChatModel" => {
             let ollama_config = llm_multiplex::OllamaConfig {
@@ -1378,6 +1427,7 @@ fn create_protocol_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>
                 },
                 models: config.to_model_infos(),
                 generate_kwargs: config.generate_kwargs.clone(),
+                deadlines: deadlines.clone(),
             };
             let provider = llm_multiplex::OllamaProvider::new(ollama_config)?;
             Ok(Arc::new(provider))

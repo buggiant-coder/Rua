@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 
 fn gemini_provider() -> GeminiProvider {
     GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "gemini".into(),
         provider_name: "Gemini".into(),
         base_url: "https://generativelanguage.googleapis.com".into(),

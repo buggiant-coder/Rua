@@ -270,6 +270,7 @@ impl Server {
 
     fn responses_model(&self) -> Box<dyn ChatModel> {
         OpenAiResponsesProvider::new(OpenAiCompatibleConfig {
+            deadlines: Default::default(),
             provider_id: "dashscope".into(),
             provider_name: "DashScope".into(),
             base_url: self.url.clone(),
@@ -695,6 +696,7 @@ async fn responses_session_fingerprint_matches_full_input_at_tool_and_override_b
         }))])])
         .await;
         let provider = OpenAiResponsesProvider::new(OpenAiCompatibleConfig {
+            deadlines: Default::default(),
             provider_id: "dashscope".into(),
             provider_name: "test".into(),
             base_url: server.url.clone(),
@@ -794,6 +796,7 @@ async fn responses_session_fingerprint_matches_full_input_at_tool_and_override_b
 fn unpolled_responses_stream_does_not_prepare_a_full_fallback_request() {
     let capture = Capture::new(true);
     let provider = OpenAiResponsesProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "dashscope".into(),
         provider_name: "DashScope".into(),
         base_url: "http://127.0.0.1:1".into(),

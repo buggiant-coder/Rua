@@ -16,7 +16,9 @@ use agent_types::{
 use crate::error::{CallIdentity, LlmError};
 use crate::event_parser::parse_openai_chunk;
 use crate::traits::{ChatModel, ConnectionStatus, EventStream, ModelInfo, Provider, ProviderInfo};
-use crate::transport::{parse_sse_lines, HttpTransport, TransportConfig, Utf8StreamBuffer};
+use crate::transport::{
+    parse_sse_lines, HttpTransport, TransportConfig, TransportDeadlines, Utf8StreamBuffer,
+};
 
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleConfig {
@@ -41,6 +43,9 @@ pub struct OpenAiCompatibleConfig {
     pub support_connection_check: bool,
 
     pub is_local: bool,
+
+    /// Wire deadline policy resolved from `RootConfig.llm_transport`.
+    pub deadlines: TransportDeadlines,
 }
 
 pub struct OpenAiCompatibleProvider {
@@ -61,9 +66,11 @@ impl OpenAiCompatibleProvider {
             vec![]
         };
 
+        let deadlines = config.deadlines.clone();
         let transports: Vec<Arc<HttpTransport>> = if effective_keys.is_empty() {
             let tc = TransportConfig::new(&config.base_url, &config.provider_id)
                 .with_display_name(config.provider_name.clone())
+                .with_deadlines(deadlines.clone())
                 .with_headers_from_map(&config.headers);
             vec![Arc::new(HttpTransport::new(tc)?)]
         } else {
@@ -73,6 +80,7 @@ impl OpenAiCompatibleProvider {
                     let tc = TransportConfig::new(&config.base_url, &config.provider_id)
                         .with_display_name(config.provider_name.clone())
                         .with_api_key(key.clone())
+                        .with_deadlines(deadlines.clone())
                         .with_headers_from_map(&config.headers);
                     HttpTransport::new(tc).map(Arc::new)
                 })

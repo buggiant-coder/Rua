@@ -303,6 +303,7 @@ fn openai_config(
     connection_check: bool,
 ) -> OpenAiCompatibleConfig {
     OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "openai-compatible".into(),
         provider_name: "OpenAI Compatible".into(),
         base_url,
@@ -319,6 +320,7 @@ fn openai_config(
 
 fn siliconflow_config(base_url: String) -> OpenAiCompatibleConfig {
     OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "siliconflow-cn".into(),
         provider_name: "SiliconFlow (China)".into(),
         base_url,
@@ -335,6 +337,7 @@ fn siliconflow_config(base_url: String) -> OpenAiCompatibleConfig {
 
 fn ollama_config(base_url: String) -> OllamaConfig {
     OllamaConfig {
+        deadlines: Default::default(),
         provider_id: "ollama".into(),
         provider_name: "Ollama".into(),
         base_url,
@@ -932,6 +935,7 @@ async fn openai_responses_inline_think_text_becomes_reasoning_not_visible_text()
 async fn gemini_check_connection_uses_models_endpoint() {
     let (base_url, request) = fake_provider_server(200, r#"{"models":[]}"#).await;
     let provider = GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "gemini".into(),
         provider_name: "Gemini".into(),
         base_url,
@@ -962,6 +966,7 @@ async fn gemini_auth_failure_is_connection_status_not_thrown_error() {
     let (base_url, _request) =
         fake_provider_server(401, r#"{"error":{"message":"invalid gemini key"}}"#).await;
     let provider = GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "gemini".into(),
         provider_name: "Gemini".into(),
         base_url,
@@ -1001,6 +1006,7 @@ async fn gemini_fetch_models_normalizes_discovered_models() {
     )
     .await;
     let provider = GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "gemini".into(),
         provider_name: "Gemini".into(),
         base_url,
@@ -1043,6 +1049,7 @@ async fn gemini_fetch_models_follows_pages_despite_presets_and_filters_non_chat_
         (200, r#"{"models":[{"name":"models/gemini-3-flash-preview"},{"name":"models/gemini-3.1-pro-preview","inputTokenLimit":1048576,"outputTokenLimit":65536}]}"#),
     ]).await;
     let provider = GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "google".into(),
         provider_name: "Google".into(),
         base_url,
@@ -1146,6 +1153,7 @@ async fn native_model_discovery_rejects_repeated_pagination_cursors() {
     ])
     .await;
     let gemini = GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "google".into(),
         provider_name: "Google".into(),
         base_url,
@@ -1165,6 +1173,7 @@ async fn native_model_discovery_rejects_repeated_pagination_cursors() {
 async fn anthropic_check_connection_posts_minimal_ping() {
     let (base_url, request) = fake_provider_server(200, r#"{"id":"msg-test"}"#).await;
     let provider = AnthropicProvider::new(AnthropicConfig {
+        deadlines: Default::default(),
         provider_id: "anthropic".into(),
         provider_name: "Anthropic".into(),
         base_url,
@@ -1211,6 +1220,7 @@ async fn anthropic_auth_failure_is_connection_status_not_thrown_error() {
     )
     .await;
     let provider = AnthropicProvider::new(AnthropicConfig {
+        deadlines: Default::default(),
         provider_id: "anthropic".into(),
         provider_name: "Anthropic".into(),
         base_url,
@@ -1280,6 +1290,7 @@ async fn anthropic_message_stop_terminates_stream_and_emits_one_tool_call_repres
     .collect::<String>();
     let (base_url, release_server) = fake_open_sse_server(body).await;
     let provider = AnthropicProvider::new(AnthropicConfig {
+        deadlines: Default::default(),
         provider_id: "anthropic".into(),
         provider_name: "Anthropic".into(),
         base_url,
@@ -1346,6 +1357,7 @@ async fn anthropic_error_event_terminates_stream_without_http_eof() {
     .to_string();
     let (base_url, release_server) = fake_open_sse_server(body).await;
     let provider = AnthropicProvider::new(AnthropicConfig {
+        deadlines: Default::default(),
         provider_id: "anthropic".into(),
         provider_name: "Anthropic".into(),
         base_url,
@@ -1395,6 +1407,7 @@ async fn gemini_finish_reason_terminates_stream_without_http_eof() {
     );
     let (base_url, release_server) = fake_open_sse_server(body).await;
     let provider = GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "gemini".into(),
         provider_name: "Gemini".into(),
         base_url,

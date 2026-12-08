@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use llm_multiplex::transport::TransportDeadlines;
 use llm_multiplex::{OpenAiCompatibleConfig, OpenAiCompatibleProvider, Provider};
 
 use crate::openrouter_extended::{self, ExtendedModel, FilterCriteria, UpstreamProvider};
@@ -10,6 +11,15 @@ const DEFAULT_REFERER: &str = "https://rua.dev";
 const DEFAULT_TITLE: &str = "rua-rust";
 
 pub fn create_openrouter_provider(config: &ProviderConfig) -> Result<Arc<dyn Provider>, LlmError> {
+    create_openrouter_provider_with_deadlines(config, &TransportDeadlines::default())
+}
+
+/// Build an OpenRouter provider using the deployment's resolved wire deadline
+/// policy instead of the compiled-in defaults.
+pub fn create_openrouter_provider_with_deadlines(
+    config: &ProviderConfig,
+    deadlines: &TransportDeadlines,
+) -> Result<Arc<dyn Provider>, LlmError> {
     let mut headers = config.effective_headers();
 
     if !headers.contains_key("HTTP-Referer") {
@@ -58,6 +68,7 @@ pub fn create_openrouter_provider(config: &ProviderConfig) -> Result<Arc<dyn Pro
         support_model_discovery: config.support_model_discovery,
         support_connection_check: config.support_connection_check,
         is_local: false,
+        deadlines: deadlines.clone(),
     };
 
     let provider = OpenAiCompatibleProvider::new(provider_config)?;

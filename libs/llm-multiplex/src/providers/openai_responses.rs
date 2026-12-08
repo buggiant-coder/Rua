@@ -53,9 +53,11 @@ impl OpenAiResponsesProvider {
             vec![]
         };
 
+        let deadlines = config.deadlines.clone();
         let transports: Vec<Arc<HttpTransport>> = if effective_keys.is_empty() {
             let tc = TransportConfig::new(&config.base_url, &config.provider_id)
                 .with_display_name(config.provider_name.clone())
+                .with_deadlines(deadlines.clone())
                 .with_headers_from_map(&config.headers);
             vec![Arc::new(HttpTransport::new(tc)?)]
         } else {
@@ -65,6 +67,7 @@ impl OpenAiResponsesProvider {
                     let tc = TransportConfig::new(&config.base_url, &config.provider_id)
                         .with_display_name(config.provider_name.clone())
                         .with_api_key(key.clone())
+                        .with_deadlines(deadlines.clone())
                         .with_headers_from_map(&config.headers);
                     HttpTransport::new(tc).map(Arc::new)
                 })

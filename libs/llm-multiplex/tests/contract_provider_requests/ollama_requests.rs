@@ -9,6 +9,7 @@ fn provider_with_kwargs(
     generate_kwargs: serde_json::Map<String, serde_json::Value>,
 ) -> OllamaProvider {
     OllamaProvider::new(OllamaConfig {
+        deadlines: Default::default(),
         provider_id: "ollama".into(),
         provider_name: "Ollama".into(),
         base_url: "http://localhost:11434".into(),

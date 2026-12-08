@@ -80,6 +80,7 @@ async fn finish_reason_terminates_stream_without_waiting_for_http_eof() {
     .to_string();
     let (base_url, release_server) = fake_gemini_sse_server(sse).await;
     let provider = IdealabVertexProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "idealab-gemini-test".into(),
         provider_name: "Test".into(),
         base_url,

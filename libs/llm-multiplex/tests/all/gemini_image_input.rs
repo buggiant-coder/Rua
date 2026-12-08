@@ -4,6 +4,7 @@ use llm_multiplex::traits::ModelInfo;
 
 fn make_provider() -> GeminiProvider {
     GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "test-gemini".into(),
         provider_name: "Test Gemini".into(),
         base_url: "https://generativelanguage.googleapis.com".into(),

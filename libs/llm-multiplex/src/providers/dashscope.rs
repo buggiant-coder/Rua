@@ -319,6 +319,7 @@ fn create_dashscope_provider_inner(
     generate_kwargs: serde_json::Map<String, serde_json::Value>,
 ) -> Result<DashScopeProvider, LlmError> {
     let config = OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "dashscope".into(),
         provider_name: "DashScope".into(),
         base_url: base_url.to_string(),

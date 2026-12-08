@@ -7,6 +7,7 @@ use serde_json::{json, Value};
 
 fn openai_provider() -> OpenAiCompatibleProvider {
     OpenAiCompatibleProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "openai-compatible".into(),
         provider_name: "OpenAI-compatible".into(),
         base_url: "https://llm.example.test/v1".into(),
@@ -24,6 +25,7 @@ fn openai_provider() -> OpenAiCompatibleProvider {
 
 fn anthropic_provider() -> AnthropicProvider {
     AnthropicProvider::new(AnthropicConfig {
+        deadlines: Default::default(),
         provider_id: "anthropic".into(),
         provider_name: "Anthropic".into(),
         base_url: "https://anthropic.example.test".into(),
@@ -40,6 +42,7 @@ fn anthropic_provider() -> AnthropicProvider {
 
 fn gemini_provider() -> GeminiProvider {
     GeminiProvider::new(GeminiConfig {
+        deadlines: Default::default(),
         provider_id: "gemini".into(),
         provider_name: "Gemini".into(),
         base_url: "https://generativelanguage.googleapis.com".into(),
@@ -345,6 +348,7 @@ fn openai_instruction_sections_merge_into_one_leading_system_message() {
     .with_model("test");
     let original = request.messages.clone();
     let responses = llm_multiplex::OpenAiResponsesProvider::new(OpenAiCompatibleConfig {
+        deadlines: Default::default(),
         provider_id: "responses".into(),
         provider_name: "Responses".into(),
         base_url: "https://llm.example.test/v1".into(),
@@ -1199,6 +1203,7 @@ fn interleaved_runtime_observations_preserve_real_results_across_providers() {
         let original = request.messages.clone();
         let responses =
             llm_multiplex::OpenAiResponsesProvider::new(llm_multiplex::OpenAiCompatibleConfig {
+                deadlines: Default::default(),
                 provider_id: "responses".into(),
                 provider_name: "Responses".into(),
                 base_url: "http://127.0.0.1:9/v1".into(),
