@@ -59,6 +59,7 @@ const mockPairingCancel = vi.fn();
 const mockPairingStatus = vi.fn();
 const mockPairingJoin = vi.fn();
 const mockPairingMergeDirection = vi.fn();
+const mockPairingRetryFinalization = vi.fn();
 
 const mockGetConflictPolicy = vi.fn();
 const mockSetConflictPolicy = vi.fn();
@@ -106,6 +107,7 @@ vi.mock("../../../api/modules/sync", () => ({
     join: (pin: string) => mockPairingJoin(pin),
     mergeDirection: (pin: string, direction: string, password: string) =>
       mockPairingMergeDirection(pin, direction, password),
+    retryFinalization: () => mockPairingRetryFinalization(),
   },
 }));
 
@@ -300,6 +302,8 @@ describe("DeviceSyncPage", () => {
     mockPairingStatus.mockReset();
     mockPairingJoin.mockReset();
     mockPairingMergeDirection.mockReset();
+    mockPairingRetryFinalization.mockReset();
+    mockPairingRetryFinalization.mockResolvedValue({ state: "finalizing" });
     mockGetConflictPolicy.mockReset();
     mockSetConflictPolicy.mockReset();
     mockUpsertPresenceLease.mockReset().mockResolvedValue({});
@@ -1082,6 +1086,64 @@ describe("DeviceSyncPage", () => {
       await screen.findByText("Device connected. Finishing setup..."),
     ).toBeInTheDocument();
     expect(screen.queryByText("12345678")).not.toBeInTheDocument();
+  });
+
+  it("shows paired-but-initializing-sync while pairing finalization runs", async () => {
+    mockGetStatus.mockResolvedValue({
+      enabled: true,
+      paired: true,
+      peer_count: 2,
+      pairing_finalization: { state: "finalizing", last_phase: "capture_full_export" },
+    });
+
+    renderPage();
+
+    expect(
+      await screen.findByText("Paired, initializing sync…"),
+    ).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "Retry initialization" })).toBeNull();
+  });
+
+  it("shows the failed finalization reason and retries sync initialization", async () => {
+    mockGetStatus.mockResolvedValue({
+      enabled: true,
+      paired: true,
+      peer_count: 2,
+      pairing_finalization: {
+        state: "failed",
+        last_phase: "capture_full_export",
+        last_error: "capture pre-pair Full Export state",
+      },
+    });
+
+    renderPage();
+
+    expect(
+      await screen.findByText("Paired, but sync initialization failed"),
+    ).toBeInTheDocument();
+    // The banner carries the concrete failure reason plus the retry action.
+    expect(
+      screen.getByText("capture pre-pair Full Export state"),
+    ).toBeInTheDocument();
+
+    // A retry moves the server back to finalizing.
+    mockGetStatus.mockResolvedValue({
+      enabled: true,
+      paired: true,
+      peer_count: 2,
+      pairing_finalization: { state: "finalizing" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Retry initialization" }),
+    );
+
+    await waitFor(() => {
+      expect(mockPairingRetryFinalization).toHaveBeenCalledTimes(1);
+    });
+    expect(
+      await screen.findByText("Paired, initializing sync…"),
+    ).toBeInTheDocument();
   });
 
   it("asks the user to choose a merge direction when both devices have different networks", async () => {

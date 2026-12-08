@@ -496,11 +496,86 @@ async fn get_recent_conflicts(state: axum::extract::State<AppState>) -> Response
 
 use std::sync::atomic::Ordering;
 
+/// Public projection of the durable pairing-finalization marker.
+///
+/// Orthogonal to `paired` / `membership`: it only says whether sync
+/// initialization after Paired is outstanding (`finalizing`) or stopped
+/// (`failed`). `none` means nothing is outstanding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum PairingFinalizationPhase {
+    None,
+    Finalizing,
+    Failed,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct PairingFinalizationStatus {
+    pub state: PairingFinalizationPhase,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_phase: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl PairingFinalizationStatus {
+    pub(crate) fn none() -> Self {
+        Self {
+            state: PairingFinalizationPhase::None,
+            last_phase: None,
+            last_error: None,
+        }
+    }
+
+    pub(crate) fn finalizing() -> Self {
+        Self {
+            state: PairingFinalizationPhase::Finalizing,
+            last_phase: None,
+            last_error: None,
+        }
+    }
+
+    /// Project the durable marker onto the public status object.
+    ///
+    /// A `pending` marker already means the background task has not finished,
+    /// so it projects as `finalizing`; only `failed` is surfaced as `failed`.
+    pub(crate) fn from_marker(
+        marker: Option<rua_sync::control_store::PairingFinalizationMarker>,
+    ) -> Self {
+        use rua_sync::control_store::PairingFinalizationState as MarkerState;
+        match marker {
+            None => Self::none(),
+            Some(marker) => match marker.state {
+                MarkerState::Pending | MarkerState::Finalizing => Self {
+                    state: PairingFinalizationPhase::Finalizing,
+                    last_phase: marker.last_phase,
+                    last_error: None,
+                },
+                MarkerState::Failed => Self {
+                    state: PairingFinalizationPhase::Failed,
+                    last_phase: marker.last_phase,
+                    last_error: marker.last_error,
+                },
+            },
+        }
+    }
+}
+
+/// Read the durable finalization marker for status/retry projections.
+pub(crate) fn read_pairing_finalization_status(state: &AppState) -> PairingFinalizationStatus {
+    let store =
+        rua_sync::control_store::SyncControlStore::from_sync_dir(state.rua_root.join("sync"));
+    PairingFinalizationStatus::from_marker(store.read_pairing_finalization().ok().flatten())
+}
+
 #[derive(Serialize)]
 struct SyncStatusResponse {
     enabled: bool,
     paired: bool,
     membership: crate::sync_network::SyncNetworkMembership,
+    /// Orthogonal to `paired`: membership is durable while sync may still be
+    /// initializing (or its initialization may have failed).
+    pairing_finalization: PairingFinalizationStatus,
     peer_count: usize,
     host_profile: rua_sync::power_policy::SyncRuntimeHostProfile,
     effective_power_policy: rua_sync::power_policy::EffectiveSyncPowerPolicy,
@@ -623,6 +698,7 @@ async fn get_sync_status(state: axum::extract::State<AppState>) -> Response {
             enabled,
             paired,
             membership,
+            pairing_finalization: read_pairing_finalization_status(&state),
             peer_count,
             host_profile: state.profile.sync_runtime_host_profile(),
             effective_power_policy: state
@@ -1910,6 +1986,9 @@ async fn disable_sync_impl(state: &AppState, publish_self_removal: bool) -> Resu
         control_store.remove_device_group(),
         control_store.remove_epoch_chain(),
         control_store.remove_content_key_ring(),
+        // Leaving/removing drops the sync network entirely; a finalization
+        // marker would otherwise outlive the membership it describes.
+        control_store.remove_pairing_finalization(),
     ] {
         if let Err(error) = cleanup {
             tracing::warn!(error = %error, "[sync] failed to remove epoch state while disabling");

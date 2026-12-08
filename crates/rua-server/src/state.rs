@@ -270,6 +270,11 @@ pub struct AppState {
 
     pub inbound_apply_lock: Arc<tokio::sync::Mutex<()>>,
 
+    /// True while a spawned pairing-finalization task owns the durable
+    /// `sync/pairing_finalization.json` marker. Guards the manual retry
+    /// endpoint against spawning a second task for the same attempt.
+    pub pairing_finalization_running: Arc<AtomicBool>,
+
     pub sync_repair_scheduler: Arc<std::sync::Mutex<SyncRepairSchedulerState>>,
 
     pub sync_transfer_jobs: Arc<crate::services::sync_transfer::TransferJobStore>,
@@ -1918,6 +1923,7 @@ impl AppState {
             inbound_inbox,
             sync_stage_recorder,
             inbound_apply_lock,
+            pairing_finalization_running: Arc::new(AtomicBool::new(false)),
             sync_repair_scheduler: Arc::new(std::sync::Mutex::new(
                 SyncRepairSchedulerState::default(),
             )),
@@ -1966,27 +1972,61 @@ impl AppState {
         state.spawn_foreground_operation_lifecycle();
 
         if sync_enabled_flag {
-            let state_for_runtime = state.clone();
-            // Capture the suspend epoch at request time: this task is detached,
-            // so if the host suspends before it is first polled, that newer
-            // decision must not be undone by this startup resume.
-            let startup_epoch = state_for_runtime.sync_runtime.suspend_epoch();
-            tokio::spawn(async move {
-                if let Err(e) = state_for_runtime
-                    .sync_runtime
-                    .resume_foreground_since(
-                        || async { state_for_runtime.build_sync_runtime_parts().await },
-                        startup_epoch,
-                    )
-                    .await
-                {
+            // A marker left on disk means the previous process stopped between
+            // Paired and Ready. Starting sync now would skip the truncated
+            // steps (most importantly the Bootstrap Full Export capture), so
+            // record the interruption as a failure and wait for a manual
+            // retry instead of starting the runtime.
+            let control_store =
+                rua_sync::control_store::SyncControlStore::from_sync_dir(&sync_dir);
+            let interrupted = match control_store.read_pairing_finalization() {
+                Ok(marker) => marker,
+                Err(error) => {
                     tracing::warn!(
-                        reason = e.reason(),
-                        detail = e.detail(),
-                        "[sync-runtime] failed to start runtime at startup"
+                        %error,
+                        "[pairing] failed to read pairing finalization marker at startup"
+                    );
+                    None
+                }
+            };
+            if let Some(marker) = interrupted {
+                let failed = marker.failed(
+                    marker.last_phase.as_deref(),
+                    "pairing finalization was interrupted by a process restart; retry to finish sync initialization",
+                );
+                if let Err(error) = control_store.write_pairing_finalization(&failed) {
+                    tracing::warn!(
+                        %error,
+                        "[pairing] failed to record interrupted pairing finalization"
                     );
                 }
-            });
+                tracing::warn!(
+                    last_phase = failed.last_phase.as_deref().unwrap_or("unknown"),
+                    "[pairing] pairing finalization was interrupted; sync runtime stays stopped until a manual retry"
+                );
+            } else {
+                let state_for_runtime = state.clone();
+                // Capture the suspend epoch at request time: this task is detached,
+                // so if the host suspends before it is first polled, that newer
+                // decision must not be undone by this startup resume.
+                let startup_epoch = state_for_runtime.sync_runtime.suspend_epoch();
+                tokio::spawn(async move {
+                    if let Err(e) = state_for_runtime
+                        .sync_runtime
+                        .resume_foreground_since(
+                            || async { state_for_runtime.build_sync_runtime_parts().await },
+                            startup_epoch,
+                        )
+                        .await
+                    {
+                        tracing::warn!(
+                            reason = e.reason(),
+                            detail = e.detail(),
+                            "[sync-runtime] failed to start runtime at startup"
+                        );
+                    }
+                });
+            }
         }
 
         crate::plugin_bootstrap::load_persisted_plugins(&state);
