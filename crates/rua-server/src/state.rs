@@ -2548,6 +2548,7 @@ impl AppState {
                     .write_device_list(&device_list)
                     .map_err(|error| format!("write merged device list: {error}"))?;
                 self.publish_epoch_manifests(&handshake.chain).await;
+                // Network merge keeps synchronous finalization on purpose; see ADR-0066.
                 crate::endpoints::pairing::reinit_sync_after_pairing(
                     self,
                     None,
@@ -2773,6 +2774,7 @@ impl AppState {
             epoch = chain.active_epoch().unwrap_or_default(),
             "[network-merge] adopting target namespace"
         );
+        // Network merge keeps synchronous finalization on purpose; see ADR-0066.
         crate::endpoints::pairing::reinit_sync_after_pairing(self, frozen, "network_merge_adopt")
             .await
     }
