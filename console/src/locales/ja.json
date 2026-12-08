@@ -3096,6 +3096,7 @@
     "groupPassword": "パスワード",
     "groupPasswordConfirm": "パスワードの確認",
     "hidePassword": "隠す",
+    "hidePasswordLabel": "パスワードを隠す",
     "joinGroup": "デバイスグループに参加",
     "leaveConfirm": "グループから退出",
     "leaveDeviceGroup": "デバイスグループから退出",
@@ -3132,6 +3133,7 @@
     "retryFailedSuccess": "失敗した {{count}} 件を再試行しています",
     "revealPassword": "表示",
     "saveCredentials": "認証情報を保存",
+    "showPassword": "パスワードを表示",
     "startOnboarding": "デバイス同期を設定",
     "target": "対象",
     "time": "時刻"

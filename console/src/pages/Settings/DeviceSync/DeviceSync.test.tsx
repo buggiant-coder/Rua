@@ -831,6 +831,40 @@ describe("DeviceSyncPage", () => {
     });
   });
 
+  it("toggles password visibility without losing the typed value", async () => {
+    renderPage();
+
+    fireEvent.click(await screen.findByTestId("remove-device-dev-1"));
+    const password = await screen.findByLabelText("Device group password");
+    expect(password).toHaveAttribute("type", "password");
+
+    fireEvent.change(password, { target: { value: "correct horse" } });
+
+    const toggle = screen.getByRole("button", { name: "Show password" });
+    expect(toggle).toHaveAttribute("type", "button");
+    expect(toggle).toHaveAttribute("aria-pressed", "false");
+
+    fireEvent.click(toggle);
+
+    const revealed = screen.getByLabelText("Device group password");
+    expect(revealed).toHaveAttribute("type", "text");
+    expect(revealed).toHaveValue("correct horse");
+    expect(revealed).toHaveFocus();
+    expect(
+      screen.getByRole("button", { name: "Hide password" }),
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(mockRemoveDevice).not.toHaveBeenCalled();
+
+    fireEvent.click(screen.getByRole("button", { name: "Hide password" }));
+
+    const masked = screen.getByLabelText("Device group password");
+    expect(masked).toHaveAttribute("type", "password");
+    expect(masked).toHaveValue("correct horse");
+    expect(
+      screen.getByRole("button", { name: "Show password" }),
+    ).toHaveAttribute("aria-pressed", "false");
+  });
+
   it("surfaces a wrong device group password without claiming success", async () => {
     mockRemoveDevice.mockRejectedValue(
       new Error("device group password is incorrect"),
@@ -1093,7 +1127,10 @@ describe("DeviceSyncPage", () => {
       enabled: true,
       paired: true,
       peer_count: 2,
-      pairing_finalization: { state: "finalizing", last_phase: "capture_full_export" },
+      pairing_finalization: {
+        state: "finalizing",
+        last_phase: "capture_full_export",
+      },
     });
 
     renderPage();
@@ -1102,7 +1139,9 @@ describe("DeviceSyncPage", () => {
       await screen.findByText("Paired, initializing sync…"),
     ).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Sync now" })).toBeDisabled();
-    expect(screen.queryByRole("button", { name: "Retry initialization" })).toBeNull();
+    expect(
+      screen.queryByRole("button", { name: "Retry initialization" }),
+    ).toBeNull();
   });
 
   it("shows the failed finalization reason and retries sync initialization", async () => {
@@ -1567,6 +1606,43 @@ describe("DeviceSyncPage", () => {
       await waitFor(() => {
         expect(screen.getByText("7f3a2c")).toBeInTheDocument();
       });
+    });
+
+    it("toggles the creation password fields between masked and visible", async () => {
+      mockGetConfig.mockResolvedValue({ enabled: true, device_group: null });
+      renderPage();
+
+      await openCreateStep();
+      const password = wizard().getByLabelText("Password");
+      expect(password).toHaveAttribute("type", "password");
+      expect(wizard().getByLabelText("Confirm password")).toHaveAttribute(
+        "type",
+        "password",
+      );
+
+      fireEvent.change(password, { target: { value: "correct horse" } });
+      const toggles = wizard().getAllByRole("button", {
+        name: "Show password",
+      });
+      expect(toggles).toHaveLength(2);
+      fireEvent.click(toggles[0]);
+
+      expect(wizard().getByLabelText("Password")).toHaveAttribute(
+        "type",
+        "text",
+      );
+      expect(wizard().getByLabelText("Password")).toHaveValue("correct horse");
+      expect(wizard().getByLabelText("Confirm password")).toHaveAttribute(
+        "type",
+        "password",
+      );
+
+      fireEvent.click(wizard().getByRole("button", { name: "Hide password" }));
+      expect(wizard().getByLabelText("Password")).toHaveAttribute(
+        "type",
+        "password",
+      );
+      expect(wizard().getByLabelText("Password")).toHaveValue("correct horse");
     });
 
     it("renders the group card with both device actions and no password input", async () => {

@@ -264,6 +264,7 @@ export default function DeviceGroupWizard({
             <TextInput
               aria-label={tr(t, "deviceSync.groupPassword", "Password")}
               type="password"
+              revealable
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
@@ -297,6 +298,7 @@ export default function DeviceGroupWizard({
                 "Confirm password",
               )}
               type="password"
+              revealable
               value={passwordConfirm}
               onChange={(e) => setPasswordConfirm(e.target.value)}
             />

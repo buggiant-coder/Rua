@@ -983,6 +983,7 @@ export default function DeviceSyncStatusCard({
           <TextInput
             aria-label={t("devices.removePassword", "Device group password")}
             type="password"
+            revealable
             autoComplete="current-password"
             value={removePassword}
             onChange={(e) => setRemovePassword(e.target.value)}
@@ -1191,6 +1192,7 @@ function ResetGroupModal({
             <TextInput
               aria-label={t("deviceSync.resetPassword", "New group password")}
               type="password"
+              revealable
               value={password}
               onChange={(e) => setPassword(e.target.value)}
             />
@@ -1203,6 +1205,7 @@ function ResetGroupModal({
                 "Confirm new password",
               )}
               type="password"
+              revealable
               value={passwordConfirm}
               onChange={(e) => setPasswordConfirm(e.target.value)}
             />
@@ -1310,6 +1313,7 @@ function LeaveGroupModal({
         <TextInput
           aria-label={t("deviceSync.leavePassword", "Device group password")}
           type="password"
+          revealable
           value={password}
           onChange={(e) => setPassword(e.target.value)}
         />
@@ -1633,8 +1637,9 @@ function AddDeviceModal({
                     "Enter the device group password to authorize this new device.",
                   )}
                 </p>
-                <input
+                <TextInput
                   type="password"
+                  revealable
                   aria-label={t("deviceSync.groupPassword", "Password")}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -1731,10 +1736,7 @@ function JoinDeviceModal({
       setPaired(true);
       notifyMultiDeviceFeaturesChanged();
       toast.success(
-        t(
-          "deviceSync.pairedInitializingSync",
-          "Paired, initializing sync…",
-        ),
+        t("deviceSync.pairedInitializingSync", "Paired, initializing sync…"),
       );
       setTimeout(() => onClose(), 1500);
     } catch (err: unknown) {
@@ -1876,8 +1878,9 @@ function JoinDeviceModal({
             </RadioGroup>
             <label style={{ display: "block", marginBottom: 12 }}>
               {t("join.target_group_password", "Target group password")}
-              <input
+              <TextInput
                 type="password"
+                revealable
                 aria-label={t(
                   "join.target_group_password",
                   "Target group password",
