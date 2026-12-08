@@ -58,6 +58,11 @@ fn map_request_error(
 /// `RootConfig.llm_transport.non_stream_timeout_secs` (`0` disables).
 pub const DEFAULT_NON_STREAM_TIMEOUT_SECS: u64 = 120;
 
+/// Default bound for one streaming attempt, from sending the request through
+/// receiving response headers. Mirrors
+/// `RootConfig.llm_transport.first_response_timeout_secs` (`0` disables).
+pub const DEFAULT_FIRST_RESPONSE_TIMEOUT_SECS: u64 = 120;
+
 #[derive(Debug, Clone)]
 pub struct TransportConfig {
     pub base_url: String,
@@ -77,6 +82,15 @@ pub struct TransportConfig {
     /// it; streaming calls must never read this field.
     pub non_stream_timeout: Option<Duration>,
 
+    /// Bound for one streaming attempt: sending the request through receiving
+    /// response headers. `None` disables the first-response deadline
+    /// explicitly.
+    ///
+    /// This mirrors `RootConfig.llm_transport.first_response_timeout_secs`
+    /// where `0` disables it. It bounds the wait for headers only; the gap
+    /// between stream events is owned by Stream Idle, not by the transport.
+    pub first_response_timeout: Option<Duration>,
+
     /// Identity reported on typed transport deadlines and provider timeouts.
     pub identity: CallIdentity,
 
@@ -92,6 +106,9 @@ impl TransportConfig {
             headers: HeaderMap::new(),
             connect_timeout: Some(Duration::from_secs(10)),
             non_stream_timeout: Some(Duration::from_secs(DEFAULT_NON_STREAM_TIMEOUT_SECS)),
+            first_response_timeout: Some(Duration::from_secs(
+                DEFAULT_FIRST_RESPONSE_TIMEOUT_SECS,
+            )),
             // A transport is built before any model is selected, so the
             // identity starts provider-level. Request-scoped callers attach the
             // concrete model through `post_with_model`.
@@ -126,6 +143,24 @@ impl TransportConfig {
     /// Explicitly disable the non-stream request deadline.
     pub fn without_non_stream_timeout(mut self) -> Self {
         self.non_stream_timeout = None;
+        self
+    }
+
+    pub fn with_first_response_timeout(mut self, timeout: Duration) -> Self {
+        self.first_response_timeout = Some(timeout);
+        self
+    }
+
+    /// Configure from `RootConfig.llm_transport.first_response_timeout_secs`.
+    /// Zero explicitly disables the first-response deadline.
+    pub fn with_first_response_timeout_secs(mut self, secs: u64) -> Self {
+        self.first_response_timeout = (secs > 0).then(|| Duration::from_secs(secs));
+        self
+    }
+
+    /// Explicitly disable the first-response deadline.
+    pub fn without_first_response_timeout(mut self) -> Self {
+        self.first_response_timeout = None;
         self
     }
 
@@ -521,7 +556,28 @@ impl HttpTransport {
 
         trace.checkpoint("http_send_started");
         let started_at = tokio::time::Instant::now();
-        let response = self.execute_traced(request, trace).await.map_err(|error| {
+        // First-Response bounds this attempt from sending through receiving
+        // response headers. It is distinct from the connect deadline (which
+        // only covers establishment) and from Stream Idle (which starts at
+        // Model Started). See ADR-0064.
+        let send = self.execute_traced(request, trace);
+        let response = match self.config.first_response_timeout {
+            Some(limit) => match tokio::time::timeout(limit, send).await {
+                Ok(result) => result,
+                Err(_) => {
+                    return Err(LlmError::Deadline(DeadlineExceeded {
+                        identity: identity.clone(),
+                        kind: DeadlineKind::FirstResponse,
+                        limit,
+                        elapsed: started_at.elapsed(),
+                        attempt: None,
+                        request_id: None,
+                    }));
+                }
+            },
+            None => send.await,
+        }
+        .map_err(|error| {
             map_request_error(identity, self.config.connect_timeout, started_at, error)
         })?;
 
