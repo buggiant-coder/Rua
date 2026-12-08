@@ -7,10 +7,15 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use serde::{Deserialize, Serialize};
 
-use crate::endpoints::sync::require_sync_enabled;
+use crate::endpoints::sync::{
+    require_sync_enabled, PairingFinalizationPhase, PairingFinalizationStatus,
+};
 use crate::errors::ApiError;
 use crate::middleware::AgentExtractorContext;
 use crate::state::AppState;
+use rua_sync::control_store::{
+    PairingFinalizationMarker, PairingFinalizationState, SyncControlStore,
+};
 use rua_sync::network_merge::NetworkDisplay;
 use rua_sync::pairing::PairingPin;
 use rua_sync::pairing_orchestrator::{self, PairingOutcome};
@@ -21,6 +26,10 @@ pub fn router() -> Router<AppState> {
         .route("/sync/pairing/status", get(pairing_status))
         .route("/sync/pairing/cancel", post(cancel_pairing))
         .route("/sync/pairing/join", post(join_pairing))
+        .route(
+            "/sync/pairing/finalization/retry",
+            post(retry_pairing_finalization),
+        )
         .route("/sync/pairing/merge", post(merge_pairing_direction))
 }
 
@@ -136,6 +145,13 @@ struct InitiateRequest {
 #[derive(Serialize)]
 struct JoinResponse {
     device_public_key: String,
+    /// Membership is durable; sync initialization may still be running.
+    pairing_finalization: PairingFinalizationStatus,
+}
+
+#[derive(Serialize)]
+struct PairingFinalizationRetryResponse {
+    state: PairingFinalizationPhase,
 }
 
 #[derive(Serialize)]
@@ -466,6 +482,7 @@ async fn join_pairing(
                 StatusCode::OK,
                 Json(JoinResponse {
                     device_public_key: pubkey_hex,
+                    pairing_finalization: PairingFinalizationStatus::finalizing(),
                 }),
             )
                 .into_response()
@@ -558,6 +575,8 @@ async fn merge_pairing_direction(
                 StatusCode::OK,
                 Json(JoinResponse {
                     device_public_key: hex::encode(device.public_key().as_bytes()),
+                    // The merge handshake still finishes finalization inline.
+                    pairing_finalization: PairingFinalizationStatus::none(),
                 }),
             )
                 .into_response(),
@@ -582,6 +601,81 @@ async fn merge_pairing_direction(
             (StatusCode::UNPROCESSABLE_ENTITY, Json(body)).into_response()
         }
     }
+}
+
+/// Re-run pairing finalization after a failure (or after a crash left a
+/// pending marker). There is no automatic retry: the user drives recovery.
+///
+/// - no marker -> 200 `{state:"none"}` (nothing to do)
+/// - already finalizing -> 409 Conflict
+/// - `failed` / `pending` marker -> start the background task, 202
+async fn retry_pairing_finalization(
+    state: axum::extract::State<AppState>,
+    Extension(_ctx): Extension<AgentExtractorContext>,
+) -> Response {
+    if let Some(r) = require_sync_enabled(&state) {
+        return r;
+    }
+
+    let sync_dir = state.rua_root.join("sync");
+    let store = SyncControlStore::from_sync_dir(&sync_dir);
+    let marker = match store.read_pairing_finalization() {
+        Ok(marker) => marker,
+        Err(error) => {
+            return ApiError::Internal(format!("read pairing_finalization.json: {error}"))
+                .into_response();
+        }
+    };
+    let Some(marker) = marker else {
+        return (
+            StatusCode::OK,
+            Json(PairingFinalizationRetryResponse {
+                state: PairingFinalizationPhase::None,
+            }),
+        )
+            .into_response();
+    };
+
+    // `finalizing` is in flight when the durable marker says so or a task is
+    // still running. Anything else (pending/failed) may be retried.
+    if marker.state == PairingFinalizationState::Finalizing
+        || state
+            .pairing_finalization_running
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::SeqCst,
+                std::sync::atomic::Ordering::SeqCst,
+            )
+            .is_err()
+    {
+        return (
+            StatusCode::CONFLICT,
+            Json(serde_json::json!({
+                "detail": "pairing finalization is already running",
+                "state": "finalizing",
+            })),
+        )
+            .into_response();
+    }
+
+    let state_for_task = state.0.clone();
+    tokio::spawn(async move {
+        let state: &AppState = &state_for_task;
+        if let Err(error) =
+            reinit_sync_after_pairing(state, None, "pairing_finalization_retry").await
+        {
+            tracing::warn!(%error, "[pairing] retried finalization failed");
+        }
+    });
+
+    (
+        StatusCode::ACCEPTED,
+        Json(PairingFinalizationRetryResponse {
+            state: PairingFinalizationPhase::Finalizing,
+        }),
+    )
+        .into_response()
 }
 
 async fn handle_pairing_outcome(
@@ -658,12 +752,10 @@ async fn handle_pairing_outcome(
     // is active for this host profile.
     state.device_presence.on_device_list_changed().await;
 
-    match outcome {
+    match &outcome {
         PairingOutcome::Joined { .. }
         | PairingOutcome::Shared { .. }
-        | PairingOutcome::PeerAdded { .. } => {
-            reinit_sync_after_pairing(state, None, "reinit_after_pairing").await?;
-        }
+        | PairingOutcome::PeerAdded { .. } => {}
         PairingOutcome::NeedsDirection { .. } => {
             return Err(
                 "both devices already belong to different networks; choose which network to keep"
@@ -671,17 +763,134 @@ async fn handle_pairing_outcome(
             );
         }
     }
+
+    // Paired means the membership facts above are durable; it does not mean the
+    // sync runtime is ready. The marker is the durable record of the
+    // outstanding finalization, written before the response returns so an
+    // interrupted process can never silently start sync later.
+    let store = SyncControlStore::from_sync_dir(sync_dir);
+    let marker = PairingFinalizationMarker::pending();
+    if let Err(error) = store.write_pairing_finalization(&marker) {
+        // Membership is already a committed fact shared with the peer. A marker
+        // write failure is surfaced in the logs but must not turn Paired into a
+        // failed pairing, which would claim a rollback that never happened.
+        tracing::warn!(%error, "[pairing] failed to write pairing finalization marker");
+    }
+
+    // Finalization keeps the existing steps and lock ordering but no longer
+    // gates the Paired response. Both the joining and the adding Device take
+    // this path, so both finish pairing at membership durability.
+    state
+        .pairing_finalization_running
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let owned_state = state.clone();
+    tokio::spawn(async move {
+        // The task borrows its own `AppState` clone as `state`; the existing
+        // finalization steps only need `&AppState`.
+        let state: &AppState = &owned_state;
+        if let Err(error) = reinit_sync_after_pairing(state, None, "reinit_after_pairing").await {
+            tracing::warn!(
+                %error,
+                "[pairing] background finalization failed; manual retry required"
+            );
+        }
+    });
     Ok(())
 }
 
+/// Run the post-pairing sync initialization.
+///
+/// Callers run this from a spawned task (a network merge still calls it
+/// inline). While a finalization marker exists it is rewritten per phase and
+/// removed only when the Device is Ready; a failure leaves the marker `failed`
+/// for a manual retry and never rolls membership back.
 pub(crate) async fn reinit_sync_after_pairing(
     state: &AppState,
     frozen_export: Option<crate::services::sync_ops::FullExportSnapshot>,
     reason: &'static str,
 ) -> Result<(), String> {
+    let store = SyncControlStore::from_sync_dir(state.rua_root.join("sync"));
+    let mut marker = match store.read_pairing_finalization() {
+        Ok(marker) => marker,
+        Err(error) => {
+            tracing::warn!(%error, "[pairing] failed to read pairing finalization marker");
+            None
+        }
+    };
+
+    let result =
+        pairing_finalization_steps(state, &store, &mut marker, frozen_export, reason).await;
+    match &result {
+        Ok(()) => {
+            if marker.is_some() {
+                if let Err(error) = store.remove_pairing_finalization() {
+                    tracing::warn!(
+                        %error,
+                        "[pairing] failed to remove pairing finalization marker"
+                    );
+                }
+            }
+            tracing::info!(reason, "[pairing] sync ready after finalization");
+        }
+        Err(error) => record_pairing_finalization_failure(&store, &mut marker, error),
+    }
+    state
+        .pairing_finalization_running
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    result
+}
+
+fn record_pairing_finalization_phase(
+    store: &SyncControlStore,
+    marker: &mut Option<PairingFinalizationMarker>,
+    phase: &str,
+) {
+    let Some(current) = marker.as_ref() else {
+        return;
+    };
+    let next = current.entering(phase);
+    if let Err(error) = store.write_pairing_finalization(&next) {
+        tracing::warn!(
+            %error,
+            phase,
+            "[pairing] failed to update pairing finalization marker"
+        );
+    }
+    *marker = Some(next);
+}
+
+fn record_pairing_finalization_failure(
+    store: &SyncControlStore,
+    marker: &mut Option<PairingFinalizationMarker>,
+    error: &str,
+) {
+    let Some(current) = marker.as_ref() else {
+        return;
+    };
+    let next = current.failed(current.last_phase.as_deref(), error);
+    if let Err(write_error) = store.write_pairing_finalization(&next) {
+        tracing::warn!(
+            error = %write_error,
+            "[pairing] failed to persist the finalization failure"
+        );
+    }
+    *marker = Some(next);
+}
+
+async fn pairing_finalization_steps(
+    state: &AppState,
+    store: &SyncControlStore,
+    marker: &mut Option<PairingFinalizationMarker>,
+    frozen_export: Option<crate::services::sync_ops::FullExportSnapshot>,
+    reason: &'static str,
+) -> Result<(), String> {
     let sync_dir = state.rua_root.join("sync");
+
+    record_pairing_finalization_phase(store, marker, "verify_epoch_chain");
     let epoch_chain = state.read_verified_epoch_chain()?;
     state.ensure_epoch_ring_matches_chain(&epoch_chain)?;
+
+    record_pairing_finalization_phase(store, marker, "load_credentials");
 
     let new_ns = match rua_sync::identity::NetworkSecret::load(&sync_dir) {
         Ok(Some(ns)) => Arc::new(ns),
@@ -703,8 +912,12 @@ pub(crate) async fn reinit_sync_after_pairing(
         }
     };
 
+    record_pairing_finalization_phase(store, marker, "clear_sync_node");
     state.clear_sync_node().await;
     let freeze_guard = state.inbound_apply_lock.lock().await;
+    // The admission fence stays held until the Bootstrap Full Export is
+    // captured; only then may inbound applies and the new runtime start.
+    record_pairing_finalization_phase(store, marker, "rebind_runtime");
 
     *state.sync_device.write().unwrap() = Some(Arc::clone(&new_device));
     let command_handler = state
@@ -770,8 +983,10 @@ pub(crate) async fn reinit_sync_after_pairing(
 
     // Epoch manifests live at a namespace-derived plaintext key so Devices
     // still on an older epoch can enumerate and verify the chain.
+    record_pairing_finalization_phase(store, marker, "publish_epoch_manifests");
     state.publish_epoch_manifests(&epoch_chain).await;
 
+    record_pairing_finalization_phase(store, marker, "capture_full_export");
     let frozen_export = match frozen_export {
         Some(snapshot) => snapshot,
         None => crate::services::sync_ops::capture_full_export_v4_bootstrap(state)
@@ -780,6 +995,7 @@ pub(crate) async fn reinit_sync_after_pairing(
     };
     drop(freeze_guard);
 
+    record_pairing_finalization_phase(store, marker, "restart_runtime");
     state.sync_runtime.shutdown_unavailable().await;
     if let Err(e) = state.ensure_sync_runtime_active().await {
         tracing::warn!(
@@ -795,6 +1011,7 @@ pub(crate) async fn reinit_sync_after_pairing(
 
     tracing::info!("[pairing] sync subsystem reinitialized after pairing");
 
+    record_pairing_finalization_phase(store, marker, "schedule_first_sync");
     schedule_post_pairing_full_export(state, reason, frozen_export);
 
     Ok(())

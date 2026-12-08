@@ -19,6 +19,7 @@ import {
   type DeviceDto,
   type MergeDirection,
   type NetworkDisplay,
+  type PairingFinalizationStatus,
   type PeerHealthDiagnosticEntry,
   type SyncDiagnosticsResponse,
   type SyncErrorReason,
@@ -427,15 +428,91 @@ export default function DeviceSyncStatusCard({
   const progress = diagnostics?.progress;
   const lastCycle = diagnostics?.transport.last_cycle;
   const failedCount = progress?.failed_inbound ?? 0;
+  // `paired` is a membership fact; sync readiness is separate. The status card
+  // surfaces the outstanding pairing finalization instead of pretending the
+  // Device is unpaired while the background task initializes sync.
+  const [finalization, setFinalization] =
+    useState<PairingFinalizationStatus | null>(null);
+  const [retryingFinalization, setRetryingFinalization] = useState(false);
+
+  const fetchFinalization = useCallback(async () => {
+    try {
+      const status = await syncApi.getStatus();
+      setFinalization(status.pairing_finalization ?? { state: "none" });
+    } catch {
+      // Keep the last known phase; the next poll retries.
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!group) {
+      setFinalization(null);
+      return;
+    }
+    void fetchFinalization();
+    const interval = window.setInterval(
+      () => void fetchFinalization(),
+      finalization?.state === "finalizing" ? 2000 : 10000,
+    );
+    return () => window.clearInterval(interval);
+  }, [group, fetchFinalization, finalization?.state]);
+
+  const handleRetryFinalization = async () => {
+    setRetryingFinalization(true);
+    try {
+      await pairingApi.retryFinalization();
+      await fetchFinalization();
+      toast.success(
+        t(
+          "deviceSync.pairingFinalizationRetryStarted",
+          "Retrying sync initialization…",
+        ),
+      );
+    } catch (err) {
+      const status = (err as { status?: number }).status;
+      if (status !== 409) {
+        toast.error(
+          err instanceof Error
+            ? err.message
+            : "Failed to retry sync initialization",
+        );
+      }
+      await fetchFinalization();
+    } finally {
+      setRetryingFinalization(false);
+    }
+  };
+
+  const finalizingSync = finalization?.state === "finalizing";
+  const finalizationFailed = finalization?.state === "failed";
   const stateMeta = stateLabel(t, progress);
-  const statusHint = stateHintFor(t, progress);
+  const finalizationMeta: { tone: StatusTone; label: string } | null =
+    finalizingSync
+      ? {
+          tone: "primary",
+          label: t(
+            "deviceSync.pairedInitializingSync",
+            "Paired, initializing sync…",
+          ),
+        }
+      : finalizationFailed
+      ? {
+          tone: "danger",
+          label: t(
+            "deviceSync.pairingFinalizationFailed",
+            "Paired, but sync initialization failed",
+          ),
+        }
+      : null;
+  const displayMeta = finalizationMeta ?? stateMeta;
+  const statusHint = finalizationMeta ? null : stateHintFor(t, progress);
   const dotClass = {
     primary: styles.dotPrimary,
     success: styles.dotSuccess,
     warning: styles.dotWarning,
     danger: styles.dotDanger,
     muted: styles.dotMuted,
-  }[stateMeta.tone];
+  }[displayMeta.tone];
   const lastSyncText = lastCycle?.completed_at_ms
     ? tr(t, "deviceSync.lastSyncValue", "Last sync {{time}}", {
         time: formatAgo(lastCycle.completed_at_ms, t),
@@ -638,7 +715,7 @@ export default function DeviceSyncStatusCard({
               icon={<RefreshCw />}
               onClick={() => void handleSyncNow()}
               loading={syncing}
-              disabled={syncing}
+              disabled={syncing || finalizingSync}
             >
               {syncing
                 ? t("deviceSync.syncing", "Syncing")
@@ -772,6 +849,41 @@ export default function DeviceSyncStatusCard({
           )}
         </div>
 
+        {finalizationFailed && (
+          <div
+            role="alert"
+            style={{
+              display: "flex",
+              alignItems: "center",
+              justifyContent: "space-between",
+              gap: 12,
+              padding: "10px 12px",
+              marginBottom: "var(--space-2)",
+              borderRadius: "var(--radius-md)",
+              background: "var(--danger-bg)",
+              color: "var(--danger-fg)",
+              fontSize: 13,
+            }}
+          >
+            <span style={{ opacity: 0.9 }}>
+              {finalization?.last_error ||
+                t(
+                  "deviceSync.pairingFinalizationFailed",
+                  "Paired, but sync initialization failed",
+                )}
+            </span>
+            <Btn
+              size="sm"
+              variant="outline"
+              loading={retryingFinalization}
+              disabled={retryingFinalization}
+              onClick={() => void handleRetryFinalization()}
+            >
+              {t("deviceSync.pairingFinalizationRetry", "Retry initialization")}
+            </Btn>
+          </div>
+        )}
+
         <button
           type="button"
           className={styles.statusStrip}
@@ -780,7 +892,8 @@ export default function DeviceSyncStatusCard({
         >
           <span className={styles.statusLeft}>
             <span className={`${styles.dot} ${dotClass}`} aria-hidden="true" />
-            <span className={styles.statusLabel}>{stateMeta.label}</span>
+            {finalizingSync && <Loading size="sm" />}
+            <span className={styles.statusLabel}>{displayMeta.label}</span>
             {lastSyncText && (
               <span className={styles.statusSub}>{lastSyncText}</span>
             )}
@@ -1324,8 +1437,13 @@ function AddDeviceModal({
           setPaired(true);
           setFinalizing(false);
           notifyMultiDeviceFeaturesChanged();
+          // Paired is the pairing outcome; sync readiness is a separate,
+          // background fact the Device Sync page now reports.
           toast.success(
-            t("devices.paired_success", "New device added successfully"),
+            t(
+              "deviceSync.pairedInitializingSync",
+              "Paired, initializing sync…",
+            ),
           );
           setTimeout(() => onClose(), 1500);
         } else if (status.status === "consumed") {
@@ -1407,7 +1525,10 @@ function AddDeviceModal({
       <div style={{ textAlign: "center", padding: "24px 0" }}>
         {paired ? (
           <h3 style={{ color: "var(--success-fg)" }}>
-            {t("devices.paired_success", "New device added successfully")}
+            {t(
+              "deviceSync.pairedInitializingSync",
+              "Paired, initializing sync…",
+            )}
           </h3>
         ) : finalizing ? (
           <>
@@ -1610,7 +1731,10 @@ function JoinDeviceModal({
       setPaired(true);
       notifyMultiDeviceFeaturesChanged();
       toast.success(
-        t("join.success", "Successfully paired with existing device"),
+        t(
+          "deviceSync.pairedInitializingSync",
+          "Paired, initializing sync…",
+        ),
       );
       setTimeout(() => onClose(), 1500);
     } catch (err: unknown) {
@@ -1692,7 +1816,10 @@ function JoinDeviceModal({
       <div style={{ textAlign: "center", padding: "24px 0" }}>
         {paired ? (
           <h3 style={{ color: "var(--success-fg)" }}>
-            {t("join.success", "Successfully paired with existing device")}
+            {t(
+              "deviceSync.pairedInitializingSync",
+              "Paired, initializing sync…",
+            )}
           </h3>
         ) : error?.reason === "needs-direction" ? (
           <div style={{ textAlign: "left" }}>

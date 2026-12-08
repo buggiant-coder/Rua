@@ -28,8 +28,23 @@ export interface CancelResponse {
   cancelled: boolean;
 }
 
+export type PairingFinalizationState = "none" | "finalizing" | "failed";
+
+/**
+ * Orthogonal to `paired`: membership is durable while sync initialization
+ * after pairing may still be running (`finalizing`) or may have stopped
+ * (`failed`). `none` means nothing is outstanding.
+ */
+export interface PairingFinalizationStatus {
+  state: PairingFinalizationState;
+  last_phase?: string;
+  last_error?: string;
+}
+
 export interface JoinResponse {
   device_public_key: string;
+  /** Set when membership is durable but sync initialization is still running. */
+  pairing_finalization?: PairingFinalizationStatus;
 }
 
 /** User-visible identity of one side of a network merge. */
@@ -276,6 +291,8 @@ export interface SyncStatusResponse {
   enabled: boolean;
   paired: boolean;
   membership?: SyncNetworkMembership;
+  /** Present from the marker-aware server; absent on older responses. */
+  pairing_finalization?: PairingFinalizationStatus;
   peer_count: number;
   host_profile?: SyncRuntimeHostProfile;
   effective_power_policy?: EffectiveSyncPowerPolicy;
@@ -925,6 +942,26 @@ export const pairingApi = {
       }));
       const error = new Error(err.detail) as Error & { reason: string };
       error.reason = err.reason;
+      throw error;
+    }
+    return res.json();
+  },
+
+  /**
+   * Re-run sync initialization after `pairing_finalization.state === "failed"`.
+   * A 409 means an attempt is already running.
+   */
+  retryFinalization: async (): Promise<{ state: PairingFinalizationState }> => {
+    const res = await fetch(getApiUrl("/sync/pairing/finalization/retry"), {
+      method: "POST",
+      headers: authHeaders(),
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      const error = new Error(
+        err.detail || "Failed to retry sync initialization",
+      ) as Error & { status?: number };
+      error.status = res.status;
       throw error;
     }
     return res.json();

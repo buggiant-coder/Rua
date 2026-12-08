@@ -6,6 +6,8 @@ mod domain_catalog;
 mod foreground_operation;
 #[path = "contract_sync_network.rs"]
 mod network;
+#[path = "pairing_finalization_http.rs"]
+mod pairing_finalization_http;
 #[path = "contract_platform_lifecycle_http.rs"]
 mod platform_lifecycle_http;
 #[path = "contract_sync_power_policy_http.rs"]

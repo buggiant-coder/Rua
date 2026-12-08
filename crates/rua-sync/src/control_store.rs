@@ -2,7 +2,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use serde::{de::DeserializeOwned, Serialize};
+use serde::{de::DeserializeOwned, Deserialize, Serialize};
 
 use crate::crypto::{ContentKey, SyncKey};
 use crate::device_group_credential::DeviceGroupMetadata;
@@ -17,6 +17,71 @@ static EPOCH_STATE_WRITE_LOCK: Mutex<()> = Mutex::new(());
 const DEVICE_GROUP_METADATA_FILENAME: &str = "device_group.json";
 const NETWORK_EPOCH_CHAIN_FILENAME: &str = "network_epochs.json";
 const CONTENT_KEY_RING_FILENAME: &str = "content_keys.json";
+const PAIRING_FINALIZATION_FILENAME: &str = "pairing_finalization.json";
+
+/// Lifecycle of the durable pairing-finalization marker.
+///
+/// `Pending` is written before the join response returns Paired; `Finalizing`
+/// while the background task owns the steps; `Failed` when an attempt stopped
+/// and only a manual retry may re-run it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PairingFinalizationState {
+    Pending,
+    Finalizing,
+    Failed,
+}
+
+/// Durable record that sync initialization after pairing has not finished.
+///
+/// This is a diagnostic and recovery record, never a second membership state:
+/// it is orthogonal to the Device List / Device Group membership facts.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PairingFinalizationMarker {
+    pub state: PairingFinalizationState,
+    pub last_phase: Option<String>,
+    pub last_error: Option<String>,
+    pub started_at_ms: u64,
+    pub updated_at_ms: u64,
+}
+
+impl PairingFinalizationMarker {
+    /// Marker written before the Paired response returns.
+    pub fn pending() -> Self {
+        let now = wall_now_ms();
+        Self {
+            state: PairingFinalizationState::Pending,
+            last_phase: None,
+            last_error: None,
+            started_at_ms: now,
+            updated_at_ms: now,
+        }
+    }
+
+    /// Same attempt, now entering `phase`.
+    pub fn entering(&self, phase: &str) -> Self {
+        Self {
+            state: PairingFinalizationState::Finalizing,
+            last_phase: Some(phase.to_owned()),
+            last_error: None,
+            started_at_ms: self.started_at_ms,
+            updated_at_ms: wall_now_ms(),
+        }
+    }
+
+    /// Same attempt, stopped with `error` in `phase`.
+    pub fn failed(&self, phase: Option<&str>, error: impl Into<String>) -> Self {
+        Self {
+            state: PairingFinalizationState::Failed,
+            last_phase: phase
+                .map(str::to_owned)
+                .or_else(|| self.last_phase.clone()),
+            last_error: Some(error.into()),
+            started_at_ms: self.started_at_ms,
+            updated_at_ms: wall_now_ms(),
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct SyncControlStore {
@@ -205,6 +270,24 @@ impl SyncControlStore {
         Ok(self
             .read_content_key_ring()?
             .and_then(|ring| ring.active_sync_key()))
+    }
+
+    // ---- Pairing finalization -------------------------------------------
+
+    pub fn pairing_finalization_path(&self) -> PathBuf {
+        self.sync_dir.join(PAIRING_FINALIZATION_FILENAME)
+    }
+
+    pub fn read_pairing_finalization(&self) -> SyncResult<Option<PairingFinalizationMarker>> {
+        read_json_file_optional(&self.pairing_finalization_path())
+    }
+
+    pub fn write_pairing_finalization(&self, marker: &PairingFinalizationMarker) -> SyncResult<()> {
+        write_json_file(self.pairing_finalization_path(), marker)
+    }
+
+    pub fn remove_pairing_finalization(&self) -> SyncResult<()> {
+        remove_file_if_exists(&self.pairing_finalization_path())
     }
 
     /// Ensure the ring exists and return the active epoch's SyncKey.
