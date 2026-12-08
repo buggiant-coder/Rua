@@ -57,6 +57,18 @@ Paired.
 The phase model is the same for the joining and adding Device; both mean
 membership durability by Paired and runtime activation by Ready.
 
+#### 1.1 Scope: join / listener vs. network merge
+
+This phase split governs the **pairing join / listener** path. The **network
+merge** path (`AppState::apply_network_merge`, including its adopting role)
+intentionally keeps finalization synchronous: a merge is a namespace switch, not
+a membership commit, so it does not take the early-Paired boundary. Running
+rebind → publish → capture → runtime-restart inline preserves the existing
+capture-before-inbound-apply ordering without introducing a new window after an
+early return; the trade-off is that the merge request and UI wait for
+finalization to finish. If merge ever needs the same early-return treatment, it
+must get its own ADR/PRD instead of reusing this decision.
+
 ### 2. Durable finalization marker
 
 `sync/pairing_finalization.json` records that finalization is outstanding. It
@@ -161,6 +173,6 @@ admission fence exists to close.
 - Membership and sync readiness can be observed independently: `paired` is
   never derived from runtime state, and `ready` is never derived from the
   marker.
-- The phase split, marker, and retry endpoint are implementation follow-ups.
-  Until they land, this record is the normative target and the current
-  synchronous join path is a known conformance gap, not an alternate decision.
+- The phase split, marker, and retry endpoint have landed. The join path now
+  returns at Paired and no longer awaits post-membership finalization; this
+  record stays the normative target for the pairing lifecycle.
