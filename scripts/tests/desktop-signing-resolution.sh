@@ -10,7 +10,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-SCRIPT="$ROOT/scripts/start-desktop.sh"
+SCRIPT="$ROOT/scripts/build-desktop.sh"
 IDENTITY="E62B56F31531E0DE99625516C47821094B680AAC"
 export IDENTITY
 

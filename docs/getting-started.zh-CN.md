@@ -62,5 +62,7 @@ npm run dev
 
 开发界面为 `http://127.0.0.1:5173`，开发 API 为 `http://127.0.0.1:8765`。这个开发入口关闭认证，仅用于本机开发，不要将它直接暴露到公网。模型也可通过 `cargo run -p rua-cli -- setup-env` 配置。
 
-Android 编译见 [Android 构建说明](android-packaging.md)。桌面打包入口为
-[build-desktop.sh](../scripts/ci/build-desktop.sh)，签名要求见[发布签名说明](release-signing.md)。
+Android 编译见 [Android 构建说明](android-packaging.md)。桌面构建入口为
+[build-desktop.sh](../scripts/build-desktop.sh)，在仓库根目录产出签名的 `Rua-<arch>.dmg`；
+[install-desktop.sh](../scripts/install-desktop.sh) 完成构建与安装，签名要求见[发布签名说明](release-signing.md)。
+Android 本地构建入口为 [build-mobile.sh](../scripts/build-mobile.sh)。

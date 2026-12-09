@@ -8,9 +8,11 @@ drivers outside CI, and maintainer utilities are excluded by the repository allo
 
 | Script | Purpose |
 |---|---|
+| `install-desktop.sh` | Build, sign, install, and launch the macOS app (`--arch arm64\|x86_64`, `--dest DIR`, `--no-launch`, `--debug`). |
+| `build-desktop.sh` | Build and sign the macOS app and write `Rua-<arch>.dmg` to the repository root (`--arch arm64\|x86_64`, `--debug`, `--print-signing-identity`). |
+| `install-mobile-prod.sh` | Build a signed arm64 APK and install it on connected devices (`-s SERIAL`, `--install-all`, `--debug`). |
+| `build-mobile.sh` | Build the arm64 APK and write `Rua-arm64.apk` (or `Rua-arm64-debug.apk`) to the repository root. |
 | `install-protoc.sh` / `install-protoc.ps1` | Install the host Protocol Buffers compiler required by prost-build. |
-| `package-mobile-apk.sh` | Build a debug or release APK; `--install -s SERIAL` installs to an explicitly selected adb target. |
-| `ci/build-desktop.sh` | Package the Tauri desktop app on the matching native platform. |
 | `ci/build-release.sh` | Build Linux command-line release archives. |
 
 Install desktop and Android applications using their DMG, NSIS, or APK packages.
@@ -21,6 +23,8 @@ See [Android packaging](../docs/android-packaging.md) and
 
 | Location | Purpose |
 |---|---|
+| `package-mobile-apk.sh` | Internal APK packaging implementation called by `build-mobile.sh` and `install-mobile-prod.sh`. |
+| `ci/build-desktop.sh` | CI release packaging for the Tauri desktop app on the matching native platform. |
 | `android/` | Build the native runtime, stage and verify APK payloads, vendor and verify the pinned native `.deb` inputs, prepare optional offline runtime materials, and configure aarch64 hosts to cross-compile with native clang. |
 | `ci/` | Prepare desktop sidecars and bundled automation tools, then build release artifacts. |
 | `release/` | Desktop signing checks, updater manifests, and Windows signing/installer/update integration. |

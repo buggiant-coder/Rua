@@ -137,9 +137,13 @@ Open `http://127.0.0.1:5173`. The development API listens on
 and is intended for local use. Configure providers in the console or run
 `cargo run -p rua-cli -- setup-env`.
 
-Desktop packaging uses [build-desktop.sh](scripts/ci/build-desktop.sh) on the
-matching native platform; see [release signing](docs/release-signing.md) for
-signing requirements. Android packaging is documented in
+Local desktop builds use [build-desktop.sh](scripts/build-desktop.sh), which
+writes a signed `Rua-<arch>.dmg` to the repository root;
+[install-desktop.sh](scripts/install-desktop.sh) builds and installs it in one
+step. See [release signing](docs/release-signing.md) for signing requirements.
+Local Android builds use [build-mobile.sh](scripts/build-mobile.sh) for a root
+`Rua-arm64.apk` and [install-mobile-prod.sh](scripts/install-mobile-prod.sh) to
+build and install on a device; further details are in
 [Android builds](docs/android-packaging.md).
 
 ## Contribute

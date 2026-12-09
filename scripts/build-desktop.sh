@@ -1,47 +1,41 @@
 #!/usr/bin/env bash
-# Build, sign, and launch the macOS Rua desktop app.
+# Build and sign the macOS Rua desktop app and write a DMG to the repository root.
 #
 # Usage:
-#   scripts/start-desktop.sh [--debug] [--rua-root DIR] [--install]
-#                            [--install-dir DIR] [--no-open]
+#   scripts/build-desktop.sh [--arch arm64|x86_64] [--debug]
 #                            [--print-signing-identity]
 #
-# By default the app is built under console/src-tauri/target and launched there.
-# --install copies the signed app into /Applications; --install-dir DIR selects
-# another destination. Both launch the installed copy unless --no-open is used.
+# --arch defaults to the host architecture. The signed application is packaged
+# into Rua-<arch>.dmg (Rua-<arch>-debug.dmg with --debug) at the repository
+# root. --print-signing-identity prints the selected development signing
+# identity and its source, then exits without building.
+#
 # GitHub downloads use https://gh-proxy.com by default; set RUA_GITHUB_MIRROR
 # to override it or to an empty value to use GitHub directly.
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+ARCH=""
 DEBUG=0
-RUA_ROOT_DIR=""
-INSTALL_DIR=""
-NO_OPEN=0
-INSTALL_STAGE=""
-INSTALL_BACKUP=""
-INSTALL_DEST=""
+PRINT_SIGNING_IDENTITY=0
 LOCAL_SIGNING_IDENTITY="${RUA_DESKTOP_SIGNING_IDENTITY:-}"
 LOCAL_KEYCHAIN="$HOME/Library/Keychains/rua-local-dev.keychain-db"
 SIGNING_IDENTITIES=""
 SIGNING_IDENTITY_SOURCE=""
-PRINT_SIGNING_IDENTITY=0
 GITHUB_MIRROR="${RUA_GITHUB_MIRROR-https://gh-proxy.com}"
 SIGNING_IDENTITY_HINT="In SSH or other sessions without a GUI login, verify $LOCAL_KEYCHAIN exists and is unlockable (export RUA_DESKTOP_KEYCHAIN_PASSWORD if it is protected), or set RUA_DESKTOP_SIGNING_IDENTITY (see docs/release-signing.md)."
 
-log() { printf '[start-desktop] %s\n' "$*"; }
-die() { printf '[start-desktop] ERROR: %s\n' "$*" >&2; exit 1; }
-require_tool() { command -v "$1" >/dev/null 2>&1 || die "$1 not found"; }
-
-cleanup_install_state() {
-    if [[ -n "$INSTALL_STAGE" ]]; then
-        rm -rf "$INSTALL_STAGE"
-    fi
-    if [[ -n "$INSTALL_BACKUP" && -e "$INSTALL_BACKUP" && ! -e "$INSTALL_DEST" ]]; then
-        mv "$INSTALL_BACKUP" "$INSTALL_DEST" || true
+DMG_STAGE=""
+cleanup() {
+    if [[ -n "$DMG_STAGE" ]]; then
+        rm -rf "$DMG_STAGE"
     fi
 }
-trap cleanup_install_state EXIT
+trap cleanup EXIT
+
+log() { printf '[build-desktop] %s\n' "$*"; }
+die() { printf '[build-desktop] ERROR: %s\n' "$*" >&2; exit 1; }
+require_tool() { command -v "$1" >/dev/null 2>&1 || die "$1 not found"; }
 
 usage() {
     awk 'NR > 1 && /^# ?/ { sub(/^# ?/, ""); print; next } NR > 1 { exit }' "$0"
@@ -49,24 +43,12 @@ usage() {
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
+        --arch)
+            ARCH="${2:?--arch requires a value}"
+            shift 2
+            ;;
         --debug)
             DEBUG=1
-            shift
-            ;;
-        --rua-root)
-            RUA_ROOT_DIR="${2:?--rua-root requires a value}"
-            shift 2
-            ;;
-        --install)
-            INSTALL_DIR="${RUA_DESKTOP_INSTALL_DIR:-/Applications}"
-            shift
-            ;;
-        --install-dir)
-            INSTALL_DIR="${2:?--install-dir requires a value}"
-            shift 2
-            ;;
-        --no-open)
-            NO_OPEN=1
             shift
             ;;
         --print-signing-identity)
@@ -89,7 +71,7 @@ require_tool security
 
 # The local-dev keychain is created with a CI-style auto-lock timeout. When it
 # locks, the first codesign call stops for a Keychain password dialog, which
-# makes an otherwise unattended install require manual input. The keychain is
+# makes an otherwise unattended build require manual input. The keychain is
 # passwordless by setup convention; unlock it and disable auto-lock before
 # signing. Set RUA_DESKTOP_KEYCHAIN_PASSWORD for a protected local-dev keychain.
 #
@@ -174,6 +156,15 @@ if [[ $PRINT_SIGNING_IDENTITY -eq 1 ]]; then
     exit 0
 fi
 
+if [[ -z "$ARCH" ]]; then
+    ARCH="$(uname -m)"
+fi
+case "$ARCH" in
+    arm64) TARGET="aarch64-apple-darwin" ;;
+    x86_64) TARGET="x86_64-apple-darwin" ;;
+    *) die "unsupported architecture: ${ARCH:-unknown} (expected arm64 or x86_64)" ;;
+esac
+
 if [[ -n "$GITHUB_MIRROR" ]]; then
     GITHUB_MIRROR="${GITHUB_MIRROR%/}"
     export RUA_GITHUB_MIRROR="$GITHUB_MIRROR"
@@ -186,18 +177,24 @@ fi
 
 require_tool cargo
 require_tool npm
-require_tool pgrep
 require_tool rustc
-require_tool open
 require_tool codesign
 require_tool ditto
+require_tool hdiutil
+
+sanitize_invoker_environment() {
+    [[ -n "${CODEX_CI:-}" ]] || return 0
+
+    while IFS= read -r name; do
+        unset "$name"
+    done < <(compgen -v CODEX_)
+    unset NO_COLOR
+}
 
 prepare_debug_bundle() {
-    local bin_dir="$REPO_ROOT/console/src-tauri/binaries"
-    local runtime_source="$REPO_ROOT/target/debug/rua"
-    local runtime_dest="$bin_dir/rua-$TARGET"
+    local runtime_source="$REPO_ROOT/target/$TARGET/debug/rua"
 
-    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p rua-cli
+    cargo build --manifest-path "$REPO_ROOT/Cargo.toml" -p rua-cli --target "$TARGET"
     python3 "$REPO_ROOT/scripts/with-console-build-lock.py" bash -eu -c '
         cd "$1"
         [[ -x node_modules/.bin/tauri ]] || npm ci
@@ -209,127 +206,7 @@ prepare_debug_bundle() {
     python3 "$REPO_ROOT/scripts/ci/stage-desktop-automation.py" "$TARGET" --profile dev --runtime "$runtime_source"
 }
 
-sanitize_invoker_environment() {
-    [[ -n "${CODEX_CI:-}" ]] || return 0
-
-    while IFS= read -r name; do
-        unset "$name"
-    done < <(compgen -v CODEX_)
-    unset NO_COLOR
-}
-
-running_shell_pids() {
-    pgrep -x rua-desktop 2>/dev/null || true
-}
-
-shell_executable() {
-    local pid="$1"
-    if command -v lsof >/dev/null 2>&1; then
-        lsof -a -p "$pid" -d txt -Fn 2>/dev/null |
-            sed -n 's/^n//p' |
-            head -n 1
-    fi
-}
-
-quit_existing_shell() {
-    local pids pid executable
-    pids="$(running_shell_pids)"
-    [[ -n "$pids" ]] || return 0
-
-    log "asking the running Rua Desktop Shell to quit ..."
-    for pid in $pids; do
-        executable="$(shell_executable "$pid")"
-        if [[ -n "$executable" && -x "$executable" ]]; then
-            "$executable" --quit >/dev/null 2>&1 || true
-            break
-        fi
-    done
-
-    for _ in {1..80}; do
-        [[ -z "$(running_shell_pids)" ]] && return 0
-        sleep 0.25
-    done
-    die "Rua Desktop is still running; quit it manually and retry"
-}
-
-install_app() {
-    local source_app="$1"
-    local install_dir="$2"
-    local app_name="$3"
-    local dest_app="$install_dir/$app_name"
-    local stage backup=""
-
-    [[ -d "$source_app" ]] || die "built application not found at $source_app"
-    [[ -w "$install_dir" ]] || die "install directory is not writable: $install_dir (use --install-dir \"$HOME/Applications\")"
-
-    stage="$(mktemp -d "$install_dir/.rua-desktop-install.XXXXXX")" ||
-        die "cannot create staging directory under $install_dir"
-    INSTALL_STAGE="$stage"
-    if ! ditto "$source_app" "$stage/$app_name"; then
-        rm -rf "$stage"
-        die "failed to stage $app_name under $install_dir"
-    fi
-
-    if ! codesign --verify --deep --strict \
-        -R "=certificate leaf = H\"$LOCAL_SIGNING_IDENTITY\"" "$stage/$app_name"; then
-        rm -rf "$stage"
-        die "staged application signature verification failed"
-    fi
-    if ! "$stage/$app_name/Contents/MacOS/rua-desktop" --verify-desktop-bundle; then
-        rm -rf "$stage"
-        die "staged application bundle verification failed"
-    fi
-
-    quit_existing_shell
-
-    if [[ -e "$dest_app" ]]; then
-        backup="$install_dir/.$app_name.backup.$$"
-        INSTALL_BACKUP="$backup"
-        INSTALL_DEST="$dest_app"
-        rm -rf "$backup"
-        if ! mv "$dest_app" "$backup"; then
-            rm -rf "$stage"
-            die "failed to move existing $dest_app aside"
-        fi
-    fi
-
-    if ! mv "$stage/$app_name" "$dest_app"; then
-        if [[ -n "$backup" ]]; then
-            mv "$backup" "$dest_app" || true
-        fi
-        rm -rf "$stage"
-        die "failed to install $dest_app"
-    fi
-
-    command -v sync >/dev/null 2>&1 && sync || true
-    if [[ -n "$backup" ]]; then
-        rm -rf "$backup" || true
-    fi
-    rm -rf "$stage"
-    INSTALL_STAGE=""
-    INSTALL_BACKUP=""
-    INSTALL_DEST=""
-    log "installed $dest_app"
-}
-
 sanitize_invoker_environment
-
-if [[ -n "$RUA_ROOT_DIR" ]]; then
-    log "rua_root: $RUA_ROOT_DIR"
-else
-    log "rua_root: Desktop preference or ~/.rua"
-fi
-
-TARGET="$(rustc -vV | sed -n 's/^host: //p')"
-case "$TARGET" in
-    aarch64-apple-darwin|x86_64-apple-darwin) ;;
-    *) die "unsupported macOS Rust host target: ${TARGET:-unknown}" ;;
-esac
-
-if [[ -n "$INSTALL_DIR" ]]; then
-    mkdir -p "$INSTALL_DIR" || die "cannot create install directory: $INSTALL_DIR"
-    INSTALL_DIR="$(cd "$INSTALL_DIR" && pwd)"
-fi
 
 PROFILE="release"
 TAURI_BUILD_ARGS=(build)
@@ -341,6 +218,7 @@ fi
 APP_PATH="$REPO_ROOT/console/src-tauri/target/$TARGET/$PROFILE/bundle/macos/Rua.app"
 GIT_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo unknown)"
 log "git sha: $GIT_SHA"
+log "arch: $ARCH"
 log "target: $TARGET"
 log "profile: $PROFILE"
 log "building Runtime, Console, and Rua.app ..."
@@ -365,31 +243,34 @@ python3 "$REPO_ROOT/scripts/with-console-build-lock.py" bash -eu -c '
 [[ -d "$APP_PATH" ]] || die "built application not found at $APP_PATH"
 
 # Sign inside out with the selected development identity; production signing stays in CI.
+# SSH sessions often omit the scoped keychain from the search list, so point
+# codesign at it directly when the identity was resolved there.
+CODESIGN_KEYCHAIN_ARGS=()
+if [[ "$SIGNING_IDENTITY_SOURCE" == "local-keychain" && -f "$LOCAL_KEYCHAIN" ]]; then
+    CODESIGN_KEYCHAIN_ARGS=(--keychain "$LOCAL_KEYCHAIN")
+fi
 log "signing and verifying with development identity ($LOCAL_SIGNING_IDENTITY) ..."
 for component in rua agent-browser cua-driver; do
-    codesign --force --sign "$LOCAL_SIGNING_IDENTITY" "$APP_PATH/Contents/MacOS/$component"
+    codesign --force ${CODESIGN_KEYCHAIN_ARGS[@]+"${CODESIGN_KEYCHAIN_ARGS[@]}"} \
+        --sign "$LOCAL_SIGNING_IDENTITY" "$APP_PATH/Contents/MacOS/$component"
 done
-codesign --force --sign "$LOCAL_SIGNING_IDENTITY" "$APP_PATH"
+codesign --force ${CODESIGN_KEYCHAIN_ARGS[@]+"${CODESIGN_KEYCHAIN_ARGS[@]}"} \
+    --sign "$LOCAL_SIGNING_IDENTITY" "$APP_PATH"
 codesign --verify --deep --strict \
     -R "=certificate leaf = H\"$LOCAL_SIGNING_IDENTITY\"" "$APP_PATH"
 "$APP_PATH/Contents/MacOS/rua-desktop" --verify-desktop-bundle
 
-if [[ -n "$INSTALL_DIR" ]]; then
-    APP_NAME="$(basename "$APP_PATH")"
-    install_app "$APP_PATH" "$INSTALL_DIR" "$APP_NAME"
-    APP_PATH="$INSTALL_DIR/$APP_NAME"
-else
-    quit_existing_shell
+DMG_NAME="Rua-$ARCH.dmg"
+if [[ $DEBUG -eq 1 ]]; then
+    DMG_NAME="Rua-$ARCH-debug.dmg"
 fi
+DMG_PATH="$REPO_ROOT/$DMG_NAME"
 
-if [[ $NO_OPEN -eq 1 ]]; then
-    log "not opening $APP_PATH (--no-open)"
-    exit 0
-fi
+log "packaging $DMG_NAME ..."
+DMG_STAGE="$(mktemp -d "${TMPDIR:-/tmp}/rua-dmg.XXXXXX")"
+ditto "$APP_PATH" "$DMG_STAGE/Rua.app"
+ln -s /Applications "$DMG_STAGE/Applications"
+rm -f "$DMG_PATH"
+hdiutil create -quiet -volname Rua -srcfolder "$DMG_STAGE" -fs HFS+ -format UDZO -ov "$DMG_PATH" >/dev/null
 
-log "opening $APP_PATH"
-if [[ -n "$RUA_ROOT_DIR" ]]; then
-    open -F --env "RUA_DESKTOP_ROOT=$RUA_ROOT_DIR" "$APP_PATH"
-else
-    open -F "$APP_PATH"
-fi
+log "DMG: $DMG_PATH"

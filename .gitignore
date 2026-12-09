@@ -54,6 +54,10 @@ bootstrap-transfer-kit.zip
 # Root Android build/cache output; Android source lives under mobile/mobile-shell.
 /android/
 
+# Build entry point artifacts written to the repository root.
+/Rua-*.dmg
+/Rua-*.apk
+
 # Server runtime logs
 *.log
 .playwright-mcp/
@@ -96,7 +100,10 @@ android-signing.properties
 !/scripts/install-protoc.ps1
 !/scripts/install-protoc.sh
 !/scripts/package-mobile-apk.sh
-!/scripts/start-desktop.sh
+!/scripts/build-desktop.sh
+!/scripts/build-mobile.sh
+!/scripts/install-desktop.sh
+!/scripts/install-mobile-prod.sh
 !/scripts/with-console-build-lock.py
 !/scripts/android/
 /scripts/android/*
