@@ -27,6 +27,7 @@ class RuntimePreparationLifecycleDeviceTest {
             val stacks = Thread.getAllStackTraces().filter { (_, stack) -> stack.any { it.className.contains("RuntimePreparation") || it.className.contains("LinuxRuntimeInstaller") } }
                 .entries.joinToString("\n") { (thread, stack) -> "${thread.name} ${thread.state}\n" + stack.joinToString("\n") }
             LinuxRuntimeInstaller.atomicText(File(context.filesDir, "runtime-test/preparation-threads.txt"), stacks)
+            RuntimeInstallDiagnostics.dump(context, "preparation")
             fail("$message: ${LinuxRuntimeInstaller.status}\n$stacks")
         }
     }
@@ -65,7 +66,8 @@ class RuntimePreparationLifecycleDeviceTest {
                 assertFalse(RuntimePreparation.running)
                 shell("svc wifi enable")
                 await("Network restoration starts preparation without a click") { RuntimePreparation.running }
-                await("Real package configuration has started") { runCatching { installation().optString("phase") == "configuring" }.getOrDefault(false) }
+                // The rootfs is downloaded before apt runs; allow for a slow acceptance link.
+                await("Real package configuration has started", 300) { runCatching { installation().optString("phase") == "configuring" }.getOrDefault(false) }
                 val operation = installation().getString("operation_id")
                 val staging = File(context.filesDir, "runtime/" + installation().getString("staging")).path
                 await("Installer guest processes actually exist") { guestPids(staging).isNotEmpty() }
@@ -81,6 +83,8 @@ class RuntimePreparationLifecycleDeviceTest {
                 clickPreparationAction(activity, "取消准备")
                 await("Cancellation stops the owner", 15) { !RuntimePreparation.running }
                 assertEquals("cancelled", phase())
+                assertFalse("Installer status must stay observable after cancellation",
+                    LinuxRuntimeInstaller.status.isBlank())
                 await("Cancellation removes installer descendants", 15) { children.none { File("/proc/$it").exists() } && guestPids(staging).isEmpty() }
                 assertFalse(LinuxRuntimeInstaller.ready(context))
                 activity.recreate()
@@ -92,7 +96,20 @@ class RuntimePreparationLifecycleDeviceTest {
                 SystemClock.sleep(1000)
                 assertFalse("Persisted cancellation must survive owner restart", RuntimePreparation.running)
                 clickPreparationAction(activity, "重试")
-                await("Explicit retry activates the verified runtime", 300) { RuntimeToolchains.ready(context) }
+                // apt resolves packages from live indexes and then installs the toolchains; budget for both.
+                await("Explicit retry activates the verified runtime", 600) { RuntimeToolchains.ready(context) }
+                val log = File(context.filesDir, "runtime/install.log").readText()
+                assertTrue("The retried APT transaction must finish: ${LinuxRuntimeInstaller.status}",
+                    Regex("RUA_RUNTIME_READY packages=[1-9][0-9]*").containsMatchIn(log))
+                assertTrue("Ready state must be exposed through status: ${LinuxRuntimeInstaller.status}",
+                    LinuxRuntimeInstaller.status.contains("已就绪"))
+                assertEquals("ready", installation().optString("phase"))
+                val sources = File(context.filesDir, "runtime/install-packages").listFiles().orEmpty()
+                    .filter { it.name.matches(Regex("sources-\\d+\\.list")) }.sortedBy { it.name }
+                assertTrue("Preparation must publish the signed mirror candidates", sources.isNotEmpty())
+                val entries = sources.first().readLines().drop(1).filter { it.isNotBlank() }
+                assertEquals("Each candidate pairs the Debian and security archives", 2, entries.size)
+                entries.forEach { assertTrue("APT source must stay signed and HTTPS: $it", it.startsWith("deb [signed-by=") && " https://" in it) }
                 val marker = File(context.filesDir, "runtime/debian/.rua-runtime-ready").lastModified()
                 activity.recreate()
                 SystemClock.sleep(1000)

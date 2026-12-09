@@ -47,9 +47,11 @@ internal object LinuxRuntimeInstaller {
 
     fun manifest(context: Context): Manifest {
         require(android.os.Build.SUPPORTED_ABIS.contains("arm64-v8a")) { "此环境需要 ARM64 设备" }
-        val json = context.assets.open("runtime-manifest.json").bufferedReader().use { JSONObject(it.readText()) }
-        return parseManifest(json)
+        return context.assets.open("runtime-manifest.json").bufferedReader().use { parseManifest(it.readText()) }
     }
+
+    /** DEV/EVL seam: the shipped manifest text takes the same parse path as the APK asset. */
+    internal fun parseManifest(text: String): Manifest = parseManifest(JSONObject(text))
 
     /** Schema 2: the APK pins the rootfs, CA bundle, seeds, and floors, never .deb filenames. */
     internal fun parseManifest(json: JSONObject): Manifest {
