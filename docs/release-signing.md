@@ -16,6 +16,8 @@ scripts/install-mobile-prod.sh
 
 The local macOS launcher automatically selects the unique valid `local-dev` identity from Keychain. `RUA_DESKTOP_SIGNING_IDENTITY` can explicitly select another certificate by its SHA-1 fingerprint. This does not load private Android or updater credentials into desktop builds. Source `~/.rua-release/signing.env` only when a trusted updater-signing build needs those inputs.
 
+The local-dev private key lives in the passwordless `rua-local-dev.keychain-db`. Before signing, the launcher unlocks that Keychain, disables its auto-lock, and grants `codesign` access to the key so unattended builds do not stop for a Keychain dialog. If the keychain is protected, export `RUA_DESKTOP_KEYCHAIN_PASSWORD` so the launcher can unlock it without prompting.
+
 The environment file contains passwords; keep it private and never upload it or the key directory as a release asset. Back up keys and recovery credentials in an encrypted maintainer vault. A copy on this Mac alone is not a recovery backup.
 
 The initial public release uses a new Android signer and updater public key. Existing test APKs keep working, but a same-package APK signed with the new key cannot ordinarily overwrite them. Export user data before uninstalling a test APK; uninstalling can delete app data. The package name remains `com.rua.mobile`. Before the first formal 1.0 release, development and preview APKs keep `versionCode = 1`; their `versionName` may follow the product version. Starting with the formal 1.0 release, establish the production baseline, preserve the production signer, and increase `versionCode` for subsequent APK releases.
