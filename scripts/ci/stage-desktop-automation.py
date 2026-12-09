@@ -196,6 +196,54 @@ def extract_source(data, directory):
             atomic_write(directory / relative, archive.extractfile(member).read(), member.mode & 0o777)
 
 
+EXECUTION_FORMAT_ERRORS = ("bad cpu type", "exec format error")
+
+
+def ensure_target_installed(target, sysroot=None):
+    """Fail early, with an actionable message, when the Rust target is absent."""
+    if sysroot is None:
+        sysroot = subprocess.check_output(["rustc", "--print", "sysroot"], text=True).strip()
+    library = Path(sysroot) / "lib" / "rustlib" / target
+    if not library.is_dir():
+        raise ValueError(
+            f"rust target {target} is not installed ({library} is missing); "
+            f"install it with `rustup target add {target}`"
+        )
+
+
+def verify_browser_contract(binary, target, expected, cross_target):
+    """Run the adapter contract; cross-target artifacts may fall back to `file`."""
+    if not cross_target:
+        contract = subprocess.check_output([str(binary), "--rua-automation-contract"], text=True, timeout=5).strip()
+        if contract != expected:
+            raise ValueError("built browser adapter contract mismatch")
+        return
+    try:
+        completed = subprocess.run(
+            [str(binary), "--rua-automation-contract"],
+            text=True, capture_output=True, timeout=5, check=True,
+        )
+    except (OSError, subprocess.CalledProcessError) as error:
+        detail = f"{getattr(error, 'stderr', '') or ''}\n{error}".lower()
+        if not any(marker in detail for marker in EXECUTION_FORMAT_ERRORS):
+            raise
+        architecture = target.split("-", 1)[0]
+        description = subprocess.check_output(["file", "-b", str(binary)], text=True).strip()
+        if architecture not in description and architecture.replace("_", "-") not in description:
+            raise ValueError(
+                f"built browser adapter for {target} does not report {architecture}: {description}"
+            ) from error
+        print(
+            f"warning: cannot execute {target} artifact on this host ({description}); "
+            "verified architecture with file",
+            file=sys.stderr,
+            flush=True,
+        )
+        return
+    if completed.stdout.strip() != expected:
+        raise ValueError("built browser adapter contract mismatch")
+
+
 def build_browser(target, archive=None, manifest_path=MANIFEST, profile="ci", cache=None):
     manifest = json.loads(manifest_path.read_text())
     driver = manifest["agent_browser"]
@@ -206,7 +254,7 @@ def build_browser(target, archive=None, manifest_path=MANIFEST, profile="ci", ca
     rustc = subprocess.check_output(["rustc", "-vV"], text=True)
     host = next(line.removeprefix("host: ") for line in rustc.splitlines() if line.startswith("host: "))
     if host != target:
-        raise ValueError(f"build the pinned driver on its native target ({target}); build host is {host}")
+        ensure_target_installed(target)
     inputs = {"source": driver["source"], "adapter": driver["adapter"], "target": target, "profile": profile, "rustc": rustc}
     key = digest(json.dumps(inputs, sort_keys=True).encode())
     cache = (cache or ROOT / "target/desktop-drivers") / key
@@ -236,9 +284,7 @@ def build_browser(target, archive=None, manifest_path=MANIFEST, profile="ci", ca
             env["CARGO_TARGET_DIR"] = str(cache / "target")
             subprocess.run(["cargo", "build", "--locked", "--profile", profile, "--target", target, "--manifest-path", "cli/Cargo.toml"], cwd=source, env=env, check=True)
             built = cache / "target" / target / ("debug" if profile == "dev" else profile) / output.name
-            contract = subprocess.check_output([str(built), "--rua-automation-contract"], text=True, timeout=5).strip()
-            if contract != driver["adapter"]["contract"]:
-                raise ValueError("built browser adapter contract mismatch")
+            verify_browser_contract(built, target, driver["adapter"]["contract"], cross_target=host != target)
             binary = built.read_bytes()
             receipt = {"version": driver["version"], "commit": driver["commit"], "sha256": digest(binary), "inputs": inputs}
             atomic_write(output, binary, 0o755)
