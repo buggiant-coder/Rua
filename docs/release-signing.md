@@ -14,7 +14,7 @@ scripts/package-mobile-apk.sh --release
 scripts/install-mobile-prod.sh
 ```
 
-The local macOS launcher automatically selects the unique valid `local-dev` identity from Keychain. `RUA_DESKTOP_SIGNING_IDENTITY` can explicitly select another certificate by its SHA-1 fingerprint. This does not load private Android or updater credentials into desktop builds. Source `~/.rua-release/signing.env` only when a trusted updater-signing build needs those inputs.
+The local macOS launcher automatically selects the unique valid `local-dev` identity from Keychain. Identity resolution queries `~/Library/Keychains/rua-local-dev.keychain-db` before falling back to the default keychain search list, so SSH and other no-GUI sessions resolve the same certificate as a GUI login; `scripts/start-desktop.sh --print-signing-identity` prints the selected SHA-1 and its source without building. `RUA_DESKTOP_SIGNING_IDENTITY` can explicitly select another certificate by its SHA-1 fingerprint. This does not load private Android or updater credentials into desktop builds. Source `~/.rua-release/signing.env` only when a trusted updater-signing build needs those inputs.
 
 The local-dev private key lives in the passwordless `rua-local-dev.keychain-db`. Before signing, the launcher unlocks that Keychain, disables its auto-lock, and grants `codesign` access to the key so unattended builds do not stop for a Keychain dialog. If the keychain is protected, export `RUA_DESKTOP_KEYCHAIN_PASSWORD` so the launcher can unlock it without prompting.
 
