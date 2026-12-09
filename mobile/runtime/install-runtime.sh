@@ -17,11 +17,13 @@ set -euo pipefail
 mode=""
 debian=""
 python=""
+offline=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --mode) mode="${2:-}"; shift 2 ;;
     --debian) debian="${2:-}"; shift 2 ;;
     --python) python="${2:-}"; shift 2 ;;
+    --offline) offline=1; shift ;;
     *) echo "install-runtime: unknown argument: $1" >&2; exit 2 ;;
   esac
 done
@@ -101,6 +103,12 @@ for src in "${sources[@]}"; do
     -o "Acquire::https::CaInfo=$ca"
     -o "Dpkg::Options::=--force-confold"
   )
+  if [ "$offline" -eq 1 ]; then
+    # The imported repo carries Debian's real InRelease. Its Valid-Until is a
+    # snapshot property, so only the offline branch relaxes that one check;
+    # signature verification stays enabled through the rootfs keyring.
+    options+=(-o "Acquire::Check-Valid-Until=false" -o "Acquire::Languages=none")
+  fi
   if ! apt-get "${options[@]}" update 2>&1 | tee -a "$apt_dir/apt.log"; then
     failures+=("$label: 索引更新失败：$(tail -n 3 "$apt_dir/apt.log" | tr '\n' ' ')")
     continue

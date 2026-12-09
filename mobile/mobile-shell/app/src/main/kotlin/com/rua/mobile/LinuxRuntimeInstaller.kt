@@ -128,26 +128,167 @@ internal object LinuxRuntimeInstaller {
         }
     }
 
-    /** The ZIP is only a transport envelope: every member must match the APK's trusted manifest. */
+    private const val offlineBundleLimit = 2L * 1024 * 1024
+    private const val offlineMemberLimit = 256L * 1024 * 1024
+    private const val offlineTotalLimit = 3L * 1024 * 1024 * 1024
+
+    private fun offlineRepoPath(name: String): String {
+        require(name.startsWith("repo/")) { "离线包包含未知成员：$name" }
+        require(!name.contains('\\') && !name.startsWith('/')) { "离线包路径越界：$name" }
+        val relative = name.removePrefix("repo/")
+        require(relative.isNotEmpty() && relative.split('/').none { it.isEmpty() || it == "." || it == ".." }) {
+            "离线包路径越界：$name"
+        }
+        return relative
+    }
+
+    private fun readZipMember(zip: ZipInputStream, name: String, limit: Long, cancelled: () -> Boolean): ByteArray {
+        val output = java.io.ByteArrayOutputStream()
+        val buffer = ByteArray(64 * 1024)
+        var count = 0L
+        while (true) {
+            checkCancelled(cancelled)
+            val size = zip.read(buffer)
+            if (size < 0) break
+            count += size
+            check(count <= limit) { "离线包成员过大：$name" }
+            output.write(buffer, 0, size)
+        }
+        return output.toByteArray()
+    }
+
+    private fun writeZipMember(zip: ZipInputStream, target: File, name: String, limit: Long, cancelled: () -> Boolean): Long {
+        target.parentFile!!.mkdirs()
+        val temporary = File.createTempFile("offline-", ".part", target.parentFile)
+        try {
+            var count = 0L
+            FileOutputStream(temporary).use { output ->
+                val buffer = ByteArray(64 * 1024)
+                while (true) {
+                    checkCancelled(cancelled)
+                    val size = zip.read(buffer)
+                    if (size < 0) break
+                    count += size
+                    check(count <= limit) { "离线包成员过大：$name" }
+                    output.write(buffer, 0, size)
+                }
+                output.fd.sync()
+            }
+            check(temporary.renameTo(target)) { "无法写入离线材料：$name" }
+            return count
+        } finally { temporary.delete() }
+    }
+
+    private fun validateOfflineBundle(bundle: JSONObject, manifest: Manifest): JSONObject {
+        require(bundle.getInt("schema") == 2) { "离线包格式不兼容：bundle.json schema 不受支持，请重新生成离线包" }
+        val suite = bundle.getString("suite")
+        require(suite == manifest.suite) { "离线包 suite 与 APK 清单不符" }
+        require(bundle.getString("securitySuite") == "$suite-security") { "离线包 securitySuite 不合法" }
+        val created = bundle.getString("created")
+        require(created.matches(Regex("\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d+)?(Z|[+-]\\d{2}:\\d{2})"))) {
+            "离线包 created 不是 ISO-8601 时间"
+        }
+        val seeds = bundle.getJSONArray("seeds")
+        require(seeds.length() > 0) { "离线包 seeds 为空" }
+        val names = (0 until seeds.length()).map { seeds.getString(it) }
+        require(names.all { it.matches(packageName) } && names.distinct().size == names.size) { "离线包 seeds 不合法" }
+        require(manifest.packageSeeds.containsAll(names)) { "离线包 seeds 超出 APK 包集合" }
+        return bundle
+    }
+
+    private fun verifyOfflineLayout(repo: File, bundle: JSONObject) {
+        for (suite in listOf(bundle.getString("suite"), bundle.getString("securitySuite"))) {
+            for (leaf in listOf("InRelease", "main/binary-arm64/Packages.xz", "main/binary-arm64/Release")) {
+                val file = File(repo, "dists/$suite/$leaf")
+                require(file.isFile) { "离线包格式不兼容：缺少 repo/dists/$suite/$leaf，请重新生成离线包" }
+                if (leaf == "InRelease") {
+                    val first = file.bufferedReader().use { it.readLine() }
+                    require(first == "-----BEGIN PGP SIGNED MESSAGE-----") { "离线包 InRelease 不是签名的 Debian 索引" }
+                }
+            }
+        }
+    }
+
+    /**
+     * The ZIP carries a signed Debian APT index snapshot under repo/ plus the
+     * manifest-pinned rootfs and toolchains. It is never matched against a fixed
+     * .deb list: the guest resolves the seed set from Debian's own signed indexes.
+     */
     @Synchronized
     fun importOffline(context: Context, input: InputStream, cancelled: () -> Boolean = { false }) {
         val manifest = manifest(context)
         val cache = cache(context).apply { mkdirs() }
         status = "正在校验离线材料"
         try {
-            val expected = manifest.artifacts.associateBy { it.file }
+            cache.listFiles()?.filter { it.isDirectory && it.name.startsWith("offline-tmp-") }?.forEach {
+                runCatching { removeStaging(it) }
+            }
+            val artifacts = (listOf(manifest.rootfs) + manifest.toolchains).associateBy { it.file }
             val seen = mutableSetOf<String>()
+            val working = File(cache, "offline-tmp-" + java.util.UUID.randomUUID())
+            check(working.mkdirs()) { "无法创建离线材料目录" }
+            var bundle: JSONObject? = null
+            var bundleDigest: String? = null
+            var repoRoot: File? = null
+            var poolCount = 0
+            var total = 0L
             ZipInputStream(input).use { zip ->
                 while (true) {
                     checkCancelled(cancelled)
                     val entry = zip.nextEntry ?: break
-                    val artifact = expected[entry.name] ?: error("材料包含未知文件：${entry.name}")
-                    check(!entry.isDirectory && seen.add(entry.name)) { "材料包含重复文件" }
-                    verifiedCopy(zip, File(cache, artifact.sha256), artifact, cancelled)
+                    if (entry.isDirectory) continue
+                    val name = entry.name
+                    check(seen.add(name)) { "离线包包含重复文件：$name" }
+                    when {
+                        name == "bundle.json" -> {
+                            require(seen.size == 1) { "离线包必须以 bundle.json 开头，请重新生成离线包" }
+                            val bytes = readZipMember(zip, name, offlineBundleLimit, cancelled)
+                            bundleDigest = hash(bytes.inputStream())
+                            bundle = validateOfflineBundle(JSONObject(String(bytes, Charsets.UTF_8)), manifest)
+                            working.resolve(name).writeBytes(bytes)
+                            repoRoot = File(working, "repo").apply { check(mkdirs()) { "无法创建离线材料目录" } }
+                            total += bytes.size
+                        }
+                        name in artifacts -> {
+                            val artifact = artifacts.getValue(name)
+                            verifiedCopy(zip, File(cache, artifact.sha256), artifact, cancelled)
+                        }
+                        name.startsWith("repo/") -> {
+                            val repo = repoRoot ?: error("离线包必须以 bundle.json 开头，请重新生成离线包")
+                            val relative = offlineRepoPath(name)
+                            if (relative.startsWith("pool/")) {
+                                require(relative.endsWith(".deb")) { "离线包 pool 只允许 .deb 文件：$name" }
+                                poolCount++
+                            } else {
+                                require(relative.startsWith("dists/")) { "离线包包含未知成员：$name" }
+                            }
+                            val target = File(repo, relative)
+                            require(target.canonicalPath.startsWith(repo.canonicalPath + "/")) { "离线包路径越界：$name" }
+                            total += writeZipMember(zip, target, name, offlineMemberLimit, cancelled)
+                            check(total <= offlineTotalLimit) { "离线包体积过大" }
+                        }
+                        else -> error("离线包格式不兼容：未知成员 $name，请重新生成离线包")
+                    }
                 }
             }
-            check(seen == expected.keys) { "离线材料不完整" }
-            installCached(context, manifest, cancelled)
+            val parsed = bundle ?: error("离线包格式不兼容：缺少 bundle.json，请重新生成离线包")
+            val repo = repoRoot ?: error("离线包格式不兼容：缺少 repo/，请重新生成离线包")
+            require(poolCount > 0) { "离线包不包含任何软件包" }
+            verifyOfflineLayout(repo, parsed)
+            for (artifact in listOf(manifest.rootfs) + manifest.toolchains) {
+                require(validCached(File(cache, artifact.sha256), artifact)) { "离线材料不完整：缺少 ${artifact.file}" }
+            }
+            syncTree(working)
+            val finalDir = File(cache, "offline-" + bundleDigest!!)
+            if (finalDir.exists()) removeStaging(finalDir)
+            check(working.renameTo(finalDir)) { "无法提交离线材料" }
+            NativePayload.syncDirectory(cache)
+            status = "正在离线安装 Debian"
+            val base = "file:///run/rua-install/repo/"
+            val sources = listOf(PackageSourceCandidate("离线签名索引快照", listOf(
+                "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] $base ${parsed.getString("suite")} main",
+                "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] $base ${parsed.getString("securitySuite")} main")))
+            installCached(context, manifest, cancelled, packageSources = sources, offlineRepo = File(finalDir, "repo"))
             RuntimeToolchains.installCached(context, cancelled = cancelled)
         } catch (error: Exception) {
             status = "环境准备失败：${error.message} · 点击重试"
@@ -229,6 +370,7 @@ internal object LinuxRuntimeInstaller {
         cancelled: () -> Boolean = { false },
         onPhase: (String) -> Unit = {},
         packageSources: List<PackageSourceCandidate> = emptyList(),
+        offlineRepo: File? = null,
     ) {
         recover(context)
         if (ready(context)) return
@@ -265,11 +407,16 @@ internal object LinuxRuntimeInstaller {
             if (packages.exists()) removeStaging(packages)
             packages.mkdirs()
             stageInstallerInputs(context, manifest, packages, packageSources)
+            val extraBinds = offlineRepo?.let { repo ->
+                require(repo.isDirectory) { "离线材料目录不存在" }
+                listOf(repo.path to "/run/rua-install/repo")
+            }.orEmpty()
+            val command = mutableListOf("/bin/bash", "/run/rua-install/install-runtime.sh", "--mode", "install",
+                "--debian", manifest.debian, "--python", manifest.python)
+            if (offlineRepo != null) command += "--offline"
             phase("configuring", "正在从 Debian 签名索引安装软件包")
-            guest(context, staging, packages, cancelled,
-                listOf("/bin/bash", "/run/rua-install/install-runtime.sh", "--mode", "install",
-                    "--debian", manifest.debian, "--python", manifest.python),
-                timeoutMinutes = 20)
+            guest(context, staging, packages, cancelled, command,
+                extraBinds = extraBinds, timeoutMinutes = 20)
             atomicText(File(staging, ".rua-runtime-ready"), manifest.id + "\n")
             syncTree(staging)
             phase("before_activation", "正在激活工具环境")
