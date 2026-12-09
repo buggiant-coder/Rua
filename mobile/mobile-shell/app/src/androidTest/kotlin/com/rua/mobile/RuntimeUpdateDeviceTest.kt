@@ -55,6 +55,16 @@ uv pip install --offline --python /root/.venv/rua-mobile/bin/python /root/.rua-u
 npm install --global --prefix /root/.local --offline --ignore-scripts --no-audit --no-fund /root/.rua-update-fixture/node
 """))
     }
+    /** The fixture updates through the shipped manifest's first ranked archive bases. */
+    private fun packageSources(): List<LinuxRuntimeInstaller.PackageSourceCandidate> {
+        val manifest = LinuxRuntimeInstaller.manifest(context)
+        val keyring = "/usr/share/keyrings/debian-archive-keyring.gpg"
+        val debian = manifest.packageSources.getValue("debian").first()
+        val security = manifest.packageSources.getValue("security").first()
+        return listOf(LinuxRuntimeInstaller.PackageSourceCandidate("debian=$debian security=$security", listOf(
+            "deb [signed-by=$keyring] $debian ${manifest.suite} main",
+            "deb [signed-by=$keyring] $security ${manifest.suite}-security main")))
+    }
     private fun probe(dir: File, expected: String) {
         val target = fixture(dir)
         LinuxRuntimeInstaller.guest(target, File(dir, "runtime/debian"), File(dir, "tmp"), { false },
@@ -150,7 +160,7 @@ npm install --global --prefix /root/.local --offline --ignore-scripts --no-audit
                     JSONObject().put("directory", dir.name).put("phase", phase).toString())
                 while (true) android.os.SystemClock.sleep(1000)
             }
-        }, download = {})
+        }, download = { packageSources() })
         fail("Requested boundary was not reached")
     }
 
@@ -201,14 +211,14 @@ npm install --global --prefix /root/.local --offline --ignore-scripts --no-audit
             while (!inventoryLog.readText().contains("INVENTORY_v24.17.0_READY") && inventory.isAlive && android.os.SystemClock.elapsedRealtime() < deadline) android.os.SystemClock.sleep(50)
             assertTrue(inventoryLog.readText(), inventoryLog.readText().contains("INVENTORY_v24.17.0_READY"))
             try {
-                RuntimeUpdate.install(target, onPhase = { if (it == "home_committed") error("injected activation failure") }, download = {})
+                RuntimeUpdate.install(target, onPhase = { if (it == "home_committed") error("injected activation failure") }, download = { packageSources() })
                 fail("Injected failure was ignored")
             } catch (error: IllegalStateException) { assertEquals("injected activation failure", error.message) }
             assertFalse(File(dir, "runtime/update.pending").exists())
             probe(dir, "v24.17.0")
             LinuxRuntimeInstaller.guest(target, File(dir, "runtime/debian"), File(dir, "tmp"), { false },
                 listOf("/usr/bin/dpkg", "--remove", "file"))
-            RuntimeUpdate.install(target, download = {})
+            RuntimeUpdate.install(target, download = { packageSources() })
             assertTrue(RuntimeToolchains.ready(target))
             assertFalse(File(dir, "runtime/update.pending").exists())
             probe(dir, "v24.18.0")

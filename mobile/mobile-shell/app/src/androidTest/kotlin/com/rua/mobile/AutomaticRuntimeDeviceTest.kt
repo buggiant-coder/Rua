@@ -17,6 +17,11 @@ import java.net.URL
 /** External-network smoke: use an isolated AVD with no active guest/download cache. */
 @RunWith(AndroidJUnit4::class)
 class AutomaticRuntimeDeviceTest {
+    private val aptEntry = Regex("^deb \\[signed-by=/usr/share/keyrings/debian-archive-keyring\\.gpg\\] https://\\S+ (\\S+) main$")
+    private fun aptSuite(line: String): String {
+        assertTrue("Staged APT source must be signed and HTTPS: $line", aptEntry.matches(line))
+        return aptEntry.matchEntire(line)!!.groupValues[1]
+    }
     private fun web(view: View): WebView? {
         if (view is WebView) return view
         if (view is ViewGroup) for (index in 0 until view.childCount) web(view.getChildAt(index))?.let { return it }
@@ -71,16 +76,47 @@ class AutomaticRuntimeDeviceTest {
                 SystemClock.sleep(100)
             }
             assertTrue("Ready tools must automatically reveal the console", opened)
-            val log = File(context.filesDir, "runtime/install.log").readText()
-            assertTrue(log.contains("RUA_DEBIAN_PYTHON_READY"))
-            assertTrue(log.contains("RUA_VENV_READY"))
-            assertTrue("Materials downloaded by Android UID", LinuxRuntimeInstaller.manifest(context).artifacts.all {
-                LinuxRuntimeInstaller.validCached(File(LinuxRuntimeInstaller.cache(context), it.sha256), it)
-            })
-            LinuxRuntimeInstaller.atomicText(File(context.filesDir, "runtime-test/first-install.json"),
-                org.json.JSONObject().put("elapsed_ms", SystemClock.elapsedRealtime() - started)
-                    .put("download_bytes", RuntimeMirrorDownloader.receivedBytes.get())
-                    .put("requests", RuntimeMirrorDownloader.requests.get()).toString())
+            try {
+                val log = File(context.filesDir, "runtime/install.log").readText()
+                // install-runtime.sh verifies python3/venv itself and only signals the final count.
+                assertTrue("The installer must log the chosen signed source: missing RUA_RUNTIME_SOURCE",
+                    log.contains("RUA_RUNTIME_SOURCE "))
+                assertTrue("The installer must finish the APT transaction: missing RUA_RUNTIME_READY packages=<n>",
+                    Regex("RUA_RUNTIME_READY packages=[1-9][0-9]*").containsMatchIn(log))
+                val manifest = LinuxRuntimeInstaller.manifest(context)
+                assertEquals("Only the rootfs and toolchains are downloaded materials",
+                    listOf(manifest.rootfs) + manifest.toolchains, manifest.artifacts)
+                assertTrue("Materials downloaded by Android UID", manifest.artifacts.all {
+                    LinuxRuntimeInstaller.validCached(File(LinuxRuntimeInstaller.cache(context), it.sha256), it)
+                })
+                // The real first install leaves the published APT candidates next to its journal.
+                val sources = File(context.filesDir, "runtime/install-packages").listFiles().orEmpty()
+                    .filter { it.name.matches(Regex("sources-\\d+\\.list")) }.sortedBy { it.name }
+                assertTrue("First install must stage its mirror candidates", sources.isNotEmpty())
+                val entries = sources.first().readLines().drop(1).filter { it.isNotBlank() }
+                assertEquals("Each candidate pairs the Debian and security archives", 2, entries.size)
+                assertEquals(listOf(manifest.suite, "${manifest.suite}-security"), entries.map { aptSuite(it) })
+                // A version resolved from the current index, not a manifest-pinned .deb.
+                val query = File(context.filesDir, "runtime-test/query")
+                query.mkdirs()
+                LinuxRuntimeInstaller.guest(context, File(context.filesDir, "runtime/debian"), query, { false },
+                    listOf("/bin/bash", "-c",
+                        "{ dpkg-query -W -f='\${Version}' openssl; echo; dpkg-query -W -f='\${db:Status-Abbrev}' openssl; } > /root/runtime-test-dpkg.txt"))
+                val fields = File(context.filesDir, "guest-home/runtime-test-dpkg.txt").readLines().map { it.trim() }
+                assertTrue("dpkg-query must report the installed openssl version: $fields",
+                    fields.size >= 2 && fields[0].isNotBlank())
+                assertTrue("openssl version must be a real Debian version: ${fields[0]}",
+                    fields[0].matches(Regex("[0-9][A-Za-z0-9.+~:-]*")))
+                assertTrue("openssl must be fully installed: ${fields[1]}", fields[1].startsWith("ii"))
+                LinuxRuntimeInstaller.atomicText(File(context.filesDir, "runtime-test/first-install.json"),
+                    org.json.JSONObject().put("elapsed_ms", SystemClock.elapsedRealtime() - started)
+                        .put("download_bytes", RuntimeMirrorDownloader.receivedBytes.get())
+                        .put("requests", RuntimeMirrorDownloader.requests.get())
+                        .put("openssl_version", fields[0]).put("runtime_ready_packages", log.substringAfterLast("RUA_RUNTIME_READY packages=").substringBefore('\n').trim().toIntOrNull()).toString())
+            } catch (failure: Throwable) {
+                RuntimeInstallDiagnostics.dump(context, "first-install")
+                throw failure
+            }
         }
     }
 }
