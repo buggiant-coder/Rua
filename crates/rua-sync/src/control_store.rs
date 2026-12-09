@@ -18,6 +18,7 @@ const DEVICE_GROUP_METADATA_FILENAME: &str = "device_group.json";
 const NETWORK_EPOCH_CHAIN_FILENAME: &str = "network_epochs.json";
 const CONTENT_KEY_RING_FILENAME: &str = "content_keys.json";
 const PAIRING_FINALIZATION_FILENAME: &str = "pairing_finalization.json";
+const STATE_OWNER_FILENAME: &str = "state_owner.json";
 
 /// Lifecycle of the durable pairing-finalization marker.
 ///
@@ -80,6 +81,53 @@ impl PairingFinalizationMarker {
             started_at_ms: self.started_at_ms,
             updated_at_ms: wall_now_ms(),
         }
+    }
+}
+
+/// Ownership stamp for the rebuildable half of the local sync state.
+///
+/// `sync/blobs`, `sync/iroh-docs`, `sync/sync-state.sqlite`, `sync/snapshots`
+/// and the cursors/repair bookkeeping all describe exactly one membership
+/// identity. When a Device joins again with a different Device identity (or a
+/// different Network Secret generation) those artifacts are residue from the
+/// previous membership: replaying them onto the new identity leaves the replica
+/// log unreadable and the inbound inbox permanently dormant.
+///
+/// This record is a diagnostic/ownership stamp, never a membership fact. It is
+/// written once the join has a new identity and removed when the local sync
+/// state is torn down, so a missing record plus persisted state also means
+/// "unknown owner" and must be rebuilt.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncStateOwner {
+    /// Local Device id (hex) the rebuildable state was created for.
+    pub device_id_short: String,
+    /// Fingerprint of the Network Secret generation (its namespace id, hex).
+    /// This changes when the namespace secret changes, not on every epoch
+    /// rotation of the same network.
+    pub namespace_fingerprint: String,
+    pub created_at_ms: u64,
+}
+
+impl SyncStateOwner {
+    pub fn new(
+        device_id_short: impl Into<String>,
+        namespace_fingerprint: impl Into<String>,
+    ) -> Self {
+        Self {
+            device_id_short: device_id_short.into(),
+            namespace_fingerprint: namespace_fingerprint.into(),
+            created_at_ms: wall_now_ms(),
+        }
+    }
+
+    /// Fingerprint a Network Secret generation for [`SyncStateOwner`].
+    pub fn namespace_fingerprint(secret: &crate::identity::NetworkSecret) -> String {
+        hex::encode(secret.namespace_id().as_bytes())
+    }
+
+    pub fn matches(&self, device_id_short: &str, namespace_fingerprint: &str) -> bool {
+        self.device_id_short == device_id_short
+            && self.namespace_fingerprint == namespace_fingerprint
     }
 }
 
@@ -270,6 +318,33 @@ impl SyncControlStore {
         Ok(self
             .read_content_key_ring()?
             .and_then(|ring| ring.active_sync_key()))
+    }
+
+    // ---- Sync state ownership -------------------------------------------
+
+    pub fn state_owner_path(&self) -> PathBuf {
+        self.sync_dir.join(STATE_OWNER_FILENAME)
+    }
+
+    pub fn read_state_owner(&self) -> SyncResult<Option<SyncStateOwner>> {
+        read_json_file_optional(&self.state_owner_path())
+    }
+
+    pub fn write_state_owner(&self, owner: &SyncStateOwner) -> SyncResult<()> {
+        write_json_file(self.state_owner_path(), owner)
+    }
+
+    pub fn remove_state_owner(&self) -> SyncResult<()> {
+        remove_file_if_exists(&self.state_owner_path())
+    }
+
+    /// True when state that a bound sync runtime created already exists.
+    ///
+    /// A clean Device that only enabled the Sync flag has an (empty)
+    /// `sync-state.sqlite` and a `snapshots/` directory, so neither counts:
+    /// only a previously bound runtime writes `blobs/` or `iroh-docs/`.
+    pub fn has_persisted_sync_runtime_state(&self) -> bool {
+        self.sync_dir.join("blobs").exists() || self.sync_dir.join("iroh-docs").exists()
     }
 
     // ---- Pairing finalization -------------------------------------------
