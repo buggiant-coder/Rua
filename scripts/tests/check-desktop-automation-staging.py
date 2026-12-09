@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Coherent component staging and rollback; no external network or compiler needed."""
-from contextlib import contextmanager
+from contextlib import contextmanager, redirect_stderr
 import hashlib
 from http.client import IncompleteRead
 from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 from threading import Thread
@@ -152,6 +153,133 @@ class ArchiveDownloadTests(unittest.TestCase):
                 staging.archive_bytes(archive, "unused", staging.digest(b"other driver"))
             download.assert_not_called()
         self.assertFalse(self.cache_path(staging.digest(data)).exists())
+
+
+class CrossTargetBrowserBuildTests(unittest.TestCase):
+    HOST = "aarch64-apple-darwin"
+    TARGET = "x86_64-apple-darwin"
+    CONTRACT = "rua-agent-browser/1"
+
+    def prepare(self, *, host=HOST, target_installed=True, contract_error=None,
+                file_output="Mach-O 64-bit executable x86_64"):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        manifest = json.loads(staging.MANIFEST.read_text())
+        driver = manifest["agent_browser"]
+        driver["version"] = "9.9.9"
+        patch_bytes = b"rua browser adapter fixture"
+        license_bytes = b"agent-browser license fixture"
+        lock_bytes = b"upstream Cargo.lock fixture"
+        archive = b"upstream source archive fixture"
+        driver["adapter"]["patch"] = "adapter.patch"
+        driver["adapter"]["sha256"] = staging.digest(patch_bytes)
+        driver["license_sha256"] = staging.digest(license_bytes)
+        driver["source"]["archive_sha256"] = staging.digest(archive)
+        driver["source"]["lock_sha256"] = staging.digest(lock_bytes)
+        staging.atomic_write(root / "adapter.patch", patch_bytes)
+        staging.atomic_write(root / "agent-browser-LICENSE", license_bytes)
+        staging.atomic_write(root / "manifest.json", json.dumps(manifest).encode())
+        sysroot = root / "sysroot"
+        (sysroot / "lib/rustlib").mkdir(parents=True)
+        if target_installed:
+            (sysroot / "lib/rustlib" / self.TARGET).mkdir()
+
+        calls = {"cargo": [], "contract": [], "file": [], "sysroot": []}
+
+        def contract_result(command):
+            calls["contract"].append(command)
+            if contract_error is not None:
+                raise subprocess.CalledProcessError(1, command, output="", stderr=contract_error)
+            return self.CONTRACT
+
+        def check_output(command, *args, **kwargs):
+            if list(command[:2]) == ["rustc", "-vV"]:
+                return f"rustc 1.0.0\nhost: {host}\n"
+            if list(command[:3]) == ["rustc", "--print", "sysroot"]:
+                calls["sysroot"].append(command)
+                return str(sysroot)
+            if command[0] == "file":
+                calls["file"].append(command)
+                return file_output
+            if command[-1] == "--rua-automation-contract":
+                return contract_result(command)
+            raise AssertionError(f"unexpected check_output: {command}")
+
+        def run(command, *args, **kwargs):
+            if command[0] == "cargo":
+                calls["cargo"].append(command)
+                env = kwargs["env"]
+                built = (Path(env["CARGO_TARGET_DIR"]) / self.TARGET
+                         / ("debug" if "dev" in command else "ci") / "agent-browser")
+                built.parent.mkdir(parents=True, exist_ok=True)
+                built.write_bytes(b"cross-built browser fixture")
+                return subprocess.CompletedProcess(command, 0)
+            if command[-1] == "--rua-automation-contract":
+                return subprocess.CompletedProcess(command, 0, stdout=contract_result(command) + "\n", stderr="")
+            return subprocess.CompletedProcess(command, 0)
+
+        def extract(data, directory):
+            staging.atomic_write(Path(directory) / "LICENSE", license_bytes)
+            staging.atomic_write(Path(directory) / "cli/Cargo.lock", lock_bytes)
+            staging.atomic_write(Path(directory) / "package.json", json.dumps({"version": "9.9.9"}).encode())
+
+        self.enterContext(patch.object(staging.subprocess, "check_output", side_effect=check_output))
+        self.enterContext(patch.object(staging.subprocess, "run", side_effect=run))
+        self.enterContext(patch.object(staging, "archive_bytes", return_value=archive))
+        self.enterContext(patch.object(staging, "extract_source", side_effect=extract))
+        return root, root / "manifest.json", calls
+
+    def build(self, root, manifest):
+        return staging.build_browser(self.TARGET, manifest_path=manifest, cache=root / "cache")
+
+    def test_cross_target_build_passes_target_to_cargo_and_keeps_contract_check(self):
+        root, manifest, calls = self.prepare()
+        binary, receipt = self.build(root, manifest)
+        self.assertEqual(binary, b"cross-built browser fixture")
+        self.assertEqual(receipt["inputs"]["target"], self.TARGET)
+        self.assertEqual(len(calls["cargo"]), 1)
+        command = calls["cargo"][0]
+        self.assertEqual(command[command.index("--target") + 1], self.TARGET)
+        self.assertEqual(len(calls["contract"]), 1)
+
+    def test_cross_target_missing_rust_target_reports_install_command(self):
+        root, manifest, calls = self.prepare(target_installed=False)
+        with self.assertRaisesRegex(ValueError, f"rustup target add {self.TARGET}"):
+            self.build(root, manifest)
+        self.assertEqual(calls["cargo"], [])
+
+    def test_cross_target_contract_falls_back_to_file_on_bad_cpu_type(self):
+        root, manifest, calls = self.prepare(
+            contract_error="Bad CPU type in executable", file_output="Mach-O 64-bit executable x86_64")
+        stderr = io.StringIO()
+        with redirect_stderr(stderr):
+            binary, receipt = self.build(root, manifest)
+        self.assertEqual(binary, b"cross-built browser fixture")
+        self.assertEqual(receipt["inputs"]["target"], self.TARGET)
+        self.assertEqual(len(calls["file"]), 1)
+        self.assertIn("x86_64", stderr.getvalue())
+        self.assertIn("cannot execute", stderr.getvalue())
+
+    def test_cross_target_file_fallback_rejects_wrong_architecture(self):
+        root, manifest, calls = self.prepare(
+            contract_error="exec format error", file_output="Mach-O 64-bit executable arm64")
+        with self.assertRaisesRegex(ValueError, "x86_64"):
+            self.build(root, manifest)
+
+    def test_native_contract_failure_is_not_masked(self):
+        root, manifest, calls = self.prepare(
+            host=self.TARGET, target_installed=False, contract_error="Bad CPU type in executable")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.build(root, manifest)
+        self.assertEqual(calls["file"], [])
+
+    def test_native_build_does_not_require_cross_target_probe(self):
+        root, manifest, calls = self.prepare(host=self.TARGET, target_installed=False)
+        binary, receipt = self.build(root, manifest)
+        self.assertEqual(binary, b"cross-built browser fixture")
+        self.assertEqual(calls["sysroot"], [])
+        self.assertEqual(len(calls["cargo"]), 1)
 
 
 class StagingTests(unittest.TestCase):
