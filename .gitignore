@@ -96,6 +96,7 @@ android-signing.properties
 !/scripts/install-protoc.ps1
 !/scripts/install-protoc.sh
 !/scripts/package-mobile-apk.sh
+!/scripts/start-desktop.sh
 !/scripts/with-console-build-lock.py
 !/scripts/android/
 /scripts/android/*
@@ -138,10 +139,12 @@ android-signing.properties
 !/scripts/tests/check-feature-flags.sh
 !/scripts/tests/check-threat-model-coverage.sh
 !/scripts/tests/clippy-touched.sh
+!/scripts/tests/desktop-signing-resolution.sh
 !/scripts/tests/release-gate.sh
 !/scripts/tests/verify-linux-desktop-installer.sh
 !/scripts/tests/verify-macos-desktop-bundle.sh
 !/scripts/tests/verify-windows-desktop-installer.ps1
+!/scripts/tests/console-build-lock.sh
 
 # Checks of maintainer-only device harnesses.
 /console/src/terminal/androidEvidence.test.ts
