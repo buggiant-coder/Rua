@@ -1,10 +1,10 @@
 # Architecture decision records
 
-This directory is the public index of the 66 architecture records. The
+This directory is the public index of the 67 architecture records. The
 records are grouped by domain for discovery; their numbers are stable
 identifiers, not a required reading order.
 
-The set contains 57 accepted decisions, eight proposed
+The set contains 58 accepted decisions, eight proposed
 decisions (ADR 0007, 0021, 0029, 0036, 0041, 0046, 0051, and 0059),
 and one withdrawn record (ADR 0055).
 
@@ -24,6 +24,7 @@ stable identifiers, and existing identifiers are not reassigned.
 | [0001 - Workspace 分层依赖方向与进程组合](0001-workspace-layering-and-process-composition.md) | Accepted | Keeps dependencies flowing from product crates to foundation libraries and separates process-level composition from per-Agent runtime composition. |
 | [0002 - Runtime Layout 与 Agent Path Contract](0002-runtime-layout-and-agent-path-contract.md) | Accepted | Defines the APK-hosted native Android resident, independently installed Linux environment, shared runtime paths, and stable Agent path projections. |
 | [0003 - Runtime Authority 与外部进程执行环境](0003-runtime-authority-and-external-process-environment.md) | Accepted | Centralizes subprocess launch planning; Android tools and terminal shells use the Linux Compatibility Runtime with explicit readiness diagnostics. |
+| [0067 - Android runtime installs from signed Debian indexes](0067-android-runtime-apt-index-install.md) | Accepted | Replaces frozen `.deb` filenames with an APK-pinned rootfs, CA bundle, package seeds, and version floors; package identity comes from Debian `InRelease` signatures verified in the guest, with one bounded index probe per mirror and atomic install/update through one guest script. |
 | [0004 - 配置持久化 Cell Store](0004-config-persistence-cell-store.md) | Accepted | Defines typed Cells over a shared disk-authoritative store with atomic, disk-first updates and mtime-aware caching. |
 | [0005 - Agent Profile、Running Config 与 ResolvedAgent](0005-agent-profile-running-config-and-resolved-agent.md) | Accepted | Separates Agent identity/content from runtime behavior and requires registry lookups to return both as one coherent resolved value. |
 | [0006 - Model Knowledge Catalog 与 Reasoning Control](0006-model-knowledge-catalog-and-reasoning-control.md) | Accepted | Separates model capability knowledge, persisted model configuration, and Chat-level reasoning preferences without runtime name guessing. |

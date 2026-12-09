@@ -26,6 +26,10 @@ internal class RuntimeMirrorDownloader(
 
     data class Source(val name: String, val url: String, val headers: Map<String, String> = emptyMap())
     data class Candidate(val source: Source, val nanos: Long)
+    /** A Debian archive and the mirrors that claim to host it. */
+    data class Mirror(val name: String, val base: String)
+    data class Archive(val name: String, val inReleasePath: String, val mirrors: List<Mirror>)
+    data class ArchiveRanking(val name: String, val mirrors: List<Mirror>)
     private var failures = emptyList<String>()
 
     fun prepareSources(jobs: List<() -> Source>): List<Source> {
@@ -76,6 +80,38 @@ internal class RuntimeMirrorDownloader(
             }
         }
         error("镜像跳转次数过多")
+    }
+
+    /**
+     * One bounded HEAD per mirror for the archive's InRelease. Only HTTPS 200 responses are
+     * eligible; survivors are ordered by measured latency so the caller can pair archives.
+     */
+    fun probe(archives: List<Archive>, timeoutMillis: Long = 4_000): List<ArchiveRanking> {
+        checkCancelled()
+        return archives.map { archive ->
+            checkCancelled()
+            val path = archive.inReleasePath.trimStart('/')
+            val jobs = archive.mirrors.map { mirror ->
+                Callable {
+                    val source = Source(mirror.name, mirror.base.trimEnd('/') + "/" + path)
+                    val started = System.nanoTime()
+                    val connection = connection(source, "HEAD")
+                    try {
+                        check(connection.responseCode == 200) { "${mirror.name}: HTTP ${connection.responseCode}" }
+                        mirror to (System.nanoTime() - started)
+                    } finally { connection.disconnect() }
+                }
+            }
+            // Every mirror must get a chance inside the one bounded window; the shared
+            // download pool is deliberately small, so probing uses its own short-lived pool.
+            val probePool = Executors.newFixedThreadPool(jobs.size.coerceIn(1, 8))
+            val ranked = try {
+                completed(probePool.invokeAll(jobs, timeoutMillis, TimeUnit.MILLISECONDS)).sortedBy { it.second }
+            } finally { probePool.shutdownNow() }
+            checkCancelled()
+            check(ranked.isNotEmpty()) { "没有可用的 ${archive.name} 安装源：${failures.joinToString("；")}" }
+            ArchiveRanking(archive.name, ranked.map { it.first })
+        }
     }
 
     /** All candidates address the same fixed version/architecture; missing files are ineligible. */

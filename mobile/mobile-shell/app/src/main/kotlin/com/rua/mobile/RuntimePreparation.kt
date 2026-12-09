@@ -88,8 +88,9 @@ internal object RuntimePreparation {
                 val isCancelled = { cancelled.get() || stopped || userCancelled }
                 RuntimeMirrorDownloader(isCancelled, LinuxRuntimeInstaller::report).use { downloader ->
                     RuntimeUpdate.install(app, isCancelled, download = { candidate ->
-                        download(candidate, downloader, force = true)
+                        val sources = download(candidate, downloader, force = true)
                         downloadToolchains(candidate, downloader)
+                        sources
                     })
                 }
                 phase(app, "ready", "工具环境更新完成，已有依赖和工作已保留")
@@ -127,9 +128,9 @@ internal object RuntimePreparation {
                 RuntimeMirrorDownloader({ cancelled.get() || stopped || userCancelled }, LinuxRuntimeInstaller::report).use { downloader ->
                     val isCancelled = { cancelled.get() || stopped || userCancelled }
                     val install: (Context) -> Unit = { target ->
-                        download(target, downloader)
+                        val sources = download(target, downloader)
                         downloader.checkCancelled()
-                        LinuxRuntimeInstaller.installCached(target, cancelled = isCancelled)
+                        LinuxRuntimeInstaller.installCached(target, cancelled = isCancelled, packageSources = sources)
                         downloadToolchains(target, downloader)
                         RuntimeToolchains.installCached(target, cancelled = isCancelled)
                     }
@@ -169,8 +170,8 @@ internal object RuntimePreparation {
         } finally { busy.set(false) }
     }
 
-    private fun download(context: Context, downloader: RuntimeMirrorDownloader, force: Boolean = false) {
-        if (!force && LinuxRuntimeInstaller.ready(context)) return
+    private fun download(context: Context, downloader: RuntimeMirrorDownloader, force: Boolean = false): List<LinuxRuntimeInstaller.PackageSourceCandidate> {
+        if (!force && LinuxRuntimeInstaller.ready(context)) return emptyList()
         val manifest = LinuxRuntimeInstaller.manifest(context)
         val json = context.assets.open("runtime-manifest.json").bufferedReader().use { JSONObject(it.readText()) }
         val root = json.getJSONObject("rootfs")
@@ -194,25 +195,34 @@ internal object RuntimePreparation {
             })
             downloader.download(manifest.rootfs, File(cache, manifest.rootfs.sha256), sources)
         }
-        val packages = json.getJSONArray("packages")
-        for (index in 0 until packages.length()) {
-            val value = packages.getJSONObject(index)
-            check(value.getString("architecture") in listOf("all", "arm64")) { "依赖架构不符" }
-            val artifact = manifest.packages[index]
-            val path = value.getString("path")
-            check(!path.contains("..") && path.startsWith("pool/"))
-            val archive = if (path.startsWith("pool/updates/")) "debian-security" else "debian"
-            val sources = listOf(
-                RuntimeMirrorDownloader.Source("Debian 官方", "https://deb.debian.org/$archive/$path"),
-                RuntimeMirrorDownloader.Source("清华", "https://mirrors.tuna.tsinghua.edu.cn/$archive/$path"),
-                RuntimeMirrorDownloader.Source("中科大", "https://mirrors.ustc.edu.cn/$archive/$path"),
-                RuntimeMirrorDownloader.Source("华为云", "https://repo.huaweicloud.com/$archive/$path"),
-                // Frozen archive fallback survives removal of an older version from rolling mirrors.
-                RuntimeMirrorDownloader.Source("Debian Snapshot", "https://snapshot.debian.org/archive/$archive/20261104T000000Z/$path"),
+        // Both archives are probed once; their rankings are paired into at most three candidates.
+        LinuxRuntimeInstaller.report("正在探测 Debian 安装源")
+        val rankings = downloader.probe(listOf(
+            archive(manifest, "debian", "dists/${manifest.suite}/InRelease"),
+            archive(manifest, "security", "dists/${manifest.suite}-security/InRelease"),
+        )).associateBy { it.name }
+        val debian = rankings.getValue("debian").mirrors
+        val security = rankings.getValue("security").mirrors
+        val candidates = (0 until 3).mapNotNull { index ->
+            val main = debian.getOrNull(index) ?: return@mapNotNull null
+            val updates = security.getOrNull(index) ?: return@mapNotNull null
+            LinuxRuntimeInstaller.PackageSourceCandidate(
+                "debian=${main.name} security=${updates.name}",
+                listOf(
+                    "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] ${main.base} ${manifest.suite} main",
+                    "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] ${updates.base} ${manifest.suite}-security main",
+                ),
             )
-            downloader.download(artifact, File(cache, artifact.sha256), sources)
         }
+        check(candidates.isNotEmpty()) { "没有可用的 Debian 安装源" }
+        return candidates
     }
+
+    private fun archive(manifest: LinuxRuntimeInstaller.Manifest, name: String, inReleasePath: String) =
+        RuntimeMirrorDownloader.Archive(name, inReleasePath,
+            manifest.packageSources.getValue(name).map { base ->
+                RuntimeMirrorDownloader.Mirror(base.removePrefix("https://").trimEnd('/'), base)
+            })
     private fun downloadToolchains(context: Context, downloader: RuntimeMirrorDownloader) {
         val manifest = LinuxRuntimeInstaller.manifest(context)
         val values = context.assets.open("runtime-manifest.json").bufferedReader().use { JSONObject(it.readText()) }.getJSONArray("toolchains")

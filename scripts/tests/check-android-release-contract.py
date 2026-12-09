@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """SDK-free APK packaging and release contracts; never contact a real device."""
+import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import runpy
 import subprocess
 import tempfile
+import textwrap
 import unittest
 import zipfile
 from unittest.mock import patch
@@ -214,23 +217,127 @@ mkdir -p "$out" && : > "$out/rua"
 
     def test_native_packaging_shell_entrypoints_parse(self):
         for name in ('scripts/package-mobile-apk.sh', 'scripts/android/build-android-native-runtime.sh',
-                     'scripts/tests/release-gate.sh'):
+                     'scripts/tests/release-gate.sh', 'mobile/runtime/install-runtime.sh'):
             with self.subTest(script=name):
                 result = subprocess.run(['bash', '-n', str(ROOT / name)], text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipIf(os.name == "nt", "The runtime installer is a POSIX shell script")
+    def test_install_runtime_falls_back_between_mirrors_and_enforces_invariants(self):
+        runtime = self.root / "runtime"
+        runtime.mkdir()
+        for name in ("runtime-manifest.json", "ca-certificates.crt", "install-runtime.sh"):
+            shutil.copy2(ROOT / "mobile/runtime" / name, runtime / name)
+        (runtime / "package-seeds.txt").write_text("python3\n")
+        (runtime / "version-floor.txt").write_text("python3 3.13\nlibc6 2.41\n")
+        for index, name in enumerate(("first.invalid", "second.invalid"), start=1):
+            (runtime / f"sources-{index}.list").write_text(
+                f"# {name}\n"
+                f"deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://{name}/debian trixie main\n"
+                f"deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://{name}/debian-security trixie-security main\n")
+        os_release = self.root / "os-release"
+        os_release.write_text('ID=debian\nVERSION_ID="13"\n')
+        keyring = self.root / "debian-archive-keyring.gpg"
+        keyring.write_bytes(b"test keyring")
+        status = self.root / "dpkg.status"
+        status.write_text("python3\t3.13.5-2+deb13u5\tii \nlibc6\t2.41-12+deb13u4\tii \n")
+        apt_log = self.root / "apt.log"
+        self.script("bin/apt-get", textwrap.dedent("""\
+            #!/bin/bash
+            for arg in "$@"; do
+              case "$arg" in
+                update) mode=update ;;
+                install) mode=install ;;
+                check) mode=check ;;
+                Dir::Etc::sourcelist=*) source=${arg#Dir::Etc::sourcelist=} ;;
+              esac
+            done
+            echo "${mode:-?} ${source##*/}" >> "$RUA_TEST_APT_LOG"
+            if [ "$mode" = update ] && [ "${source##*/}" = sources-1.list ]; then
+              echo "first mirror is unavailable" >&2
+              exit 100
+            fi
+            if [ "$mode" = install ] && [ -n "${RUA_TEST_DROP:-}" ]; then
+              awk -F '\\t' -v drop="$RUA_TEST_DROP" '$1 != drop' "$RUA_TEST_STATE" > "$RUA_TEST_STATE.tmp"
+              mv "$RUA_TEST_STATE.tmp" "$RUA_TEST_STATE"
+            fi
+            exit 0
+            """))
+        self.script("bin/dpkg-query", textwrap.dedent("""\
+            #!/bin/bash
+            format=""
+            name=""
+            while [ "$#" -gt 0 ]; do
+              case "$1" in
+                -W) shift ;;
+                -f=*) format=${1#-f=}; shift ;;
+                -f) format=$2; shift 2 ;;
+                *) name=$1; shift ;;
+              esac
+            done
+            if [ "$format" = '${Version}' ] && [ -n "$name" ]; then
+              awk -F '\\t' -v name="$name" '$1 == name { print $2 }' "$RUA_TEST_STATE"
+            else
+              cat "$RUA_TEST_STATE"
+            fi
+            """))
+        self.script("bin/dpkg", textwrap.dedent("""\
+            #!/bin/bash
+            case "$1" in
+              --audit|--compare-versions) exit 0 ;;
+            esac
+            exit 1
+            """))
+        self.script("bin/python3", textwrap.dedent("""\
+            #!/bin/bash
+            if [ "$1" = "-m" ] && [ "$2" = "venv" ]; then mkdir -p "$3"; fi
+            exit 0
+            """))
+        env = {**self.env, "RUA_INSTALL_ROOT": str(runtime), "RUA_OS_RELEASE": str(os_release),
+               "RUA_ARCHIVE_KEYRING": str(keyring), "RUA_TEST_STATE": str(status),
+               "RUA_TEST_APT_LOG": str(apt_log)}
+        command = ["bash", str(runtime / "install-runtime.sh"), "--mode", "install",
+                   "--debian", "13", "--python", "3.13"]
+        result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("RUA_RUNTIME_READY packages=2", result.stdout)
+        calls = apt_log.read_text().splitlines()
+        self.assertIn("update sources-1.list", calls)
+        self.assertIn("update sources-2.list", calls)
+        self.assertIn("install sources-2.list", calls)
+        self.assertNotIn("install sources-1.list", calls)
+
+        status.write_text("python3\t3.13.5-2+deb13u5\tii \nlibc6\t2.41-12+deb13u4\tii \n")
+        failed = subprocess.run(command, env={**env, "RUA_TEST_DROP": "libc6"},
+                                text=True, capture_output=True, timeout=30)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertIn("移除了已有软件包", failed.stderr)
 
     def test_download_manifests_pin_debian_and_minimal_native_dependencies(self):
         manifest = json.loads((ROOT / 'mobile/runtime/runtime-manifest.json').read_text())
         self.assertTrue(manifest['id'].startswith('debian-'))
         self.assertEqual(manifest['architecture'], 'arm64')
-        artifacts = [manifest['rootfs'], *manifest['packages'], *manifest['toolchains']]
+        self.assertEqual(manifest['schema'], 2)
+        self.assertNotIn('packages', manifest)
+        self.assertNotIn('snapshot', manifest)
+        self.assertGreaterEqual(len(manifest['packageSeeds']), 8)
+        self.assertTrue(all(re.fullmatch(r'[a-z0-9][a-z0-9+.-]*', name) for name in manifest['packageSeeds']))
+        self.assertIn('python3', manifest['versionFloor'])
+        self.assertIn('libc6', manifest['versionFloor'])
+        artifacts = [manifest['rootfs'], manifest['caBundle'], *manifest['toolchains']]
         self.assertEqual(len({item['file'] for item in artifacts}), len(artifacts))
         for item in artifacts:
             self.assertEqual(Path(item['file']).name, item['file'])
             self.assertGreater(item['size'], 0)
             self.assertRegex(item['sha256'], r'^[0-9a-f]{64}$')
-        for url in [manifest['rootfs']['url'], *manifest['packageSources'],
-                    *(source['url'] for tool in manifest['toolchains'] for source in tool['sources'])]:
+        ca_bundle = ROOT / 'mobile/runtime' / manifest['caBundle']['file']
+        self.assertEqual(hashlib.sha256(ca_bundle.read_bytes()).hexdigest(), manifest['caBundle']['sha256'])
+        self.assertEqual(ca_bundle.stat().st_size, manifest['caBundle']['size'])
+        self.assertTrue((ROOT / 'mobile/runtime/install-runtime.sh').is_file())
+        urls = [manifest['rootfs']['url'],
+                *(url for bases in manifest['packageSources'].values() for url in bases),
+                *(source['url'] for tool in manifest['toolchains'] for source in tool['sources'])]
+        for url in urls:
             self.assertTrue(url.startswith('https://'), url)
         native = json.loads((ROOT / 'mobile/runtime/native-dependencies.json').read_text())
         self.assertEqual({item['Package'] for item in native['packages']},

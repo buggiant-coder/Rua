@@ -73,6 +73,10 @@ def inspect(apk):
         assert hashlib.sha256(resources).hexdigest() == archive.read('assets/rua-ui.sha256').decode().strip(), 'Resource identity mismatch'
         manifest_bytes = archive.read('assets/runtime-manifest.json')
         manifest = json.loads(manifest_bytes)
+        assert manifest['schema'] == 2 and 'packages' not in manifest, 'Runtime manifest is not schema 2'
+        bundle = archive.read('assets/' + manifest['caBundle']['file'])
+        assert hashlib.sha256(bundle).hexdigest() == manifest['caBundle']['sha256'], 'CA bundle identity mismatch'
+        assert archive.read('assets/install-runtime.sh').startswith(b'#!/bin/bash'), 'Runtime installer missing'
         dependencies = json.loads(archive.read('assets/native-dependencies.json'))
         notices = [name for name in names if name.startswith('assets/licenses/')]
         assert len(notices) >= 4, 'Native dependency notices missing'
@@ -89,7 +93,8 @@ def inspect(apk):
             'native': native, 'native_dependencies': dependencies, 'license_files': notices,
             'resources_sha256': hashlib.sha256(resources).hexdigest(),
             'runtime_manifest_id': manifest['id'], 'runtime_manifest_sha256': hashlib.sha256(manifest_bytes).hexdigest(),
-            'first_install_artifact_bytes': sum(item['size'] for item in [manifest['rootfs'], *manifest['packages'], *manifest['toolchains']]),
+            'ca_bundle_sha256': manifest['caBundle']['sha256'],
+            'first_install_artifact_bytes': sum(item['size'] for item in [manifest['rootfs'], *manifest['toolchains']]),
             'required_free_bytes': manifest['requiredFreeBytes'], 'members': members}
 
 
