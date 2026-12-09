@@ -699,7 +699,81 @@ async fn retry_pairing_finalization(
         .into_response()
 }
 
-async fn handle_pairing_outcome(
+/// Detect rebuildable sync state left by a previous membership and rebuild it
+/// before the new membership facts and finalization marker are persisted.
+///
+/// A join hands this Device a Device identity and a Network Secret. The blob
+/// store, iroh-docs replica and inbox database under `sync/` are valid only for
+/// the identity/namespace that produced them; replaying one membership's
+/// residue onto another is what leaves inbound content permanently dormant.
+/// A missing owner record is treated as "unknown owner": if any previously
+/// bound runtime state exists it is rebuilt too, while a clean Device that only
+/// enabled the Sync flag (empty database, no bound namespace) is left alone.
+async fn rebuild_foreign_sync_state_for_join(
+    state: &AppState,
+    outcome: &PairingOutcome,
+    sync_dir: &std::path::Path,
+) -> Result<(), String> {
+    let device = rua_sync::identity::DeviceIdentity::generate_or_load(&state.rua_root)
+        .map_err(|error| format!("load local Device identity before join: {error}"))?;
+    let device_id_short = hex::encode(device.device_id_short());
+
+    let namespace_fingerprint = match outcome {
+        PairingOutcome::Joined { network_secret, .. } => {
+            rua_sync::control_store::SyncStateOwner::namespace_fingerprint(network_secret)
+        }
+        PairingOutcome::Shared { .. } | PairingOutcome::PeerAdded { .. } => {
+            let secret = rua_sync::identity::NetworkSecret::load(sync_dir)
+                .map_err(|error| format!("load Network Secret before join: {error}"))?
+                .ok_or_else(|| {
+                    "Network Secret is missing before the joined membership can be recorded"
+                        .to_string()
+                })?;
+            rua_sync::control_store::SyncStateOwner::namespace_fingerprint(&secret)
+        }
+        PairingOutcome::NeedsDirection { .. } => {
+            return Err("pairing direction was not chosen".to_string());
+        }
+    };
+
+    let store = SyncControlStore::from_sync_dir(sync_dir);
+    let previous = store
+        .read_state_owner()
+        .map_err(|error| format!("read sync state owner: {error}"))?;
+    let has_previous_runtime_state = store.has_persisted_sync_runtime_state()
+        || state
+            .sidecar_store
+            .bound_network_namespace()
+            .ok()
+            .flatten()
+            .is_some();
+    let foreign = match &previous {
+        Some(owner) => !owner.matches(&device_id_short, &namespace_fingerprint),
+        None => has_previous_runtime_state,
+    };
+
+    if foreign {
+        tracing::warn!(
+            device_id = %device_id_short,
+            namespace = %namespace_fingerprint,
+            had_owner = previous.is_some(),
+            has_previous_runtime_state,
+            "[pairing] rebuilding sync state left by a previous membership"
+        );
+        state.rebuild_sync_state_for_new_membership().await?;
+    }
+
+    if foreign || previous.is_none() {
+        let owner =
+            rua_sync::control_store::SyncStateOwner::new(device_id_short, namespace_fingerprint);
+        store
+            .write_state_owner(&owner)
+            .map_err(|error| format!("persist sync state owner: {error}"))?;
+    }
+    Ok(())
+}
+
+pub async fn handle_pairing_outcome(
     state: &AppState,
     mut outcome: PairingOutcome,
     sync_dir: &std::path::Path,
@@ -710,6 +784,12 @@ async fn handle_pairing_outcome(
                 .to_string(),
         );
     }
+
+    // The ownership stamp and any rebuild happen before the membership facts
+    // and the finalization marker so an interrupted join cannot leave a new
+    // membership pointing at a previous membership's sync state.
+    rebuild_foreign_sync_state_for_join(state, &outcome, sync_dir).await?;
+
     {
         let _apply_guard = state.inbound_apply_lock.lock().await;
         let store = rua_sync::control_store::SyncControlStore::from_sync_dir(sync_dir);

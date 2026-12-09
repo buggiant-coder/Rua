@@ -637,8 +637,80 @@ struct SyncProgressDiagnostics {
     dormant_inbound: u64,
     failed_inbound: u64,
     pending_conflicts: usize,
+    /// First dormant entry's `last_error`, so "waiting for content" is never
+    /// shown without the concrete reason behind it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dormant_last_error: Option<String>,
+    /// Only set when the dormant error is one an operator has to act on
+    /// (authentication/key rejection or an unreadable local replica store)
+    /// rather than ordinary content that has not arrived yet.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    dormant_failure: Option<SyncDormantFailureKind>,
     #[serde(skip_serializing_if = "Option::is_none")]
     last_cycle_status: Option<crate::sync_cycle::SyncTransportCycleStatus>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum SyncDormantFailureKind {
+    /// The peer/namespace rejected this Device or its keys.
+    Authentication,
+    /// The dormant content names a replica payload this store cannot read.
+    UnreadableContent,
+}
+
+impl SyncDormantFailureKind {
+    fn classify(error: &str) -> Option<Self> {
+        let error = error.to_ascii_lowercase();
+        const AUTHENTICATION: [&str; 6] = [
+            "authentication failed",
+            "signature",
+            "decrypt",
+            "content key",
+            "not authorized",
+            "unknown device signer",
+        ];
+        const UNREADABLE: [&str; 5] = [
+            "read replica log blob",
+            "download replica log blob",
+            "error::io",
+            "local status not_found",
+            "replica log content is incomplete",
+        ];
+        if AUTHENTICATION.iter().any(|needle| error.contains(needle)) {
+            return Some(Self::Authentication);
+        }
+        if UNREADABLE.iter().any(|needle| error.contains(needle)) {
+            return Some(Self::UnreadableContent);
+        }
+        None
+    }
+}
+
+/// Summarize the most recently updated dormant error and flag actionable kinds.
+fn dormant_failure_summary(
+    inbox: &rua_sync::inbound_inbox::InboxDiagnostics,
+) -> (Option<String>, Option<SyncDormantFailureKind>) {
+    let Some(sample) = inbox
+        .recent_errors
+        .iter()
+        .find(|sample| sample.state == rua_sync::inbound_inbox::InboxState::Dormant)
+    else {
+        return (None, None);
+    };
+    let kind = SyncDormantFailureKind::classify(&sample.last_error);
+    (Some(summarize_error(&sample.last_error)), kind)
+}
+
+fn summarize_error(error: &str) -> String {
+    const MAX_CHARS: usize = 240;
+    let first_line = error.lines().next().unwrap_or(error).trim();
+    if first_line.chars().count() <= MAX_CHARS {
+        return first_line.to_string();
+    }
+    let mut summary: String = first_line.chars().take(MAX_CHARS - 1).collect();
+    summary.push('…');
+    summary
 }
 
 #[derive(Serialize)]
@@ -1027,6 +1099,7 @@ fn sync_progress_diagnostics(input: SyncProgressInput<'_>) -> SyncProgressDiagno
     let retryable_inbound = counts.retryable as u64;
     let dormant_inbound = counts.dormant as u64;
     let failed_inbound = counts.failed as u64;
+    let (dormant_last_error, dormant_failure) = dormant_failure_summary(input.inbox);
     let last_failure_kind = input.transport.last_cycle.as_ref().and_then(|cycle| {
         if cycle.status != crate::sync_cycle::SyncTransportCycleStatus::Failure {
             return None;
@@ -1041,6 +1114,7 @@ fn sync_progress_diagnostics(input: SyncProgressInput<'_>) -> SyncProgressDiagno
     });
     let has_attention = failed_inbound > 0
         || input.pending_conflicts > 0
+        || dormant_failure.is_some()
         || matches!(
             last_failure_kind,
             Some(crate::sync_peer_directory::SyncTransportFailureKind::Internal)
@@ -1097,6 +1171,8 @@ fn sync_progress_diagnostics(input: SyncProgressInput<'_>) -> SyncProgressDiagno
         dormant_inbound,
         failed_inbound,
         pending_conflicts: input.pending_conflicts,
+        dormant_last_error,
+        dormant_failure,
         last_cycle_status: input
             .transport
             .last_cycle
@@ -1989,6 +2065,11 @@ async fn disable_sync_impl(state: &AppState, publish_self_removal: bool) -> Resu
         // Leaving/removing drops the sync network entirely; a finalization
         // marker would otherwise outlive the membership it describes.
         control_store.remove_pairing_finalization(),
+        // The rebuildable state under `sync/` belonged to the membership that
+        // just ended. Dropping the owner stamp makes a later re-join (including
+        // one that reuses the same Device identity) treat it as foreign residue
+        // and rebuild it instead of replaying a previous membership's inbox.
+        control_store.remove_state_owner(),
     ] {
         if let Err(error) = cleanup {
             tracing::warn!(error = %error, "[sync] failed to remove epoch state while disabling");

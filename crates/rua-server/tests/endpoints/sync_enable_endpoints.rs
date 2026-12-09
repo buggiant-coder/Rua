@@ -3194,3 +3194,504 @@ async fn leave_keeps_local_sync_when_the_removal_fact_cannot_be_published() {
         "a failed leave must keep the local Device List untouched"
     );
 }
+
+// ---------------------------------------------------------------------------
+// Re-join with a new identity must rebuild a previous membership's state
+// ---------------------------------------------------------------------------
+
+fn rejoin_device_entry(device: &DeviceIdentity) -> DeviceEntry {
+    DeviceEntry {
+        device_id: device.device_id_short(),
+        public_key: *device.public_key().as_bytes(),
+        label: "test".to_string(),
+        friendly_name: hex::encode(device.device_id_short()),
+        added_at_ms: 1,
+        last_seen_ms: 1,
+        direct_addrs: Vec::new(),
+    }
+}
+
+/// Wait for the spawned post-pairing finalization to finish (marker removed
+/// and the new SyncNode installed). Panics with the durable failure reason.
+async fn wait_for_rejoin_finalization(
+    state: &AppState,
+    store: &rua_sync::control_store::SyncControlStore,
+) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    loop {
+        let marker = store
+            .read_pairing_finalization()
+            .expect("read pairing finalization marker");
+        match &marker {
+            Some(marker)
+                if marker.state == rua_sync::control_store::PairingFinalizationState::Failed =>
+            {
+                panic!(
+                    "join finalization failed in {:?}: {:?}",
+                    marker.last_phase, marker.last_error
+                );
+            }
+            None if state.sync_node.lock().await.is_some() => return,
+            _ => {}
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "join finalization never finished"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+/// feat-24: A + B network, C joins as old identity, leaves, is removed on A and
+/// re-added with a brand new identity. The re-join must rebuild C's blob store /
+/// iroh-docs replica / inbox instead of layering the old membership's residue
+/// onto the new identity, then converge again (Device List complete, content
+/// applied, no permanent dormant).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn rejoin_with_new_identity_rebuilds_foreign_sync_state_and_converges() {
+    use rua_server::endpoints::pairing::handle_pairing_outcome;
+    use rua_sync::network_epoch::EpochAdoption;
+    use rua_sync::pairing_orchestrator::{
+        accept_epoch_grant, authorize_member_join, persist_epoch_state, PairingOutcome,
+    };
+
+    // --- Owner Device A seeds the real network with B and old C. ----------
+    let a_root = TempDir::new().expect("owner tempdir");
+    std::fs::create_dir_all(a_root.path().join("agents/default")).expect("owner dir");
+    let device_a = DeviceIdentity::generate_or_load(a_root.path()).expect("owner identity");
+    let device_b = DeviceIdentity::generate();
+    let old_c = DeviceIdentity::generate();
+    sync_network::seed_sync_network_with_pairing(
+        a_root.path(),
+        &device_a,
+        &[&device_b],
+        TEST_GROUP_PASSWORD,
+    );
+    let a_sync = a_root.path().join("sync");
+    let a_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&a_sync);
+
+    let old_c_entry = rejoin_device_entry(&old_c);
+    let old_c_join = authorize_member_join(
+        &a_sync,
+        &device_a,
+        TEST_GROUP_PASSWORD,
+        &old_c_entry,
+        *old_c.x25519_public_key().as_bytes(),
+    )
+    .expect("old C joins the network");
+    persist_epoch_state(&a_sync, &old_c_join).expect("persist old C epoch");
+
+    let group = a_store
+        .read_device_group()
+        .expect("read device group")
+        .expect("device group");
+    let network_secret = rua_sync::identity::NetworkSecret::load(&a_sync)
+        .expect("load network secret")
+        .expect("network secret");
+    let chain_before = a_store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+    let device_list_before = DeviceList {
+        devices: vec![
+            rejoin_device_entry(&device_a),
+            rejoin_device_entry(&device_b),
+            old_c_entry.clone(),
+        ],
+        ..Default::default()
+    };
+
+    // --- C starts clean, then joins A's network as old C. ------------------
+    let c_root = TempDir::new().expect("joiner tempdir");
+    std::fs::create_dir_all(c_root.path().join("agents/default")).expect("joiner dir");
+    std::fs::write(
+        c_root.path().join("device_identity.json"),
+        serde_json::to_vec_pretty(&old_c).expect("old identity json"),
+    )
+    .expect("write old identity");
+    let c_sync = c_root.path().join("sync");
+    let c_store = rua_sync::control_store::SyncControlStore::from_sync_dir(&c_sync);
+    c_store.write_enabled(true).expect("enable sync");
+    network_secret.save(&c_sync).expect("save network secret");
+    c_store.write_device_group(&group).expect("write group");
+    c_store
+        .write_device_list(&device_list_before)
+        .expect("write device list");
+    let old_c_epoch =
+        accept_epoch_grant(&old_c, chain_before.manifests.clone(), None).expect("old C grant");
+    c_store
+        .write_epoch_chain(&old_c_epoch.chain)
+        .expect("write old C chain");
+    c_store
+        .write_content_key_ring(&old_c_epoch.ring)
+        .expect("write old C ring");
+
+    let state =
+        AppState::from_tempdir(c_root.path().to_path_buf(), rua_server::ServerProfile::Test);
+    let app = Router::new()
+        .nest("/api", sync_router())
+        .with_state(state.clone());
+
+    handle_pairing_outcome(
+        &state,
+        PairingOutcome::Joined {
+            network_secret: Box::new(rua_sync::identity::NetworkSecret::from_bytes(
+                &network_secret.to_bytes(),
+            )),
+            device_list: device_list_before.clone(),
+            device_group: Some(group.clone()),
+        },
+        &c_sync,
+    )
+    .await
+    .expect("old C joins");
+    wait_for_rejoin_finalization(&state, &c_store).await;
+
+    let owner = c_store
+        .read_state_owner()
+        .expect("read state owner")
+        .expect("join writes the state owner");
+    assert_eq!(owner.device_id_short, hex::encode(old_c.device_id_short()));
+    assert_eq!(
+        owner.namespace_fingerprint,
+        rua_sync::control_store::SyncStateOwner::namespace_fingerprint(&network_secret)
+    );
+    assert!(
+        c_sync.join("blobs").exists(),
+        "the first join binds a blob store"
+    );
+
+    // --- Old C accumulates domain data and a permanently dormant inbox. ---
+    std::fs::create_dir_all(c_root.path().join("prompt_library")).expect("domain dir");
+    std::fs::write(
+        c_root.path().join("prompt_library/kept.md"),
+        "business data survives a re-join",
+    )
+    .expect("write domain data");
+    state.sync_runtime.shutdown_unavailable().await;
+    let stale_author = iroh_docs::AuthorId::from(&[7u8; 32]);
+    state
+        .inbound_inbox
+        .record_remote_insert(
+            stale_author,
+            b"rejoin-stale",
+            iroh_blobs::Hash::new(b"rejoin-stale"),
+        )
+        .expect("record stale inbound");
+    for _ in 0..3 {
+        state
+            .inbound_inbox
+            .mark_retryable_limited(
+                stale_author,
+                b"rejoin-stale",
+                "v4 source content unavailable: replica log content is incomplete; \
+                 active blob download failed: store: download replica log blob abc: \
+                 timed out after 30s; local status not_found -> not_found",
+                0,
+                3,
+                rua_sync::inbound_inbox::RetryExhaustion::Dormant,
+            )
+            .expect("mark stale inbound dormant");
+    }
+
+    let diagnostics = json_body(request_empty(&app, "GET", "/api/sync/diagnostics").await).await;
+    assert_eq!(
+        diagnostics["progress"]["state"], "needs_attention",
+        "an unreadable replica blob must not look like plain waiting-for-content: {diagnostics}"
+    );
+    assert_eq!(diagnostics["progress"]["dormant_inbound"], 1);
+    assert_eq!(
+        diagnostics["progress"]["dormant_failure"], "unreadable_content",
+        "{diagnostics}"
+    );
+    assert!(
+        diagnostics["progress"]["dormant_last_error"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("replica log blob"),
+        "dormant diagnostics must carry the concrete last_error: {diagnostics}"
+    );
+
+    // --- Old C leaves; A removes it and re-adds C with a new identity. ----
+    rua_server::endpoints::sync::disable_sync_without_self_removal(&state)
+        .await
+        .expect("old C leaves the group");
+    assert!(
+        c_store.read_state_owner().expect("read owner").is_none(),
+        "leaving drops the owner stamp so a later join cannot trust the old state"
+    );
+    assert!(
+        c_sync.join("blobs").exists(),
+        "leaving keeps the old blob store as residue"
+    );
+    assert_eq!(
+        std::fs::read_to_string(c_root.path().join("prompt_library/kept.md"))
+            .expect("domain data must survive leaving"),
+        "business data survives a re-join"
+    );
+
+    let new_c = DeviceIdentity::generate();
+    std::fs::remove_file(c_root.path().join("device_identity.json")).expect("drop old identity");
+    std::fs::write(
+        c_root.path().join("device_identity.json"),
+        serde_json::to_vec_pretty(&new_c).expect("new identity json"),
+    )
+    .expect("write new identity");
+
+    let chain = a_store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+    let ring = a_store
+        .read_content_key_ring()
+        .expect("read ring")
+        .expect("ring");
+    let leaving = rua_sync::network_reset::plan_leave_group(
+        &chain,
+        &ring,
+        &old_c,
+        &group,
+        TEST_GROUP_PASSWORD,
+    )
+    .expect("plan old C removal");
+    let EpochAdoption::Adopted {
+        chain: chain_after_leave,
+        ring: ring_after_leave,
+    } = rua_sync::network_epoch::adopt_epoch_state(
+        &device_a,
+        leaving.chain.manifests.clone(),
+        Some(&chain),
+        Some(&ring),
+    )
+    .expect("A adopts the epoch without old C")
+    else {
+        panic!("A must stay a member after old C leaves");
+    };
+    a_store
+        .write_epoch_chain(&chain_after_leave)
+        .expect("persist leave chain");
+    a_store
+        .write_content_key_ring(&ring_after_leave)
+        .expect("persist leave ring");
+
+    let new_c_entry = rejoin_device_entry(&new_c);
+    let new_c_join = authorize_member_join(
+        &a_sync,
+        &device_a,
+        TEST_GROUP_PASSWORD,
+        &new_c_entry,
+        *new_c.x25519_public_key().as_bytes(),
+    )
+    .expect("new C joins the network");
+    persist_epoch_state(&a_sync, &new_c_join).expect("persist new C epoch");
+    let final_chain = a_store
+        .read_epoch_chain()
+        .expect("read chain")
+        .expect("chain");
+
+    // B is reachable for the convergence check. Bind it before the join so the
+    // Device List the join adopts already carries its direct address.
+    let b_dir = TempDir::new().expect("peer tempdir");
+    let b_sync = b_dir.path().join("sync");
+    let mut device_list_after = DeviceList {
+        devices: vec![
+            rejoin_device_entry(&device_a),
+            rejoin_device_entry(&device_b),
+            new_c_entry.clone(),
+        ],
+        ..Default::default()
+    };
+    sync_network::share_network_state_with_peer(
+        a_root.path(),
+        &b_sync,
+        &device_b,
+        &device_list_after,
+    );
+    let b_node = rua_sync::endpoint::SyncNode::bind(
+        &b_sync,
+        network_secret.namespace_secret(),
+        &device_b,
+        None,
+    )
+    .await
+    .expect("bind peer B");
+    let b_addr = local_endpoint_addr(&b_node);
+    if let Some(entry) = device_list_after
+        .devices
+        .iter_mut()
+        .find(|entry| entry.device_id == device_b.device_id_short())
+    {
+        entry.direct_addrs = b_addr.ip_addrs().map(ToString::to_string).collect();
+    }
+
+    // --- New C rejoins: the previous membership's state must be rebuilt. ---
+    let fresh_epoch =
+        accept_epoch_grant(&new_c, final_chain.manifests.clone(), None).expect("new C grant");
+    c_store
+        .write_epoch_chain(&fresh_epoch.chain)
+        .expect("write new C chain");
+    c_store
+        .write_content_key_ring(&fresh_epoch.ring)
+        .expect("write new C ring");
+    c_store
+        .write_device_list(&device_list_after)
+        .expect("write new device list");
+    network_secret.save(&c_sync).expect("save network secret");
+    c_store.write_enabled(true).expect("re-enable sync");
+    state
+        .sync_enabled
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    // `POST /sync/enable` reopens the stores it closed while disabled. Model
+    // that here so the re-join starts from the real "enabled, stores open,
+    // previous membership's files still on disk" state.
+    state
+        .sidecar_store
+        .reopen()
+        .and_then(|()| state.inbound_inbox.reopen())
+        .expect("reopen sync stores when re-enabling");
+
+    handle_pairing_outcome(
+        &state,
+        PairingOutcome::Joined {
+            network_secret: Box::new(rua_sync::identity::NetworkSecret::from_bytes(
+                &network_secret.to_bytes(),
+            )),
+            device_list: device_list_after.clone(),
+            device_group: Some(group.clone()),
+        },
+        &c_sync,
+    )
+    .await
+    .expect("new C rejoins and rebuilds foreign state");
+    wait_for_rejoin_finalization(&state, &c_store).await;
+
+    let owner = c_store
+        .read_state_owner()
+        .expect("read state owner")
+        .expect("re-join writes the new owner");
+    assert_eq!(
+        owner.device_id_short,
+        hex::encode(new_c.device_id_short()),
+        "the owner stamp follows the re-joined identity"
+    );
+
+    let inbox = state
+        .inbound_inbox
+        .diagnostics(20)
+        .expect("inbox diagnostics");
+    assert_eq!(
+        inbox.counts.dormant, 0,
+        "the previous membership's dormant inbound rows must be rebuilt away"
+    );
+    assert_eq!(inbox.counts.failed, 0);
+    assert_eq!(
+        state
+            .sidecar_store
+            .diagnostics()
+            .expect("sidecar diagnostics")
+            .applied_ops_total,
+        0,
+        "the previous membership's applied-op cursors must be rebuilt away"
+    );
+    assert_eq!(
+        state
+            .sidecar_store
+            .bound_network_namespace()
+            .expect("network binding"),
+        Some(*network_secret.namespace_id().as_bytes()),
+        "the rebuilt store is bound to the new membership's namespace"
+    );
+    assert_eq!(
+        read_device_list(c_root.path()).devices.len(),
+        3,
+        "the re-joined Device List converges to every current member"
+    );
+    assert!(
+        c_sync.join("blobs").exists() && c_sync.join("iroh-docs").exists(),
+        "finalization recreates the blob store and replica for the new identity"
+    );
+    assert_eq!(
+        std::fs::read_to_string(c_root.path().join("prompt_library/kept.md"))
+            .expect("business data must survive the rebuild"),
+        "business data survives a re-join"
+    );
+
+    // --- Content from B converges back into the re-joined Device. ---------
+    let b_log = rua_sync::opaque_replica_log::OpaqueReplicaLog::new(
+        b_node.doc().clone(),
+        device_b.to_iroh_author(),
+        b_node.sync_key().clone(),
+        b_node.blobs_store().clone(),
+    );
+    let b_change = rua_sync::prompt_adapter::PromptLibrarySyncAdapter::upsert_change(
+        "rejoin-op",
+        "rejoin.md",
+        "content syncs after rejoin",
+        hex::encode(device_b.device_id_short()),
+        rua_sync::hlc::HlcTimestamp {
+            wall_ms: 42,
+            counter: 0,
+            device_id: device_b.device_id_short(),
+        },
+    );
+    b_log
+        .append_change(&b_change)
+        .await
+        .expect("append prompt from B");
+    {
+        let guard = state.sync_node.lock().await;
+        guard
+            .as_ref()
+            .expect("re-joined sync node")
+            .register_peer(b_addr)
+            .await
+            .expect("register peer B");
+    }
+
+    // The cycle gate is process-global and other tests in this binary run
+    // their own cycles, so a queue timeout here is contention, not a failure.
+    let sync_deadline = std::time::Instant::now() + Duration::from_secs(120);
+    loop {
+        match rua_server::sync_cycle::run_sync_cycle_to_device_id(
+            &state.sync_node,
+            &c_sync,
+            &hex::encode(device_b.device_id_short()),
+        )
+        .await
+        {
+            Ok(_) => break,
+            Err(error)
+                if error.contains("sync_cycle_queue_timeout")
+                    && std::time::Instant::now() < sync_deadline =>
+            {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            Err(error) => panic!("sync with peer B failed: {error}"),
+        }
+    }
+    state
+        .repair_scan_and_drain_sync_inbox()
+        .await
+        .expect("apply inbound content from B");
+
+    assert_eq!(
+        std::fs::read_to_string(c_root.path().join("prompt_library/rejoin.md"))
+            .expect("content from the network must sync back"),
+        "content syncs after rejoin"
+    );
+    let diagnostics = json_body(request_empty(&app, "GET", "/api/sync/diagnostics").await).await;
+    assert!(
+        diagnostics["merge"]["applied_ops_total"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0,
+        "the re-joined Device must apply inbound ops again: {diagnostics}"
+    );
+    assert_eq!(
+        diagnostics["progress"]["dormant_inbound"], 0,
+        "{diagnostics}"
+    );
+
+    b_node.shutdown().await;
+    state.clear_sync_node().await;
+}

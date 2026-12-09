@@ -386,6 +386,42 @@ async fn clear_sync_node_parts(
     device_network_availability.mark_suspended();
 }
 
+/// Remove the sync artifacts that are only valid for one membership identity.
+///
+/// Every path here is rebuildable from the network; business data never lives
+/// under `sync/`.
+fn remove_rebuildable_sync_state(sync_dir: &std::path::Path) -> Result<(), String> {
+    for dir in ["blobs", "iroh-docs", "snapshots", "pending_ops"] {
+        let path = sync_dir.join(dir);
+        if path.exists() {
+            std::fs::remove_dir_all(&path)
+                .map_err(|error| format!("remove {}: {error}", path.display()))?;
+        }
+    }
+
+    let entries = match std::fs::read_dir(sync_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(format!("read {}: {error}", sync_dir.display())),
+    };
+    for entry in entries {
+        let entry = entry.map_err(|error| format!("read {}: {error}", sync_dir.display()))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        let is_sqlite = name.starts_with("sync-state.sqlite");
+        let is_peer_projection = name == "peer_health.json" || name == "transport_stats.json";
+        if !is_sqlite && !is_peer_projection {
+            continue;
+        }
+        let path = entry.path();
+        std::fs::remove_file(&path)
+            .map_err(|error| format!("remove {}: {error}", path.display()))?;
+    }
+    Ok(())
+}
+
 /// Executor for `EpochRebindRequest`s raised by the detached history worker.
 ///
 /// It holds the strong `AppState` (so the worker can keep only a Weak sender)
@@ -2848,6 +2884,55 @@ impl AppState {
             &self.sync_transfer_session_manager,
         )
         .await;
+    }
+
+    /// Rebuild the rebuildable half of the local sync state.
+    ///
+    /// Membership facts (`network_secret.key`, `network_epochs.json`,
+    /// `content_keys.json`, `device_group.json`, `device_list.json`) and all
+    /// domain data are left untouched. Only the state that is valid for exactly
+    /// one membership identity is dropped: the blob store, the iroh-docs
+    /// replica, the inbox/cursors/repair database, merge snapshots, pending
+    /// emissions and the peer-health projections.
+    ///
+    /// Callers run this before the post-join finalization, while no SyncNode
+    /// for the new identity owns these files yet. The stores are always
+    /// reopened, so a cleanup failure leaves a retryable error behind instead
+    /// of a process holding closed sync stores.
+    pub async fn rebuild_sync_state_for_new_membership(&self) -> Result<(), String> {
+        let sync_dir = self.rua_root.join("sync");
+
+        // Stop every producer before the store handles are released. The old
+        // SyncNode must be dropped before the blob store directory can be
+        // removed, and `clear_sync_node` takes the apply fence internally, so
+        // it has to run before we hold the fence for the file swap.
+        self.sync_runtime.shutdown_unavailable().await;
+        self.clear_sync_node().await;
+        *self.sync_key_cell.write().unwrap() = None;
+
+        let _apply_guard = self.inbound_apply_lock.lock().await;
+
+        if let Err(error) = self
+            .sidecar_store
+            .close()
+            .and_then(|()| self.inbound_inbox.close())
+        {
+            let _ = self.sidecar_store.reopen();
+            let _ = self.inbound_inbox.reopen();
+            return Err(format!("close sync state before rebuild: {error}"));
+        }
+
+        let cleanup = remove_rebuildable_sync_state(&sync_dir);
+
+        // Reopen regardless of the cleanup result: the rest of the process must
+        // not keep operating on closed stores. A failed cleanup is safe to
+        // retry because the ownership stamp is only written after it.
+        let reopened = self
+            .sidecar_store
+            .reopen()
+            .and_then(|()| self.inbound_inbox.reopen());
+        cleanup?;
+        reopened.map_err(|error| format!("reopen sync state after rebuild: {error}"))
     }
 
     pub async fn suspend_device_network_runtime(&self) {
