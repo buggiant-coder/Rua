@@ -129,9 +129,12 @@ npm run dev
 这个开发入口关闭认证，仅供本机使用。模型可在界面配置，也可执行
 `cargo run -p rua-cli -- setup-env`。
 
-桌面打包使用对应原生平台上的 [build-desktop.sh](scripts/ci/build-desktop.sh)，
+本地桌面构建使用 [build-desktop.sh](scripts/build-desktop.sh)，在仓库根目录产出签名的
+`Rua-<arch>.dmg`；[install-desktop.sh](scripts/install-desktop.sh) 一步完成构建与安装。
 签名要求见[发布签名说明](docs/release-signing.md)。
-Android 打包见 [Android 构建说明](docs/android-packaging.md)。
+本地 Android 构建使用 [build-mobile.sh](scripts/build-mobile.sh) 产出根目录
+`Rua-arm64.apk`，[install-mobile-prod.sh](scripts/install-mobile-prod.sh) 负责构建并安装到设备；
+详见 [Android 构建说明](docs/android-packaging.md)。
 
 ## 参与贡献
 
