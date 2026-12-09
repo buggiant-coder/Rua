@@ -78,7 +78,7 @@ internal object RuntimeUpdate {
         context: Context,
         cancelled: () -> Boolean = { false },
         onPhase: (String) -> Unit = {},
-        download: (Context) -> Unit,
+        download: (Context) -> List<LinuxRuntimeInstaller.PackageSourceCandidate>,
     ) {
         Lease(context).use {
             recoverLocked(context)
@@ -109,30 +109,25 @@ internal object RuntimeUpdate {
                 RuntimeTree.copy(File(runtime, "debian"), File(staging, "runtime/debian"), cancelled, File(runtime, "debian"), hidden)
                 RuntimeTree.copy(File(context.filesDir, "guest-home"), File(staging, "guest-home"), cancelled, File(context.filesDir, "guest-home"), emptySet())
                 phase("copied")
-                download(candidate)
+                val packageSources = download(candidate)
                 val manifest = LinuxRuntimeInstaller.manifest(candidate)
                 manifest.artifacts.forEach { artifact ->
                     if (cancelled()) throw CancellationException("已取消环境更新")
                     check(LinuxRuntimeInstaller.validCached(File(LinuxRuntimeInstaller.cache(candidate), artifact.sha256), artifact)) { "更新材料校验失败：${artifact.file}" }
                 }
                 val inputs = File(staging, "update-inputs").apply { mkdirs() }
-                for (name in listOf("update-runtime.py", "runtime-manifest.json"))
-                    LinuxRuntimeInstaller.atomicText(File(inputs, name), context.assets.open(name).bufferedReader().use { it.readText() })
+                LinuxRuntimeInstaller.stageInstallerInputs(candidate, manifest, inputs, packageSources)
                 val root = File(staging, "runtime/debian")
                 phase("updating")
                 LinuxRuntimeInstaller.guest(candidate, root, inputs, cancelled,
-                    listOf("/usr/bin/python3", "/run/rua-install/update-runtime.py"),
-                    extraBinds = listOf(LinuxRuntimeInstaller.cache(context).path to "/run/rua-cache"), timeoutMinutes = 20)
+                    listOf("/bin/bash", "/run/rua-install/install-runtime.sh", "--mode", "update",
+                        "--debian", manifest.debian, "--python", manifest.python),
+                    timeoutMinutes = 20)
                 RuntimeToolchains.installCached(candidate, replaceManaged = true, cancelled = cancelled)
                 check(RuntimeToolchains.ready(candidate) && RuntimeToolchains.compatible(candidate)) { "更新后的工具版本不兼容" }
                 LinuxRuntimeInstaller.atomicText(File(root, ".rua-runtime-ready"), manifest.id + "\n")
                 LinuxRuntimeInstaller.atomicText(File(root, ".rua-update-id"), id)
                 LinuxRuntimeInstaller.atomicText(File(staging, "guest-home/.rua-update-id"), id)
-                val cacheMount = File(root, "run/rua-cache")
-                if (cacheMount.exists() && Os.lstat(cacheMount.path).st_mode and 0x1ff == 0) {
-                    check(cacheMount.delete()) { "更新材料挂载点含未知数据" }
-                    NativePayload.syncDirectory(cacheMount.parentFile!!)
-                }
                 RuntimeTree.sync(root)
                 RuntimeTree.sync(File(staging, "guest-home"))
                 phase("verified")

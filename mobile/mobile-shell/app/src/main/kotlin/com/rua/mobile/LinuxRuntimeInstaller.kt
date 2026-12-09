@@ -17,17 +17,44 @@ import java.util.zip.ZipInputStream
 /** One installation transaction shared by offline import and online preparation. */
 internal object LinuxRuntimeInstaller {
     data class Artifact(val file: String, val size: Long, val sha256: String)
-    data class Manifest(val id: String, val requiredFreeBytes: Long, val rootfs: Artifact, val packages: List<Artifact>, val toolchains: List<Artifact>) {
-        val artifacts get() = listOf(rootfs) + packages + toolchains
+
+    /** One candidate sources.list: ordered Debian archive bases plus a diagnostic label. */
+    data class PackageSourceCandidate(val label: String, val lines: List<String>)
+
+    data class Manifest(
+        val id: String,
+        val suite: String,
+        val requiredFreeBytes: Long,
+        val debian: String,
+        val python: String,
+        val rootfs: Artifact,
+        val caBundle: Artifact,
+        val packageSeeds: List<String>,
+        val versionFloor: Map<String, String>,
+        val packageSources: Map<String, List<String>>,
+        val toolchains: List<Artifact>,
+    ) {
+        /** Downloadable materials. Debian packages are resolved from signed indexes at install time. */
+        val artifacts get() = listOf(rootfs) + toolchains
     }
+
+    private val packageName = Regex("[a-z0-9][a-z0-9+.-]*")
+    private val dpkgVersion = Regex("[0-9][A-Za-z0-9.+~:-]*")
+    private val httpsBase = Regex("https://[^\\s]+/")
 
     @Volatile var status = "正在检查 Debian 工具环境"
         private set
 
     fun manifest(context: Context): Manifest {
-        val json = context.assets.open("runtime-manifest.json").bufferedReader().use { JSONObject(it.readText()) }
-        require(json.getInt("schema") == 1 && json.getString("architecture") == "arm64")
         require(android.os.Build.SUPPORTED_ABIS.contains("arm64-v8a")) { "此环境需要 ARM64 设备" }
+        val json = context.assets.open("runtime-manifest.json").bufferedReader().use { JSONObject(it.readText()) }
+        return parseManifest(json)
+    }
+
+    /** Schema 2: the APK pins the rootfs, CA bundle, seeds, and floors, never .deb filenames. */
+    internal fun parseManifest(json: JSONObject): Manifest {
+        require(json.getInt("schema") == 2) { "运行环境清单版本不受支持" }
+        require(json.getString("architecture") == "arm64") { "运行环境清单架构不符" }
         fun artifact(value: JSONObject): Artifact {
             val file = value.getString("file")
             require(file.matches(Regex("[a-zA-Z0-9_.+%~-]+")) && file != "." && file != "..")
@@ -35,13 +62,45 @@ internal object LinuxRuntimeInstaller {
             require(sha.matches(Regex("[a-f0-9]{64}")))
             return Artifact(file, value.getLong("size").also { require(it > 0) }, sha)
         }
-        val packages = json.getJSONArray("packages")
+        val seeds = json.getJSONArray("packageSeeds")
+        val floors = json.getJSONObject("versionFloor")
+        val sources = json.getJSONObject("packageSources")
         val toolchains = json.getJSONArray("toolchains")
-        return Manifest(json.getString("id"), json.getLong("requiredFreeBytes"), artifact(json.getJSONObject("rootfs")),
-            (0 until packages.length()).map { artifact(packages.getJSONObject(it)) },
-            (0 until toolchains.length()).map { artifact(toolchains.getJSONObject(it)) }).also {
-            require(it.id.matches(Regex("[a-zA-Z0-9_.-]+")))
-            require(it.artifacts.map { a -> a.file }.distinct().size == it.artifacts.size)
+        val compatibility = json.getJSONObject("compatibility")
+        val caBundle = artifact(json.getJSONObject("caBundle"))
+        val id = json.getString("id")
+        require(id.matches(Regex("[a-zA-Z0-9_.-]+")))
+        val seedNames = (0 until seeds.length()).map { seeds.getString(it) }
+        require(seedNames.isNotEmpty() && seedNames.all { it.matches(packageName) } && seedNames.distinct().size == seedNames.size) {
+            "运行环境包种子不合法"
+        }
+        val floorValues = floors.keys().asSequence().associateWith { name ->
+            floors.getString(name).also { require(name.matches(packageName) && it.matches(dpkgVersion)) { "运行环境版本下限不合法：$name" } }
+        }
+        require(floorValues.isNotEmpty())
+        val archives = listOf("debian", "security").associateWith { archive ->
+            val values = sources.getJSONArray(archive)
+            require(values.length() > 0)
+            (0 until values.length()).map { index ->
+                values.getString(index).also { require(it.matches(httpsBase)) { "安装源必须使用 HTTPS：$it" } }
+            }
+        }
+        val all = (0 until toolchains.length()).map { artifact(toolchains.getJSONObject(it)) }
+        return Manifest(
+            id = id,
+            suite = json.getString("suite").also { require(it.matches(Regex("[a-z][a-z0-9-]*"))) },
+            requiredFreeBytes = json.getLong("requiredFreeBytes").also { require(it > 0) },
+            debian = compatibility.getString("debian").also { require(it.matches(Regex("[0-9]+"))) },
+            python = compatibility.getString("python").also { require(it.matches(Regex("[0-9]+\\.[0-9]+"))) },
+            rootfs = artifact(json.getJSONObject("rootfs")),
+            caBundle = caBundle,
+            packageSeeds = seedNames,
+            versionFloor = floorValues,
+            packageSources = archives,
+            toolchains = all,
+        ).also { manifest ->
+            val files = (manifest.artifacts + manifest.caBundle).map { it.file }
+            require(files.distinct().size == files.size) { "运行环境材料重名" }
         }
     }
 
@@ -49,7 +108,24 @@ internal object LinuxRuntimeInstaller {
 
     fun describe(context: Context): String {
         val manifest = manifest(context)
-        return "Debian ARM64、Python、Node/npm 及其依赖\n下载材料约 ${manifest.artifacts.sumOf { it.size } / 1_000_000} MB\n安装前需 ${manifest.requiredFreeBytes / 1_000_000} MB 可用空间。已有用户数据会保留。"
+        return "Debian ARM64、Python、Node/npm 及其依赖\n下载材料约 ${manifest.artifacts.sumOf { it.size } / 1_000_000} MB，Debian 软件包按需下载\n安装前需 ${manifest.requiredFreeBytes / 1_000_000} MB 可用空间。已有用户数据会保留。"
+    }
+
+    /** Publish every guest input for install-runtime.sh into one directory bound at /run/rua-install. */
+    internal fun stageInstallerInputs(context: Context, manifest: Manifest, destination: File, sources: List<PackageSourceCandidate>) {
+        destination.mkdirs()
+        context.assets.open(manifest.caBundle.file).use { verifiedCopy(it, File(destination, manifest.caBundle.file), manifest.caBundle) }
+        context.assets.open("runtime-manifest.json").bufferedReader().use { atomicText(File(destination, "runtime-manifest.json"), it.readText()) }
+        context.assets.open("install-runtime.sh").bufferedReader().use { atomicText(File(destination, "install-runtime.sh"), it.readText()) }
+        atomicText(File(destination, "package-seeds.txt"), manifest.packageSeeds.joinToString("\n", postfix = "\n"))
+        atomicText(File(destination, "version-floor.txt"),
+            manifest.versionFloor.entries.joinToString("\n") { "${it.key} ${it.value}" } + "\n")
+        require(sources.isNotEmpty()) { "缺少 Debian 安装源" }
+        sources.forEachIndexed { index, candidate ->
+            require(candidate.lines.isNotEmpty())
+            atomicText(File(destination, "sources-${index + 1}.list"),
+                "# " + candidate.label + "\n" + candidate.lines.joinToString("\n", postfix = "\n"))
+        }
     }
 
     /** The ZIP is only a transport envelope: every member must match the APK's trusted manifest. */
@@ -152,15 +228,15 @@ internal object LinuxRuntimeInstaller {
         manifest: Manifest = manifest(context),
         cancelled: () -> Boolean = { false },
         onPhase: (String) -> Unit = {},
+        packageSources: List<PackageSourceCandidate> = emptyList(),
     ) {
         recover(context)
         if (ready(context)) return
         checkCancelled(cancelled)
         val runtime = File(context.filesDir, "runtime").apply { mkdirs() }
         check(runtime.usableSpace >= manifest.requiredFreeBytes) { "存储空间不足：需要 ${manifest.requiredFreeBytes / 1_000_000} MB 可用空间" }
-        (listOf(manifest.rootfs) + manifest.packages).forEach { artifact ->
-            checkCancelled(cancelled)
-            check(validCached(File(cache(context), artifact.sha256), artifact)) { "缺失或损坏的材料：${artifact.file}" }
+        check(validCached(File(cache(context), manifest.rootfs.sha256), manifest.rootfs)) {
+            "缺失或损坏的材料：${manifest.rootfs.file}"
         }
         val destination = File(runtime, "debian")
         check(!destination.exists()) { "已有未确认环境，保留原目录；请先完成环境恢复" }
@@ -185,16 +261,15 @@ internal object LinuxRuntimeInstaller {
             atomicText(File(staging, "etc/resolv.conf"), dns.joinToString("") { "nameserver $it\n" })
             atomicText(File(staging, "usr/sbin/policy-rc.d"), "#!/bin/sh\nexit 101\n")
             Os.chmod(File(staging, "usr/sbin/policy-rc.d").path, 0x1ed)
-            val packages = File(runtime, "install-packages").apply { mkdirs() }
-            for (artifact in manifest.packages) {
-                checkCancelled(cancelled)
-                File(cache(context), artifact.sha256).inputStream().use { verifiedCopy(it, File(packages, artifact.file), artifact) }
-            }
-            check(manifest.packages.isNotEmpty()) { "清单缺少 Python 依赖" }
-            phase("configuring", "正在配置 Python")
-            guest(context, staging, packages, cancelled, listOf("/bin/bash", "-c", "dpkg --force-depends --unpack /run/rua-install/*.deb && dpkg --configure --pending"))
-            phase("probing", "正在验证工具环境")
-            guest(context, staging, packages, cancelled, listOf("/bin/bash", "-c", "set -eu; test -x /usr/bin/prlimit; test -z \"$(dpkg --audit)\"; python3 -c 'import ssl,sqlite3,venv; print(\"RUA_DEBIAN_PYTHON_READY\")'; python3 -m venv /tmp/rua-install-venv; /tmp/rua-install-venv/bin/python -c 'print(\"RUA_VENV_READY\")'; rm -rf /tmp/rua-install-venv"))
+            val packages = File(runtime, "install-packages")
+            if (packages.exists()) removeStaging(packages)
+            packages.mkdirs()
+            stageInstallerInputs(context, manifest, packages, packageSources)
+            phase("configuring", "正在从 Debian 签名索引安装软件包")
+            guest(context, staging, packages, cancelled,
+                listOf("/bin/bash", "/run/rua-install/install-runtime.sh", "--mode", "install",
+                    "--debian", manifest.debian, "--python", manifest.python),
+                timeoutMinutes = 20)
             atomicText(File(staging, ".rua-runtime-ready"), manifest.id + "\n")
             syncTree(staging)
             phase("before_activation", "正在激活工具环境")

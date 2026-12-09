@@ -187,13 +187,20 @@ def main():
     if assets.exists():
         shutil.rmtree(assets)
     assets.mkdir(parents=True, exist_ok=True)
-    atomic_bytes(assets / "runtime-manifest.json", (Path(__file__).resolve().parents[2] / "mobile/runtime/runtime-manifest.json").read_bytes())
     repo = Path(__file__).resolve().parents[2]
+    manifest_bytes = (repo / "mobile/runtime/runtime-manifest.json").read_bytes()
+    manifest = json.loads(manifest_bytes)
+    atomic_bytes(assets / "runtime-manifest.json", manifest_bytes)
     atomic_bytes(assets / "native-dependencies.json", (repo / "mobile/runtime/native-dependencies.json").read_bytes())
     for notice in (repo / "mobile/runtime/licenses").iterdir():
         if notice.is_file():
             atomic_bytes(assets / "licenses" / notice.name, notice.read_bytes())
-    atomic_bytes(assets / "update-runtime.py", (repo / "mobile/runtime/update-runtime.py").read_bytes())
+    bundle = manifest["caBundle"]
+    bundle_bytes = (repo / "mobile/runtime" / bundle["file"]).read_bytes()
+    if len(bundle_bytes) != bundle["size"] or hashlib.sha256(bundle_bytes).hexdigest() != bundle["sha256"]:
+        raise ValueError("CA bundle does not match the runtime manifest")
+    atomic_bytes(assets / bundle["file"], bundle_bytes)
+    atomic_bytes(assets / "install-runtime.sh", (repo / "mobile/runtime/install-runtime.sh").read_bytes())
     bridge = subprocess.run([
         str(repo / "console/node_modules/esbuild/bin/esbuild"),
         str(repo / "console/scripts/xterm-headless-bridge.mjs"),

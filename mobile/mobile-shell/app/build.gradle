@@ -136,7 +136,8 @@ tasks.register("stageNativePayload", Exec) {
     inputs.file(new File(repoRoot, "mobile/runtime/process-group.c"))
     inputs.file(new File(repoRoot, "mobile/runtime/runtime-gate.c"))
     inputs.file(new File(repoRoot, "mobile/runtime/runtime-manifest.json"))
-    inputs.file(new File(repoRoot, "mobile/runtime/update-runtime.py"))
+    inputs.file(new File(repoRoot, "mobile/runtime/install-runtime.sh"))
+    inputs.file(new File(repoRoot, "mobile/runtime/ca-certificates.crt"))
     outputs.dir(nativePayload)
     commandLine "python3", new File(repoRoot, "scripts/android/stage-native-payload.py"),
         "--binary", nativeBinary, "--console", consoleDist, "--out", nativePayload,
