@@ -313,6 +313,42 @@ mkdir -p "$out" && : > "$out/rua"
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("移除了已有软件包", failed.stderr)
 
+    def make_offline_zip(self, name, *, schema=2, omit=(), extra=None, pool=True):
+        path = self.root / name
+        bundle = {"schema": schema, "suite": "trixie", "securitySuite": "trixie-security",
+                  "created": "2026-12-01T00:00:00Z", "seeds": ["python3"]}
+        files = {"bundle.json": json.dumps(bundle).encode()}
+        for suite in ("trixie", "trixie-security"):
+            files[f"repo/dists/{suite}/InRelease"] = b"-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n"
+            files[f"repo/dists/{suite}/Release"] = b"Suite: trixie\n"
+            files[f"repo/dists/{suite}/main/binary-arm64/Packages.xz"] = b"\xfd7zXZ\x00fixture"
+            files[f"repo/dists/{suite}/main/binary-arm64/Release"] = b"Archive: trixie\n"
+        if pool:
+            files["repo/pool/main/p/python3/python3_3.13.5-1_arm64.deb"] = b"!<arch>\n"
+        for member in omit:
+            files.pop(member, None)
+        if extra:
+            files.update(extra)
+        with zipfile.ZipFile(path, "w") as archive:
+            for member, data in files.items():
+                archive.writestr(member, data)
+        return path
+
+    def test_offline_bundle_layout(self):
+        validate = runpy.run_path(str(ROOT / "scripts/android/prepare-runtime-offline.py"))["validate_bundle"]
+        validate(self.make_offline_zip("valid-offline.zip"))
+        cases = {
+            "missing-inrelease.zip": (dict(omit=("repo/dists/trixie/InRelease",)), "InRelease"),
+            "traversal.zip": (dict(extra={"repo/../escape": b"x"}), r"\.\."),
+            "unknown-member.zip": (dict(extra={"notes.txt": b"x"}), "unknown"),
+            "legacy-schema.zip": (dict(schema=1), "schema"),
+            "missing-bundle.zip": (dict(omit=("bundle.json",)), "bundle.json"),
+        }
+        for name, (kwargs, message) in cases.items():
+            with self.subTest(name=name):
+                with self.assertRaisesRegex(ValueError, message):
+                    validate(self.make_offline_zip(name, **kwargs))
+
     def test_download_manifests_pin_debian_and_minimal_native_dependencies(self):
         manifest = json.loads((ROOT / 'mobile/runtime/runtime-manifest.json').read_text())
         self.assertTrue(manifest['id'].startswith('debian-'))

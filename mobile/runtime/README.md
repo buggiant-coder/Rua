@@ -6,9 +6,11 @@ local Docker image build is required.
 
 ## Pinned materials
 
-`runtime-manifest.json` is the trust root shipped inside the APK. Every offline
-ZIP member and downloaded artifact must match its size and SHA-256. A mirror
-cannot supply its own trusted checksums. Architecture is ARM64, Debian trixie.
+`runtime-manifest.json` is the trust root shipped inside the APK. The rootfs,
+CA bundle and Node/uv toolchains are verified by size and SHA-256; Debian
+packages are trusted through Debian's own InRelease -> Packages -> .deb signature
+chain, never through a bundle-supplied checksum list. Architecture is ARM64,
+Debian trixie.
 
 The base is the official Debian 13.7 ARM64 image published on 2026-10-27 by
 [debuerreotype](https://github.com/debuerreotype/docker-debian-artifacts/tree/e36653f9967231373aeba7cff2102fd004ac4f4a/trixie).
@@ -16,14 +18,13 @@ The base is the official Debian 13.7 ARM64 image published on 2026-10-27 by
 manifest. The manifest digest pins the compressed rootfs layer digest recorded
 here. The installer uses the archive as files, not as a running container.
 
-The 64 Python/support `.deb` artifacts were resolved with Debian APT against the
-base's Debian archive keyring. APT verified the archive InRelease signatures and
-package indexes. Each package's complete version, architecture, archive path,
-size and SHA-256 is frozen in the APK manifest. These are upstream packages, not
-a private reconstructed rootfs. Runtime installation unpacks the complete local
-set with dpkg, then requires dependency configuration, an empty dpkg audit,
-Python SSL/SQLite imports and venv creation before activation. No repository
-access is needed to install imported materials.
+The manifest no longer pins individual `.deb` files. First install unpacks the
+rootfs, then runs `apt-get update` and `apt-get install` inside the guest against
+Debian's signed indexes, so package identity and dependency resolution remain
+Debian's contract. APT verifies the archive InRelease signatures with the
+keyring already present in the rootfs, then requires an empty dpkg audit, Python
+SSL/SQLite imports and venv creation before activation. Using upstream packages
+rather than a private reconstructed rootfs keeps that trust chain intact.
 
 `native-dependencies.json` separately pins three upstream Android packages from
 [Termux's package repository](https://packages.termux.dev/apt/termux-main/).
@@ -44,17 +45,39 @@ source materials; upstream archives alone are not the complete build inputs.
 
 ## Offline material preparation
 
-From the repository root:
+The offline ZIP is a signed APT index snapshot, not a list of APK-pinned `.deb`
+files. It must be built on a Debian/Ubuntu host or CI container with `apt-get`
+and `debian-archive-keyring`; macOS cannot resolve dependencies or assemble the
+snapshot. From the repository root:
 
 ```sh
-python3 scripts/android/prepare-runtime-offline.py
+python3 scripts/android/prepare-runtime-offline.py --out target/debian-runtime-offline.zip
 ```
 
-This fetches and verifies the public upstream inputs, then creates
-`target/debian-runtime-offline.zip`. `--cache` reuses verified downloads;
-`--out` chooses the resulting ZIP. Neither downloads nor the ZIP are embedded
-in the APK. The Android import action uses the same manifest and installation
-transaction as online preparation.
+The script uses a private apt root for `trixie` and `trixie-security`, resolves
+the manifest seeds for `arm64` with `apt-get install --print-uris
+--no-install-recommends`, downloads only the resolved `.deb` files, and stores:
+
+```text
+bundle.json
+repo/dists/trixie/{InRelease,Release}
+repo/dists/trixie/main/binary-arm64/{Packages.xz,Release}
+repo/dists/trixie-security/...
+repo/pool/**            only the resolved .deb files, original archive paths
+```
+
+The rootfs and Node/uv toolchains are included by default; `--without-rootfs`
+and `--without-toolchains` reuse verified device cache. `--cache` reuses verified
+downloads, `--seeds` overrides the manifest seeds, and `--keyring` selects the
+Debian keyring used for resolution.
+
+On the device, import extracts `repo/` into the app-private
+`runtime/downloads/offline-<sha256(bundle.json)>/` directory, rejects traversal,
+unknown members and oversized files, then installs with
+`file:///run/rua-install/repo/` as the APT base. Signature verification stays
+enabled through the rootfs keyring; only `Valid-Until` is disabled for the
+snapshot (`--offline`). The old manifest-pinned offline ZIP format is no longer
+compatible and must be regenerated.
 
 A manifest update must include refreshed dependency resolution, upstream trust
 evidence and device installation/probe acceptance. Do not edit hashes to make
@@ -72,19 +95,21 @@ available through the environment status strip.
 
 Debian's OCI manifest is fetched by its fixed digest from Docker Hub or DaoCloud,
 using anonymous, repository-scoped pull tokens. No Docker engine is used. Tokens
-are never forwarded to a cross-host blob redirect. Package candidates are Debian's
-CDN, TUNA, USTC and a dated Debian Snapshot fallback. Paths retain the pinned full
-version and architecture from the APK manifest.
+are never forwarded to a cross-host blob redirect. Package candidates are the
+ordered HTTPS bases in the APK manifest (Debian CDN, TUNA, USTC, Huawei Cloud,
+Aliyun). Package versions are whatever the signed index currently provides;
+they are not pinned paths.
 
-Each exact artifact is ranked independently by monotonic elapsed time for HTTPS
-HEAD metadata. HTTP failures and unexpected content lengths are excluded. This
-measures request latency, not sustained throughput. Missing files at an otherwise
-reachable host do not qualify. Metadata eligibility is not a trust decision:
-size and APK-pinned SHA-256 are checked over downloaded bytes before cache
-publication, and a bad download tries the next eligible mirror. There are at most
-three probe workers, an eight-second selection window, four-second connection/read
-timeouts and six redirects. Registry metadata preparation has its own eight-second
-window. Node independently ranks its official distribution endpoint and npmmirror endpoints; uv uses the pinned Astral release.
+Each rootfs/toolchain artifact is ranked independently by monotonic elapsed time
+for HTTPS HEAD metadata. HTTP failures and unexpected content lengths are
+excluded. This measures request latency, not sustained throughput. Missing files
+at an otherwise reachable host do not qualify. Metadata eligibility is not a
+trust decision: size and APK-pinned SHA-256 are checked over downloaded bytes
+before cache publication, and a bad download tries the next eligible mirror.
+There are at most three probe workers, an eight-second selection window,
+four-second connection/read timeouts and six redirects. Debian packages are
+instead verified through the archive's signed InRelease and Packages indexes.
+Registry metadata preparation has its own eight-second window. Node independently ranks its official distribution endpoint and npmmirror endpoints; uv uses the pinned Astral release.
 
 Controlled HTTP tests are restricted to loopback and explicitly enabled only by
 test construction; production requests require HTTPS throughout redirects. Device
@@ -114,7 +139,7 @@ on dedicated test devices.
 
 The manifest pins Linux ARM64 Node 24.18.0 and musl uv 0.13.7 by byte count and
 SHA-256. They are downloaded on first launch, after Debian becomes available.
-Offline ZIPs contain the same artifacts. Neither archive is included in the APK.
+Offline ZIPs contain the same rootfs/toolchain artifacts plus the signed APT index snapshot. None of them are included in the APK.
 Each archive extracts into an owned staging directory, then moves atomically to
 `/usr/local/lib/rua/toolchains/<sha256>`. Relative `/usr/local/bin` links expose
 commands; existing unrelated commands are preserved. A version marker is committed
