@@ -60,8 +60,8 @@ class LinuxRuntimeDeviceTest {
         materials.inputStream().use { LinuxRuntimeInstaller.importOffline(context, it) }
         assertTrue(LinuxRuntimeInstaller.ready(context))
         val log = File(context.filesDir, "runtime/install.log").readText()
-        assertTrue(log, log.contains("RUA_DEBIAN_PYTHON_READY"))
-        assertTrue(log, log.contains("RUA_VENV_READY"))
+        assertTrue(log, log.contains("RUA_RUNTIME_READY"))
+        assertTrue(log, Regex("RUA_RUNTIME_READY packages=[1-9][0-9]*").containsMatchIn(log))
         val marker = File(context.filesDir, "runtime/debian/.rua-runtime-ready")
         val identity = marker.readText()
         val activatedAt = marker.lastModified()

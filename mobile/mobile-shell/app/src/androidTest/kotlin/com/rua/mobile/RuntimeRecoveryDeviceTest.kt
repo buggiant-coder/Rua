@@ -18,6 +18,17 @@ class RuntimeRecoveryDeviceTest {
     private val runtime get() = File(context.filesDir, "runtime")
     private val marker get() = File(context.filesDir, "runtime-test/fault-stage.json")
 
+    /** Mirror candidates come from the manifest, never a hard-coded archive URL. */
+    private fun packageSources(): List<LinuxRuntimeInstaller.PackageSourceCandidate> {
+        val manifest = LinuxRuntimeInstaller.manifest(context)
+        val keyring = "/usr/share/keyrings/debian-archive-keyring.gpg"
+        val debian = manifest.packageSources.getValue("debian").first()
+        val security = manifest.packageSources.getValue("security").first()
+        return listOf(LinuxRuntimeInstaller.PackageSourceCandidate("debian=$debian security=$security", listOf(
+            "deb [signed-by=$keyring] $debian ${manifest.suite} main",
+            "deb [signed-by=$keyring] $security ${manifest.suite}-security main")))
+    }
+
     @Test fun pauseInstallationForExternalProcessKill() {
         val phase = InstrumentationRegistry.getArguments().getString("fault_phase") ?: error("fault_phase required")
         assertFalse(LinuxRuntimeInstaller.ready(context))
@@ -29,7 +40,7 @@ class RuntimeRecoveryDeviceTest {
                     .put("activatedAt", if (readyMarker.exists()) readyMarker.lastModified() else 0).toString())
                 while (true) SystemClock.sleep(1000)
             }
-        })
+        }, packageSources = packageSources())
         fail("Requested phase was never observed")
     }
 
@@ -40,7 +51,7 @@ class RuntimeRecoveryDeviceTest {
         assertEquals("workspace survives", workspace.readText())
         assertEquals("not owned", foreign.readText())
         LinuxRuntimeInstaller.recover(context)
-        LinuxRuntimeInstaller.installCached(context)
+        LinuxRuntimeInstaller.installCached(context, packageSources = packageSources())
         assertTrue(LinuxRuntimeInstaller.ready(context))
         assertEquals("ready", JSONObject(File(runtime, "installation.json").readText()).getString("phase"))
         if (cut.getString("phase") == "after_activation") {
@@ -57,14 +68,14 @@ class RuntimeRecoveryDeviceTest {
         val data = File(isolated, "home/keep").apply { parentFile!!.mkdirs(); LinuxRuntimeInstaller.atomicText(this, "keep") }
         val foreign = File(isolated, "runtime/debian.staging/keep").apply { parentFile!!.mkdirs(); LinuxRuntimeInstaller.atomicText(this, "foreign") }
         val manifest = LinuxRuntimeInstaller.manifest(context)
-        try { LinuxRuntimeInstaller.installCached(fixture, manifest.copy(requiredFreeBytes = Long.MAX_VALUE)); fail("accepted insufficient space") }
+        try { LinuxRuntimeInstaller.installCached(fixture, manifest.copy(requiredFreeBytes = Long.MAX_VALUE), packageSources = packageSources()); fail("accepted insufficient space") }
         catch (error: IllegalStateException) { assertTrue(error.message.orEmpty().contains("存储空间不足")) }
         val downloads = File(isolated, "runtime/downloads")
         if (!downloads.exists()) android.system.Os.symlink(LinuxRuntimeInstaller.cache(context).path, downloads.path)
         try {
             LinuxRuntimeInstaller.installCached(fixture, manifest, onPhase = {
                 if (it == "configuring") throw android.system.ErrnoException("write", android.system.OsConstants.ENOSPC)
-            })
+            }, packageSources = packageSources())
             fail("accepted write failure")
         } catch (error: IllegalStateException) { assertTrue(error.message.orEmpty().contains("存储空间不足")) }
         assertFalse(LinuxRuntimeInstaller.ready(fixture))
