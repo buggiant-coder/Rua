@@ -177,9 +177,9 @@ Gradle 9.6+ 不兼容，不要让 PATH 上的新版 Gradle 覆盖项目锁定版
 
 APK 携带 Rua ELF、WebUI、终端 bridge 和小型 PRoot/loader/talloc/shmem/进程管理组件。原生依赖的固定版本、来源和 SHA-256 在 `mobile/runtime/native-dependencies.json`，许可文本随 APK 发布。
 
-Debian 13、Python 3.13、Node 24 和 uv 由 `mobile/runtime/runtime-manifest.json` 定义：rootfs 与 Node/uv 工具链约 124 MB 下载材料，均须大小和 SHA-256 校验；Debian 软件包不再逐文件钉在 APK 里，首装时由 Debian 签名索引解析。APK 不携带这些用户空间归档。
+Debian 13、Python 3.13、Node 和 uv 由 `mobile/runtime/runtime-manifest.json` 定义。Debian rootfs 约 50 MB，按大小和 SHA-256 校验；Debian 软件包不再逐文件钉在 APK 里，首装时由 Debian 签名索引解析。Node 和 uv 不钉版本：manifest schema 3 只声明上游索引、版本下限（floor）和 HTTPS 镜像基址，安装时解析当前最新稳定版并校验其大小与 SHA-256。APK 不携带这些用户空间归档。
 
-首次打开显示全屏准备页并自动准备环境；原生服务独立启动，Debian、Python、Node、uv 全部验证就绪后才创建正式 WebUI。下载器并发检测候选 HTTPS 源，按实际 HTTP 响应延迟排序，仅使用能提供目标材料的源；不使用 ICMP ping 代替下载可用性。失败自动切换，已验证材料复用。用户不需要选择源或点击安装，可查看进度、取消、重试和离线导入。首装页提醒准备需要时间，并提供“设置所需权限”；用户跳转系统设置时安装继续。准备页沿用 Console 的灰色明暗配色。就绪后的正式界面不保留环境状态栏，“工具环境管理”和“权限设置”收在聊天页更多菜单中。Debian 包候选包含官方、清华、中科大、华为云和阿里云镜像；Node 包含官方、npmmirror 和华为云；uv 包含中科大与 Astral 官方。rootfs 与 Node/uv 各文件独立选择响应最快的合格来源并校验 SHA-256；Debian 软件包按签名索引从首个可用镜像安装，由 InRelease → Packages → .deb 链校验。不保证固定走某个站点。
+首次打开显示全屏准备页并自动准备环境；原生服务独立启动，Debian、Python、Node、uv 全部验证就绪后才创建正式 WebUI。下载器并发检测候选 HTTPS 源，按实际 HTTP 响应延迟排序，仅使用能提供目标材料的源；不使用 ICMP ping 代替下载可用性。失败自动切换，已验证材料复用。用户不需要选择源或点击安装，可查看进度、取消、重试和离线导入。首装页提醒准备需要时间，并提供“设置所需权限”；用户跳转系统设置时安装继续。准备页沿用 Console 的灰色明暗配色。就绪后的正式界面不保留环境状态栏，“工具环境管理”和“权限设置”收在聊天页更多菜单中。Debian 包候选包含官方、清华、中科大、华为云和阿里云镜像。Node 先在 nodejs.org `dist/index.json`（失败时清华镜像）解析最新稳定版，排除含 `-` 的预发布，再用 `SHASUMS256.txt` 取得 tarball SHA-256；uv 先在 PyPI RSS 取得版本列表，再读取 per-version JSON 中 arm64 wheel 的大小与 SHA-256。文件下载候选为 Node 清华 → npmmirror → nodejs.org，uv 清华 → 阿里 → 腾讯 → 华为 → `files.pythonhosted.org`；rootfs 与解析出的工具链各文件独立选择响应最快的合格来源并校验大小与 SHA-256；Debian 软件包按签名索引从首个可用镜像安装，由 InRelease → Packages → .deb 链校验。不保证固定走某个站点。
 
 离线导入材料是 Debian 签名 APT 索引快照，可在具备 `apt-get` 的 Debian/Ubuntu 宿主或 CI 容器中生成（macOS 无法解析或组装快照）：
 
@@ -187,9 +187,9 @@ Debian 13、Python 3.13、Node 24 和 uv 由 `mobile/runtime/runtime-manifest.js
 python3 scripts/android/prepare-runtime-offline.py --out target/debian-runtime-offline.zip
 ```
 
-ZIP 含 `bundle.json`、`repo/dists/<suite>/{InRelease,Packages.xz,Release}` 和只含所需 `.deb` 的 `repo/pool/`。导入时解压到应用私有目录，以 `file:///run/rua-install/repo/` 作为 APT 源，仍由 rootfs 内置的 Debian keyring 验证 `InRelease` 签名。只有离线分支关闭 `Valid-Until`（快照会过期），不引入 `trusted=yes`。旧版“与 APK manifest 固定 `.deb` 集合逐文件匹配”的离线包不再兼容，请用新脚本重新生成。默认仍包含 rootfs 与 Node/uv 工具链，使设备可完全离线首装；`--without-rootfs` / `--without-toolchains` 复用设备上已验证的缓存。生产首次启动不依赖此 ZIP。
+ZIP 含 `bundle.json`、`repo/dists/<suite>/{InRelease,Packages.xz,Release}`、只含所需 `.deb` 的 `repo/pool/`，以及 `toolchains/<file>`。构建时用与设备相同的解析规则定版，`bundle.json` 的 `toolchains` 记录 name/version/file/size/sha256/format；导入时按记录校验 SHA-256 后直接安装，无需网络。导入时解压到应用私有目录，以 `file:///run/rua-install/repo/` 作为 APT 源，仍由 rootfs 内置的 Debian keyring 验证 `InRelease` 签名。只有离线分支关闭 `Valid-Until`（快照会过期），不引入 `trusted=yes`。旧版“与 APK manifest 固定 `.deb` 集合逐文件匹配”的离线包不再兼容，请用新脚本重新生成。默认包含 rootfs 与解析出的 Node/uv 工具链，使设备可完全离线首装；`--without-rootfs` / `--without-toolchains` 复用设备上已验证的缓存。生产首次启动不依赖此 ZIP。
 
-环境与 APK 独立更新。覆盖 APK 保留兼容环境，不自动重装；显式环境更新先在私有 staging 中验证，保留 guest HOME、workspace 和已装依赖，通过运行租约阻止更新与活跃子进程同时修改环境。失败及中断按日志恢复。
+环境与 APK 独立更新。覆盖 APK 时 Debian 保留，不自动重装；工具链旧格式记录会按新解析规则重新下载一次 Node/uv（预期的一次性迁移）。显式环境更新先在私有 staging 中验证，保留 guest HOME、workspace 和已装依赖，通过运行租约阻止更新与活跃子进程同时修改环境。失败及中断按日志恢复。
 
 目录边界：`files/home` 为规范用户数据，`files/runtime/debian` 为 Debian，`files/guest-home` 为 Linux HOME，`files/app-resources/<sha>` 为 APK 配套资源。首次安装按 manifest 创建 Debian；后续更新仅管理本架构创建的环境。
 

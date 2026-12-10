@@ -6,11 +6,13 @@ local Docker image build is required.
 
 ## Pinned materials
 
-`runtime-manifest.json` is the trust root shipped inside the APK. The rootfs,
-CA bundle and Node/uv toolchains are verified by size and SHA-256; Debian
-packages are trusted through Debian's own InRelease -> Packages -> .deb signature
-chain, never through a bundle-supplied checksum list. Architecture is ARM64,
-Debian trixie.
+`runtime-manifest.json` is the trust root shipped inside the APK. The rootfs
+and CA bundle are pinned by size and SHA-256; Debian packages are trusted through
+Debian's own InRelease -> Packages -> .deb signature chain, never through a
+bundle-supplied checksum list. Node and uv are resolved from their upstream
+indexes at install time (schema 3): the manifest carries only the HTTPS index,
+a version floor and mirror bases, and each resolved artifact is still verified by
+size and SHA-256 before extraction. Architecture is ARM64, Debian trixie.
 
 The base is the official Debian 13.7 ARM64 image published on 2026-10-27 by
 [debuerreotype](https://github.com/debuerreotype/docker-debian-artifacts/tree/e36653f9967231373aeba7cff2102fd004ac4f4a/trixie).
@@ -64,12 +66,15 @@ repo/dists/trixie/{InRelease,Release}
 repo/dists/trixie/main/binary-arm64/{Packages.xz,Release}
 repo/dists/trixie-security/...
 repo/pool/**            only the resolved .deb files, original archive paths
+toolchains/<file>       the Node tarball and uv wheel resolved at build time
 ```
 
-The rootfs and Node/uv toolchains are included by default; `--without-rootfs`
-and `--without-toolchains` reuse verified device cache. `--cache` reuses verified
-downloads, `--seeds` overrides the manifest seeds, and `--keyring` selects the
-Debian keyring used for resolution.
+`bundle.json` records each resolved toolchain as
+name/version/file/size/sha256/format. Import verifies those bytes and installs
+them without network access. The rootfs and toolchains are included by default;
+`--without-rootfs` and `--without-toolchains` reuse verified device cache.
+`--cache` reuses verified downloads, `--seeds` overrides the manifest seeds, and
+`--keyring` selects the Debian keyring used for resolution.
 
 On the device, import extracts `repo/` into the app-private
 `runtime/downloads/offline-<sha256(bundle.json)>/` directory, rejects traversal,
@@ -104,12 +109,13 @@ Each rootfs/toolchain artifact is ranked independently by monotonic elapsed time
 for HTTPS HEAD metadata. HTTP failures and unexpected content lengths are
 excluded. This measures request latency, not sustained throughput. Missing files
 at an otherwise reachable host do not qualify. Metadata eligibility is not a
-trust decision: size and APK-pinned SHA-256 are checked over downloaded bytes
-before cache publication, and a bad download tries the next eligible mirror.
+trust decision: size and the expected SHA-256 (pinned for the rootfs, resolved
+from the upstream index for toolchains) are checked over downloaded bytes before
+cache publication, and a bad download tries the next eligible mirror.
 There are at most three probe workers, an eight-second selection window,
 four-second connection/read timeouts and six redirects. Debian packages are
 instead verified through the archive's signed InRelease and Packages indexes.
-Registry metadata preparation has its own eight-second window. Node independently ranks its official distribution endpoint and npmmirror endpoints; uv uses the pinned Astral release.
+Upstream index reads are bounded (1 MiB for PyPI RSS/SHASUMS, 4 MiB for the Node index, with longer read timeouts) so a slow or oversized document cannot stall preparation. Node resolves `nodejs.org/dist/index.json` (Tsinghua `nodejs-release/index.json` as fallback), rejects prereleases containing `-`, and takes `SHASUMS256.txt` from nodejs.org or Tsinghua. uv reads the PyPI release RSS and then the per-version JSON, selecting the ARM64 wheel.
 
 Controlled HTTP tests are restricted to loopback and explicitly enabled only by
 test construction; production requests require HTTPS throughout redirects. Device
@@ -137,15 +143,20 @@ on dedicated test devices.
 
 ## Language toolchains
 
-The manifest pins Linux ARM64 Node 24.18.0 and musl uv 0.13.7 by byte count and
-SHA-256. They are downloaded on first launch, after Debian becomes available.
-Offline ZIPs contain the same rootfs/toolchain artifacts plus the signed APT index snapshot. None of them are included in the APK.
+The manifest declares Linux ARM64 Node and uv resolution policy, never a pinned
+release: provider, HTTPS index, version floor, format and mirror bases. Node is
+resolved to the newest stable `node-v<version>-linux-arm64.tar.gz`; uv is resolved
+to the newest `>= floor` arm64 wheel. Up to three candidate versions are tried
+newest-first. They are downloaded on first launch, after Debian becomes available.
+Offline ZIPs contain the resolved toolchain artifacts plus the signed APT index
+snapshot; none of them are included in the APK.
 Each archive extracts into an owned staging directory, then moves atomically to
 `/usr/local/lib/rua/toolchains/<sha256>`. Relative `/usr/local/bin` links expose
-commands; existing unrelated commands are preserved. A version marker is committed
-only after the real guest commands run successfully. Runtime Inventory reads that
-marker through the command's actual target; replacing a command does not retain an
-unrelated pinned version. Retry preserves Debian and reuses verified downloads.
+commands; existing unrelated commands are preserved. `toolchains/<name>.json`
+records the resolved version/size/SHA-256/file/format only after the real guest
+commands run successfully, so a failed replacement leaves the previous version
+installed. Runtime Inventory reads that marker through the command's actual target.
+Retry preserves Debian and reuses verified downloads.
 
 Guest uv uses `UV_LINK_MODE=copy`: PRoot's hard-link emulation can otherwise create
 absolute native cache links that guest Python cannot resolve. npm's global prefix
@@ -159,11 +170,14 @@ checks and cross-tool workspace reads.
 
 ## Independent environment updates
 
-A compatible installed Debian 13 / Python 3.13 / Node 24 environment remains usable
-when the APK changes. Startup does not download a new toolchain merely because its
-pinned patch version differs. The native environment status strip offers an explicit
-update action; first installation remains automatic. The APK manifest declares the
-supported combination and target artifacts, rather than following floating latest.
+A compatible installed Debian 13 / Python 3.13 environment remains usable when the
+APK changes. A toolchain stays compatible when its record exists, its version is at
+or above the manifest floor, and every command still points into the managed
+directory. Startup does not download a new toolchain merely because newer upstream
+releases exist. Upgrading from the previous pinned-record format re-downloads Node
+and uv once (the record format changed); Debian is not reinstalled. The native
+environment status strip offers an explicit update action; first installation
+remains automatic.
 
 All Android external process plans enter through `librua-runtime-gate.so`. PRoot
 holds a shared lease for the traced process lifetime. An update takes an exclusive,

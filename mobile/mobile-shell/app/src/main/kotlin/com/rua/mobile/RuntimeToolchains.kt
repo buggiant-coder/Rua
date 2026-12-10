@@ -4,74 +4,303 @@ import android.content.Context
 import android.system.Os
 import org.json.JSONObject
 import java.io.File
+import java.net.URI
 import java.util.UUID
 import java.util.concurrent.CancellationException
 
-/** Install pinned language tools without replacing Debian or user-installed dependencies. */
+/**
+ * Resolves and installs the latest supported Node/uv at install time.
+ *
+ * The APK only carries the upstream index, a version floor, and mirror bases. Each
+ * candidate version is resolved through its official metadata, downloaded from a
+ * mirror (official host as the last resort), checked by size + SHA-256, extracted,
+ * and finally probed by actually running its commands inside the guest.
+ *
+ * Endpoints: uv uses https://pypi.org/rss/project/uv/releases.xml then the
+ * per-version JSON; Node uses https://nodejs.org/dist/index.json and each
+ * release's SHASUMS256.txt. Both index addresses are shipped in the manifest.
+ */
 internal object RuntimeToolchains {
-    private fun declarations(context: Context): List<JSONObject> {
-        val json = context.assets.open("runtime-manifest.json").bufferedReader().use { JSONObject(it.readText()) }
-        val values = json.getJSONArray("toolchains")
-        return (0 until values.length()).map { values.getJSONObject(it) }
+    private const val planName = "toolchains.json"
+    private const val bind = "/run/rua-toolchain"
+
+    /** One installed toolchain: the resolved identity recorded only after a successful probe. */
+    data class Record(
+        val name: String,
+        val version: String,
+        val file: String,
+        val size: Long,
+        val sha256: String,
+        val format: String,
+        val directory: String,
+    ) {
+        val artifact get() = LinuxRuntimeInstaller.Artifact(file, size, sha256)
     }
 
-    fun ready(context: Context): Boolean = LinuxRuntimeInstaller.ready(context) && declarations(context).all { installed(context, it) }
+    private data class Candidate(
+        val version: String,
+        val artifact: LinuxRuntimeInstaller.Artifact,
+        val path: String,
+        val officialName: String,
+        val officialUrl: String,
+    )
 
-    /** A compatible older toolchain is usable after an APK update, without a download. */
+    private fun root(context: Context) = File(context.filesDir, "runtime/debian")
+    private fun tools(context: Context) = File(root(context), "usr/local/lib/rua/toolchains")
+    private fun marker(context: Context, name: String) = File(tools(context), "$name.json")
+    private fun plan(context: Context) = File(LinuxRuntimeInstaller.cache(context), planName)
+
+    fun declarations(context: Context): List<LinuxRuntimeInstaller.Toolchain> = LinuxRuntimeInstaller.manifest(context).toolchains
+
+    fun ready(context: Context): Boolean =
+        LinuxRuntimeInstaller.ready(context) && declarations(context).all { installed(context, it) }
+
+    /**
+     * An existing toolchain stays usable when its recorded version is at or above the
+     * manifest floor and every command still points into its content-addressed directory.
+     */
     fun compatible(context: Context): Boolean = runCatching {
-        val root = File(context.filesDir, "runtime/debian")
-        val contract = context.assets.open("runtime-manifest.json").bufferedReader().use { JSONObject(it.readText()) }.getJSONObject("compatibility")
+        val root = root(context)
+        val manifest = LinuxRuntimeInstaller.manifest(context)
         LinuxRuntimeInstaller.ready(context) &&
-            File(root, "etc/os-release").readText().lineSequence().any { it == "VERSION_ID=\"${contract.getString("debian")}\"" } &&
-            File(root, "usr/bin/python${contract.getString("python")}").canExecute() &&
+            File(root, "etc/os-release").readText().lineSequence().any { it == "VERSION_ID=\"${manifest.debian}\"" } &&
+            File(root, "usr/bin/python${manifest.python}").canExecute() &&
             declarations(context).all { declaration ->
-                val name = declaration.getString("name")
-                val command = File(root, "usr/local/bin/$name").canonicalFile
-                val tools = File(root, "usr/local/lib/rua/toolchains").canonicalFile
-                val relative = command.relativeTo(tools).path
-                val digest = relative.substringBefore('/')
-                val marker = File(tools, "$digest/.rua-versions.json")
-                val version = JSONObject(marker.readText()).getString(name).removePrefix("v").removePrefix("uv ").substringBefore(' ')
-                digest.matches(Regex("[a-f0-9]{64}")) && command.canExecute() &&
-                    version.substringBefore('.') == contract.getString(name) &&
-                    declaration.getJSONObject("commands").keys().asSequence().all {
-                        val tool = File(root, "usr/local/bin/$it")
-                        tool.canExecute() && tool.canonicalPath.startsWith(File(tools, digest).path + "/")
+                val record = markerRecord(context, declaration) ?: return@all false
+                val destination = File(tools(context), record.sha256)
+                record.sha256.matches(Regex("[a-f0-9]{64}")) &&
+                    compareVersions(record.version, declaration.floor) >= 0 &&
+                    destination.isDirectory &&
+                    declaration.commands.all { (name, relative) ->
+                        val command = File(root, "usr/local/bin/$name")
+                        val target = LinuxRuntimeInstaller.guestFile(destination, record.directory + "/" + relative)
+                        command.canExecute() && target.isFile &&
+                            command.canonicalPath == target.canonicalPath &&
+                            command.canonicalPath.startsWith(destination.path + "/")
                     }
             }
     }.getOrDefault(false)
 
-    private fun installed(context: Context, value: JSONObject): Boolean = runCatching {
-        val root = File(context.filesDir, "runtime/debian")
-        val destination = File(root, "usr/local/lib/rua/toolchains/${value.getString("sha256")}")
-        val versions = JSONObject(File(destination, ".rua-versions.json").readText())
-        val commands = value.getJSONObject("commands")
-        commands.keys().asSequence().all {
-            val target = LinuxRuntimeInstaller.guestFile(destination, value.getString("directory") + "/" + commands.getString(it))
-            val link = File(root, "usr/local/bin/$it")
-            versions.getString(it).isNotBlank() && target.isFile && link.canonicalFile == target.canonicalFile
+    private fun installed(context: Context, declaration: LinuxRuntimeInstaller.Toolchain): Boolean = runCatching {
+        val record = markerRecord(context, declaration) ?: return false
+        val destination = File(tools(context), record.sha256)
+        declaration.commands.all { (name, relative) ->
+            val target = LinuxRuntimeInstaller.guestFile(destination, record.directory + "/" + relative)
+            val link = File(root(context), "usr/local/bin/$name")
+            target.isFile && target.canExecute() && link.canonicalFile == target.canonicalFile
         }
     }.getOrDefault(false)
+
+    private fun markerRecord(context: Context, declaration: LinuxRuntimeInstaller.Toolchain): Record? = runCatching {
+        val value = JSONObject(marker(context, declaration.name).readText())
+        record(value).also { require(it.name == declaration.name) }
+    }.getOrNull()
+
+    /** Records of installed toolchains, used by device acceptance and diagnostics. */
+    fun installedRecords(context: Context): List<Record> =
+        declarations(context).mapNotNull { markerRecord(context, it) }
+
+    /** Offline bundles carry the identity resolved by the build host. */
+    fun parseBundleRecords(context: Context, bundle: JSONObject): List<Record> {
+        val values = bundle.optJSONArray("toolchains") ?: return emptyList()
+        val declarations = declarations(context).associateBy { it.name }
+        return (0 until values.length()).map { index ->
+            val value = values.getJSONObject(index)
+            val declaration = declarations.getValue(value.getString("name"))
+            val version = value.getString("version")
+            Record(
+                name = declaration.name,
+                version = version,
+                file = value.getString("file"),
+                size = value.getLong("size"),
+                sha256 = value.getString("sha256"),
+                format = value.getString("format"),
+                directory = declaration.directory.replace("{version}", version),
+            )
+        }
+    }
+
+    /** Publish the verified download plan so installation never guesses a version from a filename. */
+    fun publish(context: Context, records: List<Record>) {
+        val array = org.json.JSONArray()
+        for (record in records) {
+            check(LinuxRuntimeInstaller.validCached(File(LinuxRuntimeInstaller.cache(context), record.sha256), record.artifact)) {
+                "材料未通过校验：${record.file}"
+            }
+            array.put(recordJson(record))
+        }
+        LinuxRuntimeInstaller.atomicText(plan(context), array.toString())
+    }
+
+    fun resolveAndDownload(context: Context, downloader: RuntimeMirrorDownloader, cancelled: () -> Boolean = { false }): List<Record> {
+        val records = declarations(context).map { declaration ->
+            val versions = candidateVersions(declaration, downloader)
+            check(versions.isNotEmpty()) { "没有满足版本下限 ${declaration.floor} 的 ${declaration.name} 版本" }
+            var last: Exception? = null
+            for (version in versions) {
+                if (cancelled()) throw CancellationException("已取消环境准备")
+                try {
+                    val candidate = describe(declaration, version, downloader)
+                    val sources = declaration.mirrors.map { base ->
+                        RuntimeMirrorDownloader.Source(mirrorName(base), base.trimEnd('/') + candidate.path)
+                    } + RuntimeMirrorDownloader.Source(candidate.officialName, candidate.officialUrl)
+                    LinuxRuntimeInstaller.report("正在下载 ${declaration.name} ${version}")
+                    downloader.download(candidate.artifact, File(LinuxRuntimeInstaller.cache(context), candidate.artifact.sha256), sources)
+                    return@map Record(
+                        name = declaration.name,
+                        version = version,
+                        file = candidate.artifact.file,
+                        size = candidate.artifact.size,
+                        sha256 = candidate.artifact.sha256,
+                        format = declaration.format,
+                        directory = declaration.directory.replace("{version}", version),
+                    )
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Exception) {
+                    last = error
+                }
+            }
+            error("无法安装 ${declaration.name} ${versions.first()}：${last?.message}")
+        }
+        publish(context, records)
+        return records
+    }
+
+    private fun candidateVersions(declaration: LinuxRuntimeInstaller.Toolchain, downloader: RuntimeMirrorDownloader): List<String> =
+        when (declaration.provider) {
+            "pypi" -> pypiVersions(declaration, downloader)
+            "nodejs-dist" -> nodeVersions(declaration, downloader)
+            else -> error("不支持的解析器：${declaration.provider}")
+        }
+
+    private fun pypiVersions(declaration: LinuxRuntimeInstaller.Toolchain, downloader: RuntimeMirrorDownloader): List<String> {
+        val rss = String(downloader.metadata(RuntimeMirrorDownloader.Source("PyPI", declaration.index), 1 shl 20, 8_000), Charsets.UTF_8)
+        return Regex("<title>\\s*([^<]+?)\\s*</title>").findAll(rss)
+            .map { it.groupValues[1].trim() }
+            .filter { it.matches(Regex("[0-9]+(\\.[0-9]+)*")) && compareVersions(it, declaration.floor) >= 0 }
+            .distinct()
+            .sortedWith { left, right -> compareVersions(right, left) }
+            .take(3)
+            .toList()
+    }
+
+    private fun pypiCandidate(declaration: LinuxRuntimeInstaller.Toolchain, version: String, downloader: RuntimeMirrorDownloader): Candidate {
+        val base = declaration.index.substringBefore("/rss/", missingDelimiterValue = "")
+        check(base.startsWith("https://")) { "PyPI 索引地址不合法" }
+        val url = "$base/pypi/${declaration.name}/$version/json"
+        val json = JSONObject(String(downloader.metadata(RuntimeMirrorDownloader.Source("PyPI", url), 2 shl 20, 8_000), Charsets.UTF_8))
+        val files = json.getJSONArray("urls")
+        val wheels = (0 until files.length()).map { files.getJSONObject(it) }
+            .filter {
+                val filename = it.getString("filename")
+                filename.endsWith(".whl") && filename.contains("aarch64") && filename.contains("-$version-")
+            }
+            .sortedBy { if (it.getString("filename").contains("manylinux")) 0 else 1 }
+        val wheel = wheels.firstOrNull() ?: error("PyPI $version 未提供 ARM64 wheel")
+        val download = URI(wheel.getString("url"))
+        val path = download.path
+        check(path.startsWith("/packages/")) { "PyPI wheel 地址不合法" }
+        val artifact = LinuxRuntimeInstaller.Artifact(
+            wheel.getString("filename"),
+            wheel.getLong("size").also { check(it > 0) },
+            wheel.getJSONObject("digests").getString("sha256").also { check(it.matches(Regex("[a-f0-9]{64}"))) },
+        )
+        return Candidate(version, artifact, path, "PyPI 官方", wheel.getString("url"))
+    }
+
+    private fun nodeVersions(declaration: LinuxRuntimeInstaller.Toolchain, downloader: RuntimeMirrorDownloader): List<String> {
+        val indexes = (listOf(declaration.index) + declaration.mirrors.map { it + "index.json" }).distinct()
+        val failures = mutableListOf<String>()
+        for (url in indexes) {
+            try {
+                val text = String(downloader.metadata(RuntimeMirrorDownloader.Source("Node 索引", url), 4 shl 20, 12_000), Charsets.UTF_8)
+                val entries = org.json.JSONArray(text)
+                return (0 until entries.length()).map { entries.getJSONObject(it) }
+                    .filter {
+                        val version = it.getString("version").removePrefix("v")
+                        val files = it.optJSONArray("files") ?: org.json.JSONArray()
+                        !version.contains('-') &&
+                            compareVersions(version, declaration.floor) >= 0 &&
+                            (0 until files.length()).any { index -> files.getString(index) == "linux-arm64" }
+                    }
+                    .map { it.getString("version").removePrefix("v") }
+                    .distinct()
+                    .sortedWith { left, right -> compareVersions(right, left) }
+                    .take(3)
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failures.add("$url: ${error.message}")
+            }
+        }
+        error("无法获取 Node 版本索引：${failures.joinToString("；")}")
+    }
+
+    private fun nodeCandidate(declaration: LinuxRuntimeInstaller.Toolchain, version: String, downloader: RuntimeMirrorDownloader): Candidate {
+        val officialBase = declaration.index.removeSuffix("index.json")
+        check(officialBase != declaration.index && officialBase.endsWith("/")) { "Node 索引地址不合法" }
+        val file = "node-v$version-linux-arm64.tar.gz"
+        val path = "v$version/$file"
+        val sumsUrls = (listOf(officialBase + "v$version/SHASUMS256.txt") + declaration.mirrors.map { it + "v$version/SHASUMS256.txt" }).distinct()
+        var sha: String? = null
+        var failure: Exception? = null
+        for (url in sumsUrls) {
+            try {
+                val text = String(downloader.metadata(RuntimeMirrorDownloader.Source("Node 校验和", url), 1 shl 20, 8_000), Charsets.UTF_8)
+                sha = text.lineSequence().mapNotNull { line ->
+                    val parts = line.trim().split(Regex("\\s+"))
+                    if (parts.size >= 2 && parts[1].removePrefix("*") == file && parts[0].matches(Regex("[a-f0-9]{64}"))) parts[0] else null
+                }.firstOrNull()
+                if (sha != null) break
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                failure = error
+            }
+        }
+        check(sha != null) { "无法校验 Node $version：${failure?.message}" }
+        val sources = declaration.mirrors.map { RuntimeMirrorDownloader.Source(mirrorName(it), it.trimEnd('/') + "/" + path) } +
+            RuntimeMirrorDownloader.Source("Node 官方", officialBase + path)
+        val size = downloader.contentLength(sources)
+        return Candidate(version, LinuxRuntimeInstaller.Artifact(file, size, sha), path, "Node 官方", officialBase + path)
+    }
+
+    private fun describe(declaration: LinuxRuntimeInstaller.Toolchain, version: String, downloader: RuntimeMirrorDownloader): Candidate =
+        when (declaration.provider) {
+            "pypi" -> pypiCandidate(declaration, version, downloader)
+            "nodejs-dist" -> nodeCandidate(declaration, version, downloader)
+            else -> error("不支持的解析器：${declaration.provider}")
+        }
+
+    private fun mirrorName(base: String): String = runCatching { URI(base).host }.getOrNull() ?: base
 
     @Synchronized
     fun installCached(context: Context, replaceManaged: Boolean = false, cancelled: () -> Boolean = { false }) {
         check(LinuxRuntimeInstaller.ready(context)) { "Debian 尚未就绪" }
-        val root = File(context.filesDir, "runtime/debian")
-        val tools = File(root, "usr/local/lib/rua/toolchains").apply { mkdirs() }
+        val root = root(context)
+        val tools = tools(context).apply { mkdirs() }
         val bin = File(root, "usr/local/bin").apply { mkdirs() }
-        val artifacts = LinuxRuntimeInstaller.manifest(context).toolchains
+        val cache = LinuxRuntimeInstaller.cache(context)
+        val planned = runCatching {
+            val array = org.json.JSONArray(plan(context).readText())
+            (0 until array.length()).map { record(array.getJSONObject(it)) }.associateBy { it.name }
+        }.getOrDefault(emptyMap())
         fun checkCancelled() { if (cancelled()) throw CancellationException("已取消环境准备") }
-        for ((index, value) in declarations(context).withIndex()) {
+        for (declaration in declarations(context)) {
             checkCancelled()
-            require(value.getString("architecture") == "arm64")
-            val artifact = artifacts[index]
-            val destination = File(tools, artifact.sha256)
-            val marker = File(destination, ".rua-versions.json")
-            val commands = value.getJSONObject("commands")
-            val names = commands.keys().asSequence().toList()
-            require(names.all { it.matches(Regex("[a-z][a-z0-9]*")) })
-            if (installed(context, value)) continue
-            val journalFile = File(tools, "${value.getString("name")}.installation.json")
+            if (installed(context, declaration)) continue
+            val record = planned[declaration.name] ?: error("工具链版本尚未解析：${declaration.name}")
+            require(record.format == declaration.format) { "工具链格式不符：${declaration.name}" }
+            require(record.sha256.matches(Regex("[a-f0-9]{64}"))) { "工具链摘要不合法：${declaration.name}" }
+            require(compareVersions(record.version, declaration.floor) >= 0) {
+                "${declaration.name} ${record.version} 低于版本下限 ${declaration.floor}"
+            }
+            val artifact = record.artifact
+            val source = File(cache, artifact.sha256)
+            check(LinuxRuntimeInstaller.validCached(source, artifact)) { "缺失或损坏的材料：${artifact.file}" }
+            check(tools.usableSpace >= artifact.size * 5) { "存储空间不足，无法安装 ${declaration.name}" }
+            val journalFile = File(tools, "${declaration.name}.installation.json")
             if (journalFile.isFile) {
                 val previous = JSONObject(journalFile.readText())
                 val operation = previous.getString("operation_id")
@@ -80,52 +309,108 @@ internal object RuntimeToolchains {
                 if (owned.exists()) LinuxRuntimeInstaller.removeStaging(owned)
                 NativePayload.syncDirectory(tools)
             }
-            val source = File(LinuxRuntimeInstaller.cache(context), artifact.sha256)
-            check(LinuxRuntimeInstaller.validCached(source, artifact)) { "缺失或损坏的材料：${artifact.file}" }
-            check(tools.usableSpace >= artifact.size * 5) { "存储空间不足，无法安装 ${value.getString("name")}" }
-            LinuxRuntimeInstaller.report("正在安装 ${value.getString("name")}")
-            if (!destination.exists()) {
-                val operation = UUID.randomUUID().toString()
-                val staging = File(tools, ".staging-$operation")
-                LinuxRuntimeInstaller.atomicText(journalFile, JSONObject().put("operation_id", operation).toString())
-                check(staging.mkdir())
-                source.inputStream().use { LinuxRuntimeInstaller.extractRootfs(it, staging, cancelled) }
-                checkCancelled()
-                LinuxRuntimeInstaller.syncTree(staging)
-                check(staging.renameTo(destination))
-                NativePayload.syncDirectory(tools)
-            }
-            for (name in names) {
-                checkCancelled()
-                val target = LinuxRuntimeInstaller.guestFile(destination, value.getString("directory") + "/" + commands.getString(name))
-                check(target.isFile && target.canExecute()) { "工具发行物缺少 $name" }
-                val link = File(bin, name)
-                // Never replace an independently installed user command.
-                val managed = link.canonicalPath.startsWith(tools.canonicalPath + "/") &&
-                    File(tools, link.canonicalFile.relativeTo(tools.canonicalFile).path.substringBefore('/') + "/.rua-versions.json").isFile
-                check(!link.exists() || link.canonicalFile == target.canonicalFile || (replaceManaged && managed)) { "已有 $name，保留原文件" }
-                val temporary = File(bin, ".$name-${UUID.randomUUID()}")
-                try {
-                    Os.symlink(target.relativeTo(bin).path, temporary.path)
-                    check(temporary.renameTo(link))
-                    NativePayload.syncDirectory(bin)
-                } finally { temporary.delete() }
-            }
-            val probeId = UUID.randomUUID().toString()
-            val results = File(context.filesDir, "tmp/$probeId")
-            check(results.mkdir())
+            val destination = File(tools, artifact.sha256)
+            if (destination.exists()) LinuxRuntimeInstaller.removeStaging(destination)
+            LinuxRuntimeInstaller.report("正在安装 ${declaration.name} ${record.version}")
+            val operation = UUID.randomUUID().toString()
+            val staging = File(tools, ".staging-$operation")
+            LinuxRuntimeInstaller.atomicText(journalFile, JSONObject().put("operation_id", operation).toString())
+            check(staging.mkdir())
             try {
-                // Versions come from actual guest execution, never inferred from a filename.
-                LinuxRuntimeInstaller.guest(context, root, File(context.filesDir, "runtime/install-packages"), cancelled,
-                    listOf("/bin/bash", "-c", "set -eu; " + names.joinToString("; ") { "$it --version > /tmp/$probeId/$it" }))
-                val versions = JSONObject()
-                for (name in names) versions.put(name, File(results, name).readText().trim().also { check(it.isNotEmpty()) })
-                val actual = versions.getString(value.getString("name")).removePrefix("v").removePrefix("uv ").substringBefore(' ')
-                check(actual == value.getString("version")) { "工具版本不符" }
+                source.inputStream().use { LinuxRuntimeInstaller.extractArchive(it, record.format, staging, cancelled) }
                 checkCancelled()
-                LinuxRuntimeInstaller.atomicText(marker, versions.toString())
-            } finally { LinuxRuntimeInstaller.removeStaging(results) }
+                for ((name, relative) in declaration.commands) {
+                    val target = LinuxRuntimeInstaller.guestFile(staging, record.directory + "/" + relative)
+                    check(target.isFile && target.canExecute()) { "工具发行物缺少 $name" }
+                }
+                LinuxRuntimeInstaller.syncTree(staging)
+                // Versions come from actual guest execution, never from a filename.
+                val versions = probe(context, root, staging, record, declaration, cancelled)
+                checkCancelled()
+                check(staging.renameTo(destination)) { "无法激活 ${declaration.name}" }
+                NativePayload.syncDirectory(tools)
+                for ((name, relative) in declaration.commands) {
+                    checkCancelled()
+                    val target = LinuxRuntimeInstaller.guestFile(destination, record.directory + "/" + relative)
+                    val link = File(bin, name)
+                    // Never replace a command Rua does not manage.
+                    val managed = link.canonicalPath.startsWith(tools.path + "/") &&
+                        (File(tools, link.canonicalPath.removePrefix(tools.path + "/").substringBefore('/')).isDirectory || replaceManaged)
+                    check(!link.exists() || link.canonicalFile == target.canonicalFile || managed) { "已有 $name，保留原文件" }
+                    val temporary = File(bin, ".$name-${UUID.randomUUID()}")
+                    try {
+                        Os.symlink(target.relativeTo(bin).path, temporary.path)
+                        check(temporary.renameTo(link))
+                        NativePayload.syncDirectory(bin)
+                    } finally { temporary.delete() }
+                }
+                LinuxRuntimeInstaller.atomicText(File(destination, ".rua-versions.json"), versions.toString())
+                LinuxRuntimeInstaller.atomicText(marker(context, declaration.name), recordJson(record).toString())
+                NativePayload.syncDirectory(tools)
+            } finally {
+                if (staging.exists()) LinuxRuntimeInstaller.removeStaging(staging)
+                if (journalFile.exists()) journalFile.delete()
+            }
         }
         LinuxRuntimeInstaller.report("Debian、Python 和 Node 工具环境已就绪")
+    }
+
+    private fun probe(
+        context: Context,
+        root: File,
+        staging: File,
+        record: Record,
+        declaration: LinuxRuntimeInstaller.Toolchain,
+        cancelled: () -> Boolean,
+    ): JSONObject {
+        val probeId = UUID.randomUUID().toString()
+        val results = File(context.filesDir, "tmp/$probeId").apply { check(mkdirs()) }
+        val packages = File(context.filesDir, "runtime/toolchain-probe").apply { mkdirs() }
+        try {
+            val guestBin = "$bind/${record.directory}"
+            val names = declaration.commands.keys
+            val command = "set -eu; export PATH=$guestBin/bin:$guestBin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin; " +
+                names.joinToString("; ") { "$it --version > /tmp/$probeId/$it" }
+            LinuxRuntimeInstaller.guest(context, root, packages, cancelled, listOf("/bin/bash", "-c", command),
+                extraBinds = listOf(staging.path to bind))
+            val versions = JSONObject()
+            for (name in names) versions.put(name, File(results, name).readText().trim().also { check(it.isNotEmpty()) })
+            val actual = versions.getString(declaration.name)
+                .removePrefix("v").removePrefix("uv ").removePrefix("uvx ").substringBefore(' ')
+            check(actual == record.version) { "${declaration.name} 实际版本 $actual 与解析值 ${record.version} 不符" }
+            return versions
+        } finally {
+            LinuxRuntimeInstaller.removeStaging(results)
+        }
+    }
+
+    private fun record(value: JSONObject) = Record(
+        name = value.getString("name"),
+        version = value.getString("version"),
+        file = value.getString("file"),
+        size = value.getLong("size"),
+        sha256 = value.getString("sha256"),
+        format = value.getString("format"),
+        directory = value.getString("directory"),
+    )
+
+    private fun recordJson(record: Record) = JSONObject()
+        .put("name", record.name)
+        .put("version", record.version)
+        .put("file", record.file)
+        .put("size", record.size)
+        .put("sha256", record.sha256)
+        .put("format", record.format)
+        .put("directory", record.directory)
+
+    internal fun compareVersions(left: String, right: String): Int {
+        val a = left.split('.')
+        val b = right.split('.')
+        for (index in 0 until maxOf(a.size, b.size)) {
+            val x = a.getOrNull(index)?.takeWhile { it.isDigit() }?.toIntOrNull() ?: 0
+            val y = b.getOrNull(index)?.takeWhile { it.isDigit() }?.toIntOrNull() ?: 0
+            if (x != y) return x.compareTo(y)
+        }
+        return 0
     }
 }

@@ -53,15 +53,15 @@ internal class RuntimeMirrorDownloader(
         if (cancelled() || Thread.currentThread().isInterrupted) throw CancellationException("已取消环境准备")
     }
 
-    private fun connection(source: Source, method: String): HttpURLConnection {
+    private fun connection(source: Source, method: String, timeoutMillis: Int = 4_000): HttpURLConnection {
         var url = URL(source.url)
         repeat(6) {
             checkCancelled()
             check(url.protocol == "https" || (allowLoopbackHttp && url.protocol == "http" && url.host in listOf("127.0.0.1", "localhost"))) { "环境来源必须使用 HTTPS" }
             val connection = (url.openConnection() as HttpURLConnection).apply {
                 requestMethod = method
-                connectTimeout = 4000
-                readTimeout = 4000
+                connectTimeout = timeoutMillis
+                readTimeout = timeoutMillis
                 instanceFollowRedirects = false
                 setRequestProperty("Accept-Encoding", "identity")
                 // Registry pull tokens belong only to the registry, never its blob redirect/CDN.
@@ -130,15 +130,36 @@ internal class RuntimeMirrorDownloader(
             .sortedBy { it.nanos }.also { checkCancelled() }
     }
 
-    fun metadata(source: Source): ByteArray {
-        val connection = connection(source, "GET")
+    /** Bounded GET for an upstream index. The caller sizes the cap to the known document. */
+    fun metadata(source: Source, limit: Int = 1024 * 1024, timeoutMillis: Int = 4_000): ByteArray {
+        val connection = connection(source, "GET", timeoutMillis)
         try {
             return connection.inputStream.use { input ->
-                val bytes = input.readBytesBounded(1024 * 1024)
+                val bytes = input.readBytesBounded(limit)
                 checkCancelled()
                 bytes
             }
         } finally { connection.disconnect() }
+    }
+
+    /**
+     * Resolve an artifact's byte count from HEAD metadata for hosts that publish a
+     * hash list without a size. The modal length wins so one bad mirror cannot
+     * poison the checksum-verified download that follows.
+     */
+    fun contentLength(sources: List<Source>): Long {
+        checkCancelled()
+        val jobs = sources.map { source -> Callable {
+            val connection = connection(source, "HEAD")
+            try {
+                connection.getHeaderField("Content-Length")?.toLongOrNull()
+                    ?.also { check(it > 0) }
+                    ?: error("${source.name}: 缺少材料大小")
+            } finally { connection.disconnect() }
+        } }
+        val sizes = completed(pool.invokeAll(jobs, 8, TimeUnit.SECONDS)).filter { it > 0 }
+        check(sizes.isNotEmpty()) { "无法确认材料大小：${failures.joinToString("；")}" }
+        return sizes.groupingBy { it }.eachCount().maxByOrNull { it.value }!!.key
     }
 
     fun download(artifact: LinuxRuntimeInstaller.Artifact, target: File, sources: List<Source>) {

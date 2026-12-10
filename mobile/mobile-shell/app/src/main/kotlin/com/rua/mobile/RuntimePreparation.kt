@@ -224,18 +224,9 @@ internal object RuntimePreparation {
                 RuntimeMirrorDownloader.Mirror(base.removePrefix("https://").trimEnd('/'), base)
             })
     private fun downloadToolchains(context: Context, downloader: RuntimeMirrorDownloader) {
-        val manifest = LinuxRuntimeInstaller.manifest(context)
-        val values = context.assets.open("runtime-manifest.json").bufferedReader().use { JSONObject(it.readText()) }.getJSONArray("toolchains")
-        for (index in 0 until values.length()) {
-            val value = values.getJSONObject(index)
-            val sources = value.getJSONArray("sources")
-            val artifact = manifest.toolchains[index]
-            downloader.download(artifact, File(LinuxRuntimeInstaller.cache(context), artifact.sha256),
-                (0 until sources.length()).map {
-                    val source = sources.getJSONObject(it)
-                    RuntimeMirrorDownloader.Source(source.getString("name"), source.getString("url"))
-                })
-        }
+        // Resolve the newest supported upstream version, download it, then publish the
+        // exact identity that installCached() must extract and probe.
+        RuntimeToolchains.resolveAndDownload(context, downloader, { cancelled.get() })
     }
 
 }

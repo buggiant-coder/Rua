@@ -84,11 +84,22 @@ class AutomaticRuntimeDeviceTest {
                 assertTrue("The installer must finish the APT transaction: missing RUA_RUNTIME_READY packages=<n>",
                     Regex("RUA_RUNTIME_READY packages=[1-9][0-9]*").containsMatchIn(log))
                 val manifest = LinuxRuntimeInstaller.manifest(context)
-                assertEquals("Only the rootfs and toolchains are downloaded materials",
-                    listOf(manifest.rootfs) + manifest.toolchains, manifest.artifacts)
-                assertTrue("Materials downloaded by Android UID", manifest.artifacts.all {
-                    LinuxRuntimeInstaller.validCached(File(LinuxRuntimeInstaller.cache(context), it.sha256), it)
-                })
+                assertEquals("Only the rootfs is a manifest-pinned download", listOf(manifest.rootfs), manifest.artifacts)
+                assertTrue("Rootfs downloaded by Android UID",
+                    LinuxRuntimeInstaller.validCached(File(LinuxRuntimeInstaller.cache(context), manifest.rootfs.sha256), manifest.rootfs))
+                val records = RuntimeToolchains.installedRecords(context)
+                assertEquals(manifest.toolchains.map { it.name }, records.map { it.name })
+                for (declaration in manifest.toolchains) {
+                    val record = records.first { it.name == declaration.name }
+                    // The installed record must match the resolved version and stay above the manifest floor.
+                    assertTrue("${declaration.name} ${record.version} is below floor ${declaration.floor}",
+                        RuntimeToolchains.compareVersions(record.version, declaration.floor) >= 0)
+                    val marker = org.json.JSONObject(File(context.filesDir,
+                        "runtime/debian/usr/local/lib/rua/toolchains/${declaration.name}.json").readText())
+                    assertEquals("Installed marker must record the resolved version", record.version, marker.getString("version"))
+                    assertTrue("Toolchain artifact must be downloaded and verified by Android UID",
+                        LinuxRuntimeInstaller.validCached(File(LinuxRuntimeInstaller.cache(context), record.sha256), record.artifact))
+                }
                 // The real first install leaves the published APT candidates next to its journal.
                 val sources = File(context.filesDir, "runtime/install-packages").listFiles().orEmpty()
                     .filter { it.name.matches(Regex("sources-\\d+\\.list")) }.sortedBy { it.name }

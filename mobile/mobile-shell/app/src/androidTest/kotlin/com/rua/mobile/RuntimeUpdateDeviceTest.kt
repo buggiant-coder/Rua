@@ -79,11 +79,12 @@ npm install --global --prefix /root/.local --offline --ignore-scripts --no-audit
         val destination = File(tools, sha).apply { mkdir() }
         archive.inputStream().use { LinuxRuntimeInstaller.extractRootfs(it, destination) }
         val root = File(dir, "runtime/debian")
-        val commands = mapOf("node" to "bin/node", "npm" to "lib/node_modules/npm/bin/npm-cli.js", "npx" to "lib/node_modules/npm/bin/npx-cli.js")
+        val directory = "node-v24.17.0-linux-arm64"
+        val commands = mapOf("node" to "bin/node", "npm" to "bin/npm", "npx" to "bin/npx")
         for ((name, command) in commands) {
             val link = File(root, "usr/local/bin/$name")
             check(link.delete())
-            Os.symlink(File(destination, "node-v24.17.0-linux-arm64/$command").relativeTo(link.parentFile!!).path, link.path)
+            Os.symlink(File(destination, "$directory/$command").relativeTo(link.parentFile!!).path, link.path)
         }
         LinuxRuntimeInstaller.guest(fixture(dir), root, File(dir, "tmp"), { false },
             listOf("/bin/bash", "-c", "set -eu; node --version > /tmp/node; npm --version > /tmp/npm; npx --version > /tmp/npx"))
@@ -91,6 +92,10 @@ npm install --global --prefix /root/.local --offline --ignore-scripts --no-audit
         for (name in commands.keys) versions.put(name, File(dir, "tmp/$name").readText().trim())
         assertEquals("v24.17.0", versions.getString("node"))
         LinuxRuntimeInstaller.atomicText(File(destination, ".rua-versions.json"), versions.toString())
+        // The dynamic installer records the resolved identity at the toolchain root.
+        LinuxRuntimeInstaller.atomicText(File(tools, "node.json"), JSONObject()
+            .put("name", "node").put("version", "24.17.0").put("file", archive.name)
+            .put("size", archive.length()).put("sha256", sha).put("format", "tar.gz").put("directory", directory).toString())
     }
 
     @Test fun coveringApkReusesCompatibleEnvironmentWithZeroNetworkBytes() {

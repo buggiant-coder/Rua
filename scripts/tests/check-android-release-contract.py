@@ -313,11 +313,19 @@ mkdir -p "$out" && : > "$out/rua"
         self.assertNotEqual(failed.returncode, 0)
         self.assertIn("移除了已有软件包", failed.stderr)
 
-    def make_offline_zip(self, name, *, schema=2, omit=(), extra=None, pool=True):
+    def make_offline_zip(self, name, *, schema=2, omit=(), extra=None, pool=True, toolchain=True):
         path = self.root / name
         bundle = {"schema": schema, "suite": "trixie", "securitySuite": "trixie-security",
-                  "created": "2026-12-01T00:00:00Z", "seeds": ["python3"]}
-        files = {"bundle.json": json.dumps(bundle).encode()}
+                  "created": "2026-12-01T00:00:00Z", "seeds": ["python3"], "toolchains": []}
+        files = {"bundle.json": b""}
+        if toolchain:
+            data = b"fixture wheel bytes"
+            tool = {"name": "uv", "version": "0.13.13",
+                    "file": "uv-0.13.13-py3-none-manylinux_2_17_aarch64.whl", "size": len(data),
+                    "sha256": hashlib.sha256(data).hexdigest(), "format": "wheel"}
+            bundle["toolchains"].append(tool)
+            files["toolchains/" + tool["file"]] = data
+        files["bundle.json"] = json.dumps(bundle).encode()
         for suite in ("trixie", "trixie-security"):
             files[f"repo/dists/{suite}/InRelease"] = b"-----BEGIN PGP SIGNED MESSAGE-----\nHash: SHA256\n\n"
             files[f"repo/dists/{suite}/Release"] = b"Suite: trixie\n"
@@ -343,6 +351,9 @@ mkdir -p "$out" && : > "$out/rua"
             "unknown-member.zip": (dict(extra={"notes.txt": b"x"}), "unknown"),
             "legacy-schema.zip": (dict(schema=1), "schema"),
             "missing-bundle.zip": (dict(omit=("bundle.json",)), "bundle.json"),
+            "missing-toolchain.zip": (dict(omit=("toolchains/uv-0.13.13-py3-none-manylinux_2_17_aarch64.whl",)), "missing"),
+            "toolchain-digest.zip": (dict(extra={"toolchains/uv-0.13.13-py3-none-manylinux_2_17_aarch64.whl": b"x" * 19}), "digest"),
+            "stray-toolchain.zip": (dict(extra={"toolchains/extra.whl": b"x"}), "unknown"),
         }
         for name, (kwargs, message) in cases.items():
             with self.subTest(name=name):
@@ -353,26 +364,40 @@ mkdir -p "$out" && : > "$out/rua"
         manifest = json.loads((ROOT / 'mobile/runtime/runtime-manifest.json').read_text())
         self.assertTrue(manifest['id'].startswith('debian-'))
         self.assertEqual(manifest['architecture'], 'arm64')
-        self.assertEqual(manifest['schema'], 2)
+        self.assertEqual(manifest['schema'], 3)
         self.assertNotIn('packages', manifest)
         self.assertNotIn('snapshot', manifest)
         self.assertGreaterEqual(len(manifest['packageSeeds']), 8)
         self.assertTrue(all(re.fullmatch(r'[a-z0-9][a-z0-9+.-]*', name) for name in manifest['packageSeeds']))
         self.assertIn('python3', manifest['versionFloor'])
         self.assertIn('libc6', manifest['versionFloor'])
-        artifacts = [manifest['rootfs'], manifest['caBundle'], *manifest['toolchains']]
+        artifacts = [manifest['rootfs'], manifest['caBundle']]
         self.assertEqual(len({item['file'] for item in artifacts}), len(artifacts))
         for item in artifacts:
             self.assertEqual(Path(item['file']).name, item['file'])
             self.assertGreater(item['size'], 0)
             self.assertRegex(item['sha256'], r'^[0-9a-f]{64}$')
+        # Toolchains are resolved at install time: policy only, never pinned bytes.
+        self.assertEqual({tool['name'] for tool in manifest['toolchains']}, {'node', 'uv'})
+        for tool in manifest['toolchains']:
+            self.assertNotIn('file', tool)
+            self.assertNotIn('size', tool)
+            self.assertNotIn('sha256', tool)
+            self.assertIn(tool['format'], ('tar.gz', 'wheel'))
+            self.assertIn(tool['resolution']['provider'], ('pypi', 'nodejs-dist'))
+            self.assertTrue(tool['resolution']['index'].startswith('https://'))
+            self.assertRegex(tool['resolution']['floor'], r'^[0-9]+(?:\.[0-9]+)*$')
+            self.assertTrue(tool['mirrors'])
+            self.assertTrue(all(base.startswith('https://') for base in tool['mirrors']))
+        self.assertNotIn('github-release', json.dumps(manifest))
         ca_bundle = ROOT / 'mobile/runtime' / manifest['caBundle']['file']
         self.assertEqual(hashlib.sha256(ca_bundle.read_bytes()).hexdigest(), manifest['caBundle']['sha256'])
         self.assertEqual(ca_bundle.stat().st_size, manifest['caBundle']['size'])
         self.assertTrue((ROOT / 'mobile/runtime/install-runtime.sh').is_file())
         urls = [manifest['rootfs']['url'],
                 *(url for bases in manifest['packageSources'].values() for url in bases),
-                *(source['url'] for tool in manifest['toolchains'] for source in tool['sources'])]
+                *(tool['resolution']['index'] for tool in manifest['toolchains']),
+                *(base for tool in manifest['toolchains'] for base in tool['mirrors'])]
         for url in urls:
             self.assertTrue(url.startswith('https://'), url)
         native = json.loads((ROOT / 'mobile/runtime/native-dependencies.json').read_text())
