@@ -96,7 +96,7 @@ class Handler(BaseHTTPRequestHandler):
             if not results:
                 tool, arguments = 'runtime_info', {}
             elif len(results) == 1:
-                tool, arguments = 'bash', {'command': 'set -eu; export RUA_FIXTURE_WORKSPACE="$PWD"; for skill in native-python-fixture native-node-fixture; do (cd "skills/$skill"; cat SKILL.md; bash scripts/run.sh); done', 'yield_seconds': 10}
+                tool, arguments = 'bash', {'command': 'set -eu; export RUA_FIXTURE_WORKSPACE="$PWD"; A="$(pwd)"; while [ "$A" != "/" ] && [ ! -d "$A/agents/default/skills" ]; do A="$(dirname "$A")"; done; test -d "$A/agents/default/skills"; for skill in native-python-fixture native-node-fixture; do (cd "$A/agents/default/skills/$skill"; cat SKILL.md; bash scripts/run.sh); done', 'yield_seconds': 10}
             elif 'PYTHON_SKILL_OK' in combined and 'NODE_SKILL_OK' in combined and 'SKILL_WORKSPACE_OK' not in combined:
                 tool, arguments = 'python', {'code': "import json,pathlib; p=pathlib.Path.cwd().parent; a=json.loads((p/'python-skill-output.json').read_text()); b=json.loads((p/'node-skill-output.json').read_text()); assert a['dependency']=='PYTHON_DEPENDENCY_OK'; assert b['dependency']=='NODE_DEPENDENCY_OK'; print('SKILL_WORKSPACE_OK')", 'timeout_secs':30}
             else:
