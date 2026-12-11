@@ -25,12 +25,25 @@ class RuntimeToolchainsDeviceTest {
             }
             assertTrue(LinuxRuntimeInstaller.status + "\n" + File(context.filesDir, "runtime/install.log").readText().takeLast(2500), RuntimeToolchains.ready(context))
             assertEquals("Adding tools must preserve Debian and installed packages", installedAt, base.lastModified())
-            val artifacts = LinuxRuntimeInstaller.manifest(context).toolchains
-            assertTrue(artifacts.all { LinuxRuntimeInstaller.validCached(File(LinuxRuntimeInstaller.cache(context), it.sha256), it) })
+            val declarations = LinuxRuntimeInstaller.manifest(context).toolchains
+            val records = RuntimeToolchains.installedRecords(context)
+            assertEquals(declarations.map { it.name }, records.map { it.name })
+            assertTrue(records.all { LinuxRuntimeInstaller.validCached(File(LinuxRuntimeInstaller.cache(context), it.sha256), it.artifact) })
             val root = File(context.filesDir, "runtime/debian")
-            val node = org.json.JSONObject(File(root, "usr/local/lib/rua/toolchains/${artifacts[0].sha256}/.rua-versions.json").readText())
-            assertEquals("v24.18.0", node.getString("node"))
-            assertEquals(node.getString("npm"), node.getString("npx"))
+            for (declaration in declarations) {
+                val record = records.first { it.name == declaration.name }
+                assertTrue("${declaration.name} must satisfy its floor",
+                    RuntimeToolchains.compareVersions(record.version, declaration.floor) >= 0)
+                val marker = org.json.JSONObject(File(root, "usr/local/lib/rua/toolchains/${declaration.name}.json").readText())
+                assertEquals(record.version, marker.getString("version"))
+                assertEquals(record.sha256, marker.getString("sha256"))
+                val versions = org.json.JSONObject(File(root,
+                    "usr/local/lib/rua/toolchains/${record.sha256}/.rua-versions.json").readText())
+                assertTrue(versions.getString(declaration.name).isNotEmpty())
+            }
+            val nodeVersions = org.json.JSONObject(File(root,
+                "usr/local/lib/rua/toolchains/${records.first { it.name == "node" }.sha256}/.rua-versions.json").readText())
+            assertEquals(nodeVersions.getString("npm"), nodeVersions.getString("npx"))
             RuntimeToolchains.installCached(context)
             assertEquals(installedAt, base.lastModified())
         }
@@ -50,7 +63,7 @@ class RuntimeToolchainsDeviceTest {
             try {
                 RuntimeToolchains.installCached(context) {
                     tools.listFiles().orEmpty().filter { it.name.startsWith(".staging-") }
-                        .any { File(it, "node-v24.18.0-linux-arm64/bin/node").isFile }
+                        .any { staging -> staging.listFiles().orEmpty().any { File(it, "bin/node").isFile } }
                 }
                 fail("Cancellation ignored")
             } catch (_: java.util.concurrent.CancellationException) { }

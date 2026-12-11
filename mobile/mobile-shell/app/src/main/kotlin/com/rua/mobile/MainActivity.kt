@@ -507,7 +507,7 @@ class MainActivity : AppCompatActivity() {
     }
     private val runtimeMaterialsSummary by lazy {
         val manifest = LinuxRuntimeInstaller.manifest(this)
-        "Debian · Python · Node · uv\n下载约 ${manifest.artifacts.sumOf { it.size } / 1_000_000} MB · 需 ${String.format(Locale.ROOT, "%.1f", manifest.requiredFreeBytes / 1_000_000_000.0)} GB 可用空间"
+        "Debian · Python · Node · uv\nDebian 材料约 ${manifest.artifacts.sumOf { it.size } / 1_000_000} MB，Node/uv 安装时解析最新稳定版 · 需 ${String.format(Locale.ROOT, "%.1f", manifest.requiredFreeBytes / 1_000_000_000.0)} GB 可用空间"
     }
     private var setupView: RuntimeSetupView? = null
     private var preparedConsoleToken: String? = null

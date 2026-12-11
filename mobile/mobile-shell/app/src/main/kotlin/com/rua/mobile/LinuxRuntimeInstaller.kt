@@ -21,6 +21,21 @@ internal object LinuxRuntimeInstaller {
     /** One candidate sources.list: ordered Debian archive bases plus a diagnostic label. */
     data class PackageSourceCandidate(val label: String, val lines: List<String>)
 
+    /**
+     * A language tool whose version is resolved from an upstream index at install time.
+     * The APK carries the index/floor/mirror policy, never a pinned file or digest.
+     */
+    data class Toolchain(
+        val name: String,
+        val format: String,
+        val directory: String,
+        val commands: Map<String, String>,
+        val provider: String,
+        val index: String,
+        val floor: String,
+        val mirrors: List<String>,
+    )
+
     data class Manifest(
         val id: String,
         val suite: String,
@@ -32,10 +47,10 @@ internal object LinuxRuntimeInstaller {
         val packageSeeds: List<String>,
         val versionFloor: Map<String, String>,
         val packageSources: Map<String, List<String>>,
-        val toolchains: List<Artifact>,
+        val toolchains: List<Toolchain>,
     ) {
-        /** Downloadable materials. Debian packages are resolved from signed indexes at install time. */
-        val artifacts get() = listOf(rootfs) + toolchains
+        /** Downloadable materials. Debian packages and toolchains are resolved at install time. */
+        val artifacts get() = listOf(rootfs)
     }
 
     private val packageName = Regex("[a-z0-9][a-z0-9+.-]*")
@@ -53,9 +68,9 @@ internal object LinuxRuntimeInstaller {
     /** DEV/EVL seam: the shipped manifest text takes the same parse path as the APK asset. */
     internal fun parseManifest(text: String): Manifest = parseManifest(JSONObject(text))
 
-    /** Schema 2: the APK pins the rootfs, CA bundle, seeds, and floors, never .deb filenames. */
+    /** Schema 3: the APK pins the rootfs, CA bundle, seeds, floors, and toolchain resolution policy. */
     internal fun parseManifest(json: JSONObject): Manifest {
-        require(json.getInt("schema") == 2) { "运行环境清单版本不受支持" }
+        require(json.getInt("schema") == 3) { "运行环境清单版本不受支持" }
         require(json.getString("architecture") == "arm64") { "运行环境清单架构不符" }
         fun artifact(value: JSONObject): Artifact {
             val file = value.getString("file")
@@ -63,6 +78,44 @@ internal object LinuxRuntimeInstaller {
             val sha = value.getString("sha256")
             require(sha.matches(Regex("[a-f0-9]{64}")))
             return Artifact(file, value.getLong("size").also { require(it > 0) }, sha)
+        }
+        fun httpsUrl(value: String) {
+            require(value.matches(Regex("https://[^\\s]+")) && !value.contains('\\')) { "环境来源必须使用 HTTPS：$value" }
+        }
+        fun relativePath(value: String, label: String) {
+            require(!value.startsWith('/') && !value.contains('\\') && value.split('/').none { it.isEmpty() || it == "." || it == ".." }) {
+                "$label 路径不合法：$value"
+            }
+        }
+        fun toolchain(value: JSONObject): Toolchain {
+            require(!value.has("file") && !value.has("size") && !value.has("sha256")) { "工具链不得钉死文件或摘要" }
+            val name = value.getString("name").also { require(it.matches(Regex("[a-z][a-z0-9]*"))) { "工具链名称不合法：$it" } }
+            val format = value.getString("format").also { require(it in setOf("tar.gz", "wheel")) { "工具链格式不受支持：$it" } }
+            val directory = value.getString("directory").also {
+                relativePath(it, "工具链目录")
+                require(it.contains("{version}") && it.matches(Regex("[a-zA-Z0-9_.+{}/-]+"))) { "工具链目录模板不合法：$it" }
+                require(it.indexOf("{version}") == it.lastIndexOf("{version}")) { "工具链目录模板不合法：$it" }
+            }
+            val commands = value.getJSONObject("commands")
+            val names = commands.keys().asSequence().toList()
+            require(names.isNotEmpty() && names.all { it.matches(Regex("[a-z][a-z0-9]*")) }) { "$name 的命令名不合法" }
+            val commandPaths = names.associateWith { command ->
+                commands.getString(command).also { relativePath(it, "$name/$command") }
+            }
+            val resolution = value.getJSONObject("resolution")
+            val provider = resolution.getString("provider").also {
+                require(it in setOf("pypi", "nodejs-dist")) { "$name 的解析器不受支持：$it" }
+            }
+            val index = resolution.getString("index").also { httpsUrl(it) }
+            val floor = resolution.getString("floor").also {
+                require(it.matches(Regex("[0-9]+(\\.[0-9]+)*"))) { "$name 的版本下限不合法：$it" }
+            }
+            val mirrors = value.getJSONArray("mirrors")
+            require(mirrors.length() > 0) { "$name 缺少镜像" }
+            val bases = (0 until mirrors.length()).map { indexValue ->
+                mirrors.getString(indexValue).also { require(it.matches(httpsBase)) { "$name 镜像必须使用 HTTPS：$it" } }
+            }
+            return Toolchain(name, format, directory, commandPaths, provider, index, floor, bases)
         }
         val seeds = json.getJSONArray("packageSeeds")
         val floors = json.getJSONObject("versionFloor")
@@ -87,7 +140,8 @@ internal object LinuxRuntimeInstaller {
                 values.getString(index).also { require(it.matches(httpsBase)) { "安装源必须使用 HTTPS：$it" } }
             }
         }
-        val all = (0 until toolchains.length()).map { artifact(toolchains.getJSONObject(it)) }
+        val all = (0 until toolchains.length()).map { toolchain(toolchains.getJSONObject(it)) }
+        require(all.isNotEmpty() && all.map { it.name }.distinct().size == all.size) { "工具链声明不合法" }
         return Manifest(
             id = id,
             suite = json.getString("suite").also { require(it.matches(Regex("[a-z][a-z0-9-]*"))) },
@@ -110,7 +164,7 @@ internal object LinuxRuntimeInstaller {
 
     fun describe(context: Context): String {
         val manifest = manifest(context)
-        return "Debian ARM64、Python、Node/npm 及其依赖\n下载材料约 ${manifest.artifacts.sumOf { it.size } / 1_000_000} MB，Debian 软件包按需下载\n安装前需 ${manifest.requiredFreeBytes / 1_000_000} MB 可用空间。已有用户数据会保留。"
+        return "Debian ARM64、Python、Node/npm 及其依赖\nDebian 材料约 ${manifest.artifacts.sumOf { it.size } / 1_000_000} MB，软件包按需下载；Node/uv 安装时解析最新稳定版并校验\n安装前需 ${manifest.requiredFreeBytes / 1_000_000} MB 可用空间。已有用户数据会保留。"
     }
 
     /** Publish every guest input for install-runtime.sh into one directory bound at /run/rua-install. */
@@ -195,6 +249,22 @@ internal object LinuxRuntimeInstaller {
         val names = (0 until seeds.length()).map { seeds.getString(it) }
         require(names.all { it.matches(packageName) } && names.distinct().size == names.size) { "离线包 seeds 不合法" }
         require(manifest.packageSeeds.containsAll(names)) { "离线包 seeds 超出 APK 包集合" }
+        val rawToolchains = bundle.opt("toolchains")
+        require(rawToolchains == null || rawToolchains is org.json.JSONArray) { "离线包工具链记录不合法" }
+        val toolchains = rawToolchains as? org.json.JSONArray ?: org.json.JSONArray()
+        val declared = manifest.toolchains.associateBy { it.name }
+        val seen = mutableSetOf<String>()
+        for (index in 0 until toolchains.length()) {
+            val record = toolchains.getJSONObject(index)
+            val name = record.getString("name")
+            require(declared.containsKey(name) && seen.add(name)) { "离线包工具链超出 APK 清单：$name" }
+            require(record.getString("format") == declared.getValue(name).format) { "离线包工具链格式不符：$name" }
+            require(record.getString("version").matches(Regex("[0-9]+(\\.[0-9]+)*"))) { "离线包工具链版本不合法：$name" }
+            val file = record.getString("file")
+            require(file.matches(Regex("[a-zA-Z0-9_.+%~-]+")) && file != "." && file != "..") { "离线包工具链文件名不合法：$name" }
+            require(record.getLong("size") > 0) { "离线包工具链大小不合法：$name" }
+            require(record.getString("sha256").matches(Regex("[a-f0-9]{64}"))) { "离线包工具链摘要不合法：$name" }
+        }
         return bundle
     }
 
@@ -225,13 +295,13 @@ internal object LinuxRuntimeInstaller {
             cache.listFiles()?.filter { it.isDirectory && it.name.startsWith("offline-tmp-") }?.forEach {
                 runCatching { removeStaging(it) }
             }
-            val artifacts = (listOf(manifest.rootfs) + manifest.toolchains).associateBy { it.file }
             val seen = mutableSetOf<String>()
             val working = File(cache, "offline-tmp-" + java.util.UUID.randomUUID())
             check(working.mkdirs()) { "无法创建离线材料目录" }
             var bundle: JSONObject? = null
             var bundleDigest: String? = null
             var repoRoot: File? = null
+            var toolchains: List<RuntimeToolchains.Record> = emptyList()
             var poolCount = 0
             var total = 0L
             ZipInputStream(input).use { zip ->
@@ -246,14 +316,20 @@ internal object LinuxRuntimeInstaller {
                             require(seen.size == 1) { "离线包必须以 bundle.json 开头，请重新生成离线包" }
                             val bytes = readZipMember(zip, name, offlineBundleLimit, cancelled)
                             bundleDigest = hash(bytes.inputStream())
-                            bundle = validateOfflineBundle(JSONObject(String(bytes, Charsets.UTF_8)), manifest)
+                            val parsed = validateOfflineBundle(JSONObject(String(bytes, Charsets.UTF_8)), manifest)
+                            bundle = parsed
+                            toolchains = RuntimeToolchains.parseBundleRecords(context, parsed)
                             working.resolve(name).writeBytes(bytes)
                             repoRoot = File(working, "repo").apply { check(mkdirs()) { "无法创建离线材料目录" } }
                             total += bytes.size
                         }
-                        name in artifacts -> {
-                            val artifact = artifacts.getValue(name)
-                            verifiedCopy(zip, File(cache, artifact.sha256), artifact, cancelled)
+                        name == manifest.rootfs.file -> {
+                            verifiedCopy(zip, File(cache, manifest.rootfs.sha256), manifest.rootfs, cancelled)
+                        }
+                        name.startsWith("toolchains/") -> {
+                            val record = toolchains.firstOrNull { "toolchains/" + it.file == name }
+                                ?: error("离线包包含未知工具链：$name，请重新生成离线包")
+                            verifiedCopy(zip, File(cache, record.sha256), record.artifact, cancelled)
                         }
                         name.startsWith("repo/") -> {
                             val repo = repoRoot ?: error("离线包必须以 bundle.json 开头，请重新生成离线包")
@@ -277,9 +353,11 @@ internal object LinuxRuntimeInstaller {
             val repo = repoRoot ?: error("离线包格式不兼容：缺少 repo/，请重新生成离线包")
             require(poolCount > 0) { "离线包不包含任何软件包" }
             verifyOfflineLayout(repo, parsed)
-            for (artifact in listOf(manifest.rootfs) + manifest.toolchains) {
-                require(validCached(File(cache, artifact.sha256), artifact)) { "离线材料不完整：缺少 ${artifact.file}" }
+            require(validCached(File(cache, manifest.rootfs.sha256), manifest.rootfs)) { "离线材料不完整：缺少 ${manifest.rootfs.file}" }
+            for (record in toolchains) {
+                require(validCached(File(cache, record.sha256), record.artifact)) { "离线材料不完整：缺少 ${record.file}" }
             }
+            if (toolchains.isNotEmpty()) RuntimeToolchains.publish(context, toolchains)
             syncTree(working)
             val finalDir = File(cache, "offline-" + bundleDigest!!)
             if (finalDir.exists()) removeStaging(finalDir)
@@ -456,6 +534,43 @@ internal object LinuxRuntimeInstaller {
     }
 
     internal fun extractRootfs(input: InputStream, root: File, cancelled: () -> Boolean = { false }, onExtractedFile: () -> Unit = {}) {
+        extractArchive(input, "tar.gz", root, cancelled, onExtractedFile)
+    }
+
+    /** Extract a downloaded toolchain: Node's tar.gz or uv's wheel, with the same traversal checks. */
+    internal fun extractArchive(input: InputStream, format: String, root: File, cancelled: () -> Boolean = { false }, onExtractedFile: () -> Unit = {}) {
+        when (format) {
+            "tar.gz" -> extractTarGz(input, root, cancelled, onExtractedFile)
+            "wheel", "zip" -> extractZip(input, root, cancelled, onExtractedFile)
+            else -> error("不支持的归档类型：$format")
+        }
+    }
+
+    private fun extractZip(input: InputStream, root: File, cancelled: () -> Boolean, onExtractedFile: () -> Unit) {
+        ZipInputStream(input).use { zip ->
+            while (true) {
+                checkCancelled(cancelled)
+                val entry = zip.nextEntry ?: break
+                val name = entry.name.removePrefix("./").trimEnd('/')
+                if (name.isEmpty() || name == ".") continue
+                val target = guestFile(root, name)
+                check(target.parentFile!!.isDirectory || target.parentFile!!.mkdirs())
+                if (entry.isDirectory) {
+                    check(target.isDirectory || target.mkdirs())
+                    continue
+                }
+                val temporary = File.createTempFile("extract-", ".part", target.parentFile)
+                try {
+                    FileOutputStream(temporary).use { output -> zip.copyTo(output); output.fd.sync() }
+                    Os.chmod(temporary.path, if (name.contains(".data/scripts/")) 0x1ed else 0x1a4)
+                    check(temporary.renameTo(target))
+                    onExtractedFile()
+                } finally { temporary.delete() }
+            }
+        }
+    }
+
+    private fun extractTarGz(input: InputStream, root: File, cancelled: () -> Boolean, onExtractedFile: () -> Unit) {
         val hardlinks = mutableListOf<Pair<File, File>>()
         TarArchiveInputStream(GZIPInputStream(input)).use { tar ->
             while (true) {

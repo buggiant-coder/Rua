@@ -89,7 +89,11 @@ class NativeTerminalDeviceTest {
                 val id = open(token)
                 val marker = File(workspace, "update-terminal-version").also { it.delete() }
                 api(token, "POST", "/sessions/$id/input", viewerBody().put("data", "node --version > update-terminal-version\n"))
-                await("Terminal command did not execute") { marker.isFile && marker.readText().trim() == "v24.18.0" }
+                await("Terminal command did not execute") {
+                    val expected = RuntimeToolchains.installedRecords(context).firstOrNull { it.name == "node" }
+                        ?.let { "v" + it.version }
+                    marker.isFile && expected != null && marker.readText().trim() == expected
+                }
                 RuntimeGateDeviceTest.assertUpdateBusy(context)
                 api(token, "DELETE", "/sessions/$id?browser_viewer_id=$viewer")
                 await("Last terminal left an idle Node bridge holding the update lease") { bridgePids().isEmpty() }

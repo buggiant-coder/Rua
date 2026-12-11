@@ -1,5 +1,5 @@
 {
-  "schema": 2,
+  "schema": 3,
   "id": "debian-trixie-20261027-arm64",
   "suite": "trixie",
   "architecture": "arm64",
@@ -26,6 +26,7 @@
     "file",
     "git",
     "less",
+    "libatomic1",
     "locales",
     "openssl",
     "procps",
@@ -59,64 +60,46 @@
   "toolchains": [
     {
       "name": "node",
-      "version": "24.18.0",
-      "architecture": "arm64",
-      "file": "node-v24.18.0-linux-arm64.tar.gz",
-      "size": 56979089,
-      "sha256": "6b4484c2190274175df9aa8f28e2d758a819cb1c1fe6ab481e2f95b463ab8508",
-      "directory": "node-v24.18.0-linux-arm64",
+      "format": "tar.gz",
+      "directory": "node-v{version}-linux-arm64",
       "commands": {
         "node": "bin/node",
         "npm": "bin/npm",
         "npx": "bin/npx"
       },
-      "sources": [
-        {
-          "name": "Node 官方",
-          "url": "https://nodejs.org/dist/v24.18.0/node-v24.18.0-linux-arm64.tar.gz"
-        },
-        {
-          "name": "npmmirror",
-          "url": "https://npmmirror.com/mirrors/node/v24.18.0/node-v24.18.0-linux-arm64.tar.gz"
-        },
-        {
-          "name": "npmmirror CDN",
-          "url": "https://registry.npmmirror.com/-/binary/node/v24.18.0/node-v24.18.0-linux-arm64.tar.gz"
-        },
-        {
-          "name": "华为云",
-          "url": "https://repo.huaweicloud.com/nodejs/v24.18.0/node-v24.18.0-linux-arm64.tar.gz"
-        }
+      "resolution": {
+        "provider": "nodejs-dist",
+        "index": "https://nodejs.org/dist/index.json",
+        "floor": "24.0.0"
+      },
+      "mirrors": [
+        "https://mirrors.tuna.tsinghua.edu.cn/nodejs-release/",
+        "https://npmmirror.com/mirrors/node/"
       ]
     },
     {
       "name": "uv",
-      "version": "0.13.7",
-      "architecture": "arm64",
-      "file": "uv-aarch64-unknown-linux-musl.tar.gz",
-      "size": 16888574,
-      "sha256": "2d3ec076a0c4c0e8250bb6418c44080828b544f1a3be0b6e46adf9fb6923de45",
-      "directory": "uv-aarch64-unknown-linux-musl",
+      "format": "wheel",
+      "directory": "uv-{version}.data/scripts",
       "commands": {
         "uv": "uv",
         "uvx": "uvx"
       },
-      "sources": [
-        {
-          "name": "中科大",
-          "url": "https://mirrors.ustc.edu.cn/github-release/astral-sh/uv/0.13.7/uv-aarch64-unknown-linux-musl.tar.gz"
-        },
-        {
-          "name": "Astral 官方",
-          "url": "https://github.com/astral-sh/uv/releases/download/0.13.7/uv-aarch64-unknown-linux-musl.tar.gz"
-        }
+      "resolution": {
+        "provider": "pypi",
+        "index": "https://pypi.org/rss/project/uv/releases.xml",
+        "floor": "0.13.7"
+      },
+      "mirrors": [
+        "https://pypi.tuna.tsinghua.edu.cn/",
+        "https://mirrors.aliyun.com/pypi/",
+        "https://mirrors.cloud.tencent.com/pypi/",
+        "https://repo.huaweicloud.com/repository/pypi/"
       ]
     }
   ],
   "compatibility": {
     "debian": "13",
-    "python": "3.13",
-    "node": "24",
-    "uv": "0"
+    "python": "3.13"
   }
 }

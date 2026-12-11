@@ -76,7 +76,11 @@ class NativeAgentDeviceTest {
                 api(token, "PUT", "/models/active", """{"provider_id":"$provider","model":"native-runtime-model"}""")
                 val chat = api(token, "POST", "/chats", """{"agent_id":"default","name":"Debian real Agent acceptance","user_id":"native-e2e","channel":"console","meta":{},"model":{"provider_id":"$provider","model":"native-runtime-model","thinking_strength":"off"}}""")
                 val id = chat.getString("id")
-                val submitted = api(token, "POST", "/chats/$id/console/submit", JSONObject().put("message", if (skills) "native-runtime-skills" else "native-runtime-agent-check").toString())
+                // A freshly created chat has no persisted header yet, so the submit carries
+                // the chat's own agent, mirroring the console client's draft behavior.
+                val submitted = api(token, "POST", "/chats/$id/console/submit", JSONObject()
+                    .put("agent_id", "default")
+                    .put("message", if (skills) "native-runtime-skills" else "native-runtime-agent-check").toString())
                 check(submitted.getBoolean("accepted"))
                 val end = SystemClock.elapsedRealtime() + 180_000
                 var snapshot = ""
@@ -88,16 +92,20 @@ class NativeAgentDeviceTest {
                 }
                 assertTrue(snapshot.take(5000), snapshot.contains("NATIVE_AGENT_ALL_PASS"))
                 if (skills) {
-                    assertTrue("Inventory must report probed Node", snapshot.contains("v24.18.0"))
-                    assertTrue("Inventory must report probed uv", snapshot.contains("0.13.7"))
-                    val workspace = File(context.filesDir, "home/.rua/agents/default")
-                    assertTrue(File(workspace, "python-skill-output.json").isFile)
-                    assertTrue(File(workspace, "node-skill-output.json").isFile)
-                    assertEquals("/usr/bin/python3", android.system.Os.readlink(File(workspace, "skills/native-python-fixture/.venv/bin/python").path))
-                    assertTrue(File(workspace, "skills/native-python-fixture/.venv/lib/python3.13/site-packages/rua_fixture_dependency/__init__.py").isFile)
-                    assertTrue(File(workspace, "skills/native-node-fixture/node_modules/rua-fixture-package/index.js").isFile)
+                    val records = RuntimeToolchains.installedRecords(context)
+                    val nodeVersion = records.first { it.name == "node" }.version
+                    val uvVersion = records.first { it.name == "uv" }.version
+                    assertTrue("Inventory must report probed Node v$nodeVersion", snapshot.contains("v$nodeVersion"))
+                    assertTrue("Inventory must report probed uv $uvVersion", snapshot.contains(uvVersion))
+                    val chatWorkspace = File(context.filesDir, "home/.rua/chats/$id/workdir")
+                    val agentWorkspace = File(context.filesDir, "home/.rua/agents/default")
+                    assertTrue(File(chatWorkspace, "python-skill-output.json").isFile)
+                    assertTrue(File(chatWorkspace, "node-skill-output.json").isFile)
+                    assertEquals("/usr/bin/python3", android.system.Os.readlink(File(agentWorkspace, "skills/native-python-fixture/.venv/bin/python").path))
+                    assertTrue(File(agentWorkspace, "skills/native-python-fixture/.venv/lib/python3.13/site-packages/rua_fixture_dependency/__init__.py").isFile)
+                    assertTrue(File(agentWorkspace, "skills/native-node-fixture/node_modules/rua-fixture-package/index.js").isFile)
                 } else {
-                val output = File(context.filesDir, "home/.rua/agents/default/native-output.json")
+                val output = File(context.filesDir, "home/.rua/chats/$id/workdir/native-output.json")
                 assertTrue("Guest writes are visible in canonical host workspace", output.isFile)
                 val result = JSONObject(output.readText())
                 assertEquals(0, result.getInt("uid"))
@@ -108,7 +116,7 @@ class NativeAgentDeviceTest {
                     marker.delete()
                     val controlChat = api(token, "POST", "/chats", """{"agent_id":"default","name":"$mode","user_id":"native-e2e","channel":"console","meta":{},"model":{"provider_id":"$provider","model":"native-runtime-model","thinking_strength":"off"}}""")
                     val controlId = controlChat.getString("id")
-                    val controlSubmit = api(token, "POST", "/chats/$controlId/console/submit", """{"message":"native-runtime-$mode"}""")
+                    val controlSubmit = api(token, "POST", "/chats/$controlId/console/submit", """{"agent_id":"default","message":"native-runtime-$mode"}""")
                     val startedDeadline = SystemClock.elapsedRealtime() + 20_000
                     fun childPids(): List<String> = runCatching {
                         marker.readText().trim().split(' ').filter { it.toIntOrNull() != null }
