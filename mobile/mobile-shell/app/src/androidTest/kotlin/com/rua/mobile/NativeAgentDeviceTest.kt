@@ -88,8 +88,11 @@ class NativeAgentDeviceTest {
                 }
                 assertTrue(snapshot.take(5000), snapshot.contains("NATIVE_AGENT_ALL_PASS"))
                 if (skills) {
-                    assertTrue("Inventory must report probed Node", snapshot.contains("v24.18.0"))
-                    assertTrue("Inventory must report probed uv", snapshot.contains("0.13.7"))
+                    val records = RuntimeToolchains.installedRecords(context)
+                    val nodeVersion = records.first { it.name == "node" }.version
+                    val uvVersion = records.first { it.name == "uv" }.version
+                    assertTrue("Inventory must report probed Node v$nodeVersion", snapshot.contains("v$nodeVersion"))
+                    assertTrue("Inventory must report probed uv $uvVersion", snapshot.contains(uvVersion))
                     val workspace = File(context.filesDir, "home/.rua/agents/default")
                     assertTrue(File(workspace, "python-skill-output.json").isFile)
                     assertTrue(File(workspace, "node-skill-output.json").isFile)

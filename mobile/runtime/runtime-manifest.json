@@ -26,6 +26,7 @@
     "file",
     "git",
     "less",
+    "libatomic1",
     "locales",
     "openssl",
     "procps",
