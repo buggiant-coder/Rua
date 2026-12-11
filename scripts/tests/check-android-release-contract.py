@@ -390,6 +390,14 @@ mkdir -p "$out" && : > "$out/rua"
             self.assertTrue(tool['mirrors'])
             self.assertTrue(all(base.startswith('https://') for base in tool['mirrors']))
         self.assertNotIn('github-release', json.dumps(manifest))
+        # Domestic mirrors are the preferred group; the official Debian archive is last.
+        for archive, official in (('debian', 'https://deb.debian.org/debian/'),
+                                  ('security', 'https://deb.debian.org/debian-security/')):
+            sources = manifest['packageSources'][archive]
+            self.assertGreater(len(sources), 1, archive)
+            self.assertEqual(sources[-1], official, archive)
+            self.assertTrue(all(base.startswith('https://') for base in sources), archive)
+            self.assertNotIn(official, sources[:-1], archive)
         ca_bundle = ROOT / 'mobile/runtime' / manifest['caBundle']['file']
         self.assertEqual(hashlib.sha256(ca_bundle.read_bytes()).hexdigest(), manifest['caBundle']['sha256'])
         self.assertEqual(ca_bundle.stat().st_size, manifest['caBundle']['size'])

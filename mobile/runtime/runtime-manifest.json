@@ -43,18 +43,18 @@
   },
   "packageSources": {
     "debian": [
-      "https://deb.debian.org/debian/",
       "https://mirrors.tuna.tsinghua.edu.cn/debian/",
       "https://mirrors.ustc.edu.cn/debian/",
       "https://repo.huaweicloud.com/debian/",
-      "https://mirrors.aliyun.com/debian/"
+      "https://mirrors.aliyun.com/debian/",
+      "https://deb.debian.org/debian/"
     ],
     "security": [
-      "https://deb.debian.org/debian-security/",
       "https://mirrors.tuna.tsinghua.edu.cn/debian-security/",
       "https://mirrors.ustc.edu.cn/debian-security/",
       "https://repo.huaweicloud.com/debian-security/",
-      "https://mirrors.aliyun.com/debian-security/"
+      "https://mirrors.aliyun.com/debian-security/",
+      "https://deb.debian.org/debian-security/"
     ]
   },
   "toolchains": [
