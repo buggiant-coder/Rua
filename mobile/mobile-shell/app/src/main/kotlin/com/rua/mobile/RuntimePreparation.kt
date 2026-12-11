@@ -177,12 +177,14 @@ internal object RuntimePreparation {
         val root = json.getJSONObject("rootfs")
         val cache = LinuxRuntimeInstaller.cache(context)
         if (!LinuxRuntimeInstaller.validCached(File(cache, manifest.rootfs.sha256), manifest.rootfs)) {
+            // Domestic first: resolve DaoCloud's token and pinned manifest before touching
+            // the Docker registry, which is contacted only when DaoCloud cannot serve it.
             val registries = listOf(
-                Triple("Docker 官方", "https://registry-1.docker.io/v2/library/debian/", "https://auth.docker.io/token?service=registry.docker.io&scope=repository%3Alibrary%2Fdebian%3Apull"),
                 Triple("DaoCloud", "https://m.daocloud.io/v2/docker.io/library/debian/", "https://m.daocloud.io/auth/token?service=m.daocloud.io&scope=repository%3Adocker.io%2Flibrary%2Fdebian%3Apull"),
+                Triple("Docker 官方", "https://registry-1.docker.io/v2/library/debian/", "https://auth.docker.io/token?service=registry.docker.io&scope=repository%3Alibrary%2Fdebian%3Apull"),
             )
-            val sources = downloader.prepareSources(registries.map { (name, base, tokenUrl) ->
-                {
+            val source = registries.asSequence().mapNotNull { (name, base, tokenUrl) ->
+                val job: () -> RuntimeMirrorDownloader.Source = {
                     val token = JSONObject(String(downloader.metadata(RuntimeMirrorDownloader.Source(name, tokenUrl)), Charsets.UTF_8)).getString("token")
                     val headers = mapOf("Authorization" to "Bearer $token", "Accept" to "application/vnd.oci.image.manifest.v1+json")
                     val metadata = downloader.metadata(RuntimeMirrorDownloader.Source(name, base + "manifests/" + root.getString("ociManifest"), headers))
@@ -192,15 +194,19 @@ internal object RuntimePreparation {
                     check((0 until layers.length()).any { layers.getJSONObject(it).getString("digest") == "sha256:${manifest.rootfs.sha256}" })
                     RuntimeMirrorDownloader.Source(name, base + "blobs/sha256:" + manifest.rootfs.sha256, headers)
                 }
-            })
-            downloader.download(manifest.rootfs, File(cache, manifest.rootfs.sha256), sources)
+                downloader.prepareSources(listOf(job)).firstOrNull()
+            }.firstOrNull()
+            check(source != null) { "没有可用的 Debian 镜像" }
+            downloader.download(manifest.rootfs, File(cache, manifest.rootfs.sha256), listOf(source))
         }
-        // Both archives are probed once; their rankings are paired into at most three candidates.
+        // Domestic mirrors are probed as one group per archive; the Debian CDN archive is
+        // probed only when every domestic mirror for that archive is unavailable. Rankings
+        // are then paired into at most three candidates, exactly as before.
         LinuxRuntimeInstaller.report("正在探测 Debian 安装源")
-        val rankings = downloader.probe(listOf(
-            archive(manifest, "debian", "dists/${manifest.suite}/InRelease"),
-            archive(manifest, "security", "dists/${manifest.suite}-security/InRelease"),
-        )).associateBy { it.name }
+        val rankings = listOf(
+            probeArchive(manifest, downloader, "debian", "dists/${manifest.suite}/InRelease"),
+            probeArchive(manifest, downloader, "security", "dists/${manifest.suite}-security/InRelease"),
+        ).associateBy { it.name }
         val debian = rankings.getValue("debian").mirrors
         val security = rankings.getValue("security").mirrors
         val candidates = (0 until 3).mapNotNull { index ->
@@ -218,9 +224,35 @@ internal object RuntimePreparation {
         return candidates
     }
 
-    private fun archive(manifest: LinuxRuntimeInstaller.Manifest, name: String, inReleasePath: String) =
+    private val officialDebian = Regex("^https://deb\\.debian\\.org/")
+
+    /** The official Debian CDN is the last-resort group, never a latency competitor. */
+    internal fun splitDebianSources(bases: List<String>): Pair<List<String>, List<String>> =
+        bases.filterNot { officialDebian.containsMatchIn(it) } to bases.filter { officialDebian.containsMatchIn(it) }
+
+    private fun probeArchive(
+        manifest: LinuxRuntimeInstaller.Manifest,
+        downloader: RuntimeMirrorDownloader,
+        name: String,
+        inReleasePath: String,
+    ): RuntimeMirrorDownloader.ArchiveRanking {
+        val (domestic, official) = splitDebianSources(manifest.packageSources.getValue(name))
+        var last: Exception? = null
+        for (group in listOf(domestic, official).filter { it.isNotEmpty() }) {
+            try {
+                return downloader.probe(listOf(archive(name, inReleasePath, group))).single()
+            } catch (error: CancellationException) {
+                throw error
+            } catch (error: Exception) {
+                last = error
+            }
+        }
+        error("没有可用的 ${name} 安装源：${last?.message}")
+    }
+
+    private fun archive(name: String, inReleasePath: String, bases: List<String>) =
         RuntimeMirrorDownloader.Archive(name, inReleasePath,
-            manifest.packageSources.getValue(name).map { base ->
+            bases.map { base ->
                 RuntimeMirrorDownloader.Mirror(base.removePrefix("https://").trimEnd('/'), base)
             })
     private fun downloadToolchains(context: Context, downloader: RuntimeMirrorDownloader) {

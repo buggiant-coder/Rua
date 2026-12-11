@@ -2,6 +2,7 @@ package com.rua.mobile
 
 import android.content.Context
 import android.system.Os
+import android.util.Log
 import org.json.JSONObject
 import java.io.File
 import java.net.URI
@@ -11,14 +12,15 @@ import java.util.concurrent.CancellationException
 /**
  * Resolves and installs the latest supported Node/uv at install time.
  *
- * The APK only carries the upstream index, a version floor, and mirror bases. Each
- * candidate version is resolved through its official metadata, downloaded from a
- * mirror (official host as the last resort), checked by size + SHA-256, extracted,
- * and finally probed by actually running its commands inside the guest.
+ * The APK only carries the upstream index, a version floor, and mirror bases. Domestic
+ * mirrors resolve and serve materials first; each upstream host is contacted only after
+ * every domestic source failed. Every artifact is still checked by size + SHA-256,
+ * extracted, and probed by running its commands inside the guest.
  *
- * Endpoints: uv uses https://pypi.org/rss/project/uv/releases.xml then the
- * per-version JSON; Node uses https://nodejs.org/dist/index.json and each
- * release's SHASUMS256.txt. Both index addresses are shipped in the manifest.
+ * Endpoints: uv resolves from the Tsinghua PEP 503 simple index (one request yields the
+ * version, filename, and sha256), falling back to the PyPI release RSS plus per-version
+ * JSON. Node resolves its index and SHASUMS256.txt from Tsinghua/npmmirror first, falling
+ * back to nodejs.org.
  */
 internal object RuntimeToolchains {
     private const val planName = "toolchains.json"
@@ -134,26 +136,31 @@ internal object RuntimeToolchains {
 
     fun resolveAndDownload(context: Context, downloader: RuntimeMirrorDownloader, cancelled: () -> Boolean = { false }): List<Record> {
         val records = declarations(context).map { declaration ->
-            val versions = candidateVersions(declaration, downloader)
-            check(versions.isNotEmpty()) { "没有满足版本下限 ${declaration.floor} 的 ${declaration.name} 版本" }
+            val candidates = candidates(declaration, downloader)
+            check(candidates.isNotEmpty()) { "没有可用的 ${declaration.name} 版本（版本下限 ${declaration.floor}）" }
             var last: Exception? = null
-            for (version in versions) {
+            for (candidate in candidates) {
                 if (cancelled()) throw CancellationException("已取消环境准备")
                 try {
-                    val candidate = describe(declaration, version, downloader)
-                    val sources = declaration.mirrors.map { base ->
-                        RuntimeMirrorDownloader.Source(mirrorName(base), base.trimEnd('/') + candidate.path)
-                    } + RuntimeMirrorDownloader.Source(candidate.officialName, candidate.officialUrl)
-                    LinuxRuntimeInstaller.report("正在下载 ${declaration.name} ${version}")
-                    downloader.download(candidate.artifact, File(LinuxRuntimeInstaller.cache(context), candidate.artifact.sha256), sources)
+                    val mirrors = declaration.mirrors.map { base ->
+                        RuntimeMirrorDownloader.Source(mirrorName(base), artifactUrl(base, candidate.path))
+                    }
+                    LinuxRuntimeInstaller.report("正在下载 ${declaration.name} ${candidate.version}")
+                    downloadArtifact(
+                        downloader,
+                        candidate.artifact,
+                        File(LinuxRuntimeInstaller.cache(context), candidate.artifact.sha256),
+                        mirrors,
+                        RuntimeMirrorDownloader.Source(candidate.officialName, candidate.officialUrl),
+                    )
                     return@map Record(
                         name = declaration.name,
-                        version = version,
+                        version = candidate.version,
                         file = candidate.artifact.file,
                         size = candidate.artifact.size,
                         sha256 = candidate.artifact.sha256,
                         format = declaration.format,
-                        directory = declaration.directory.replace("{version}", version),
+                        directory = declaration.directory.replace("{version}", candidate.version),
                     )
                 } catch (error: CancellationException) {
                     throw error
@@ -161,20 +168,87 @@ internal object RuntimeToolchains {
                     last = error
                 }
             }
-            error("无法安装 ${declaration.name} ${versions.first()}：${last?.message}")
+            error("无法安装 ${declaration.name} ${candidates.first().version}：${last?.message}")
         }
         publish(context, records)
         return records
     }
 
-    private fun candidateVersions(declaration: LinuxRuntimeInstaller.Toolchain, downloader: RuntimeMirrorDownloader): List<String> =
+    private fun candidates(declaration: LinuxRuntimeInstaller.Toolchain, downloader: RuntimeMirrorDownloader): List<Candidate> =
         when (declaration.provider) {
-            "pypi" -> pypiVersions(declaration, downloader)
-            "nodejs-dist" -> nodeVersions(declaration, downloader)
+            "pypi" -> uvCandidates(declaration, downloader)
+            "nodejs-dist" -> nodeVersions(declaration, downloader).mapNotNull { version ->
+                attempt { nodeCandidate(declaration, version, downloader) }
+            }
             else -> error("不支持的解析器：${declaration.provider}")
         }
 
-    private fun pypiVersions(declaration: LinuxRuntimeInstaller.Toolchain, downloader: RuntimeMirrorDownloader): List<String> {
+    /** Domestic simple index: one request yields the version, filename, and sha256. */
+    private const val tunaUvIndex = "https://pypi.tuna.tsinghua.edu.cn/simple/uv/"
+    private val hrefPattern = Regex("href=\"([^\"]+)\"")
+    private val uvWheelVersion = Regex("^uv-([0-9]+(?:\\.[0-9]+)+)-")
+
+    internal data class UvWheel(val version: String, val file: String, val path: String, val sha256: String)
+
+    /** Resolves arm64 uv wheels from a PEP 503 simple index, newest version first, one wheel per version. */
+    internal fun parseTunaUvIndex(html: String, floor: String): List<UvWheel> =
+        hrefPattern.findAll(html).mapNotNull { match ->
+            val href = match.groupValues[1]
+            val file = href.substringBefore('#').substringAfterLast('/')
+            val sha = href.substringAfter('#', "")
+                .takeIf { it.startsWith("sha256=") }?.removePrefix("sha256=")?.lowercase()
+            val version = uvWheelVersion.find(file)?.groupValues?.get(1)
+            val path = runCatching { URI(tunaUvIndex).resolve(href.substringBefore('#')).path }.getOrNull()
+            if (!file.endsWith(".whl") || !file.contains("aarch64") || version == null ||
+                sha == null || !sha.matches(Regex("[a-f0-9]{64}")) ||
+                compareVersions(version, floor) < 0 || path == null || !path.startsWith("/packages/")) {
+                null
+            } else {
+                UvWheel(version, file, path, sha)
+            }
+        }
+            .distinctBy { it.file }
+            .sortedWith { left, right ->
+                val byVersion = compareVersions(right.version, left.version)
+                if (byVersion != 0) byVersion
+                else (if (left.file.contains("manylinux")) 0 else 1) - (if (right.file.contains("manylinux")) 0 else 1)
+            }
+            .distinctBy { it.version }
+            .take(3)
+            .toList()
+
+    /** Resolve from the domestic simple index first; RSS + per-version JSON is the fallback. */
+    private fun uvCandidates(declaration: LinuxRuntimeInstaller.Toolchain, downloader: RuntimeMirrorDownloader): List<Candidate> {
+        val simplified = try {
+            val html = String(
+                downloader.metadata(RuntimeMirrorDownloader.Source("清华 PyPI 镜像", tunaUvIndex), 8 shl 20, 12_000),
+                Charsets.UTF_8,
+            )
+            parseTunaUvIndex(html, declaration.floor).mapNotNull { wheel -> attempt { uvWheelCandidate(declaration, wheel, downloader) } }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("RuaRuntime", "清华 simple 索引不可用，改用 PyPI RSS", error)
+            emptyList()
+        }
+        if (simplified.isNotEmpty()) return simplified
+        return uvRssVersions(declaration, downloader).mapNotNull { version -> attempt { uvCandidate(declaration, version, downloader) } }
+    }
+
+    private fun uvWheelCandidate(
+        declaration: LinuxRuntimeInstaller.Toolchain,
+        wheel: UvWheel,
+        downloader: RuntimeMirrorDownloader,
+    ): Candidate {
+        val mirrors = declaration.mirrors.map { base ->
+            RuntimeMirrorDownloader.Source(mirrorName(base), artifactUrl(base, wheel.path))
+        }
+        val official = RuntimeMirrorDownloader.Source("PyPI 官方", "https://files.pythonhosted.org" + wheel.path)
+        val size = domesticFirstLength(downloader, mirrors, official)
+        return Candidate(wheel.version, LinuxRuntimeInstaller.Artifact(wheel.file, size, wheel.sha256), wheel.path, "PyPI 官方", official.url)
+    }
+
+    private fun uvRssVersions(declaration: LinuxRuntimeInstaller.Toolchain, downloader: RuntimeMirrorDownloader): List<String> {
         val rss = String(downloader.metadata(RuntimeMirrorDownloader.Source("PyPI", declaration.index), 1 shl 20, 8_000), Charsets.UTF_8)
         return Regex("<title>\\s*([^<]+?)\\s*</title>").findAll(rss)
             .map { it.groupValues[1].trim() }
@@ -185,7 +259,7 @@ internal object RuntimeToolchains {
             .toList()
     }
 
-    private fun pypiCandidate(declaration: LinuxRuntimeInstaller.Toolchain, version: String, downloader: RuntimeMirrorDownloader): Candidate {
+    private fun uvCandidate(declaration: LinuxRuntimeInstaller.Toolchain, version: String, downloader: RuntimeMirrorDownloader): Candidate {
         val base = declaration.index.substringBefore("/rss/", missingDelimiterValue = "")
         check(base.startsWith("https://")) { "PyPI 索引地址不合法" }
         val url = "$base/pypi/${declaration.name}/$version/json"
@@ -209,8 +283,17 @@ internal object RuntimeToolchains {
         return Candidate(version, artifact, path, "PyPI 官方", wheel.getString("url"))
     }
 
+    /** Domestic mirrors first; the nodejs.org index/SHASUMS are consulted only after every mirror fails. */
+    internal fun nodeIndexUrls(index: String, mirrors: List<String>): List<String> =
+        (mirrors.map { it.trimEnd('/') + "/index.json" } + index).distinct()
+
+    internal fun nodeSumsUrls(index: String, mirrors: List<String>, version: String): List<String> {
+        val officialBase = index.removeSuffix("index.json")
+        return (mirrors.map { it.trimEnd('/') + "/v$version/SHASUMS256.txt" } + (officialBase + "v$version/SHASUMS256.txt")).distinct()
+    }
+
     private fun nodeVersions(declaration: LinuxRuntimeInstaller.Toolchain, downloader: RuntimeMirrorDownloader): List<String> {
-        val indexes = (listOf(declaration.index) + declaration.mirrors.map { it + "index.json" }).distinct()
+        val indexes = nodeIndexUrls(declaration.index, declaration.mirrors)
         val failures = mutableListOf<String>()
         for (url in indexes) {
             try {
@@ -231,6 +314,7 @@ internal object RuntimeToolchains {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                Log.w("RuaRuntime", "Node 版本索引不可用：$url", error)
                 failures.add("$url: ${error.message}")
             }
         }
@@ -242,10 +326,9 @@ internal object RuntimeToolchains {
         check(officialBase != declaration.index && officialBase.endsWith("/")) { "Node 索引地址不合法" }
         val file = "node-v$version-linux-arm64.tar.gz"
         val path = "v$version/$file"
-        val sumsUrls = (listOf(officialBase + "v$version/SHASUMS256.txt") + declaration.mirrors.map { it + "v$version/SHASUMS256.txt" }).distinct()
         var sha: String? = null
         var failure: Exception? = null
-        for (url in sumsUrls) {
+        for (url in nodeSumsUrls(declaration.index, declaration.mirrors, version)) {
             try {
                 val text = String(downloader.metadata(RuntimeMirrorDownloader.Source("Node 校验和", url), 1 shl 20, 8_000), Charsets.UTF_8)
                 sha = text.lineSequence().mapNotNull { line ->
@@ -256,22 +339,58 @@ internal object RuntimeToolchains {
             } catch (error: CancellationException) {
                 throw error
             } catch (error: Exception) {
+                Log.w("RuaRuntime", "Node 校验和不可用：$url", error)
                 failure = error
             }
         }
         check(sha != null) { "无法校验 Node $version：${failure?.message}" }
-        val sources = declaration.mirrors.map { RuntimeMirrorDownloader.Source(mirrorName(it), it.trimEnd('/') + "/" + path) } +
-            RuntimeMirrorDownloader.Source("Node 官方", officialBase + path)
-        val size = downloader.contentLength(sources)
-        return Candidate(version, LinuxRuntimeInstaller.Artifact(file, size, sha), path, "Node 官方", officialBase + path)
+        val mirrors = declaration.mirrors.map { RuntimeMirrorDownloader.Source(mirrorName(it), artifactUrl(it, path)) }
+        val official = RuntimeMirrorDownloader.Source("Node 官方", officialBase + path)
+        val size = domesticFirstLength(downloader, mirrors, official)
+        return Candidate(version, LinuxRuntimeInstaller.Artifact(file, size, sha), path, "Node 官方", official.url)
     }
 
-    private fun describe(declaration: LinuxRuntimeInstaller.Toolchain, version: String, downloader: RuntimeMirrorDownloader): Candidate =
-        when (declaration.provider) {
-            "pypi" -> pypiCandidate(declaration, version, downloader)
-            "nodejs-dist" -> nodeCandidate(declaration, version, downloader)
-            else -> error("不支持的解析器：${declaration.provider}")
+    /** Mirror bases and package paths may or may not carry the separator; join them exactly once. */
+    internal fun artifactUrl(base: String, path: String): String = base.trimEnd('/') + "/" + path.trimStart('/')
+
+    /** Latency is compared only among domestic mirrors; the official host is a fallback. */
+    private fun domesticFirstLength(
+        downloader: RuntimeMirrorDownloader,
+        mirrors: List<RuntimeMirrorDownloader.Source>,
+        official: RuntimeMirrorDownloader.Source,
+    ): Long = try {
+        downloader.contentLength(mirrors)
+    } catch (error: CancellationException) {
+        throw error
+    } catch (error: Exception) {
+        Log.w("RuaRuntime", "国内镜像未提供材料大小，改用 ${official.name}", error)
+        downloader.contentLength(listOf(official))
+    }
+
+    private fun downloadArtifact(
+        downloader: RuntimeMirrorDownloader,
+        artifact: LinuxRuntimeInstaller.Artifact,
+        target: File,
+        mirrors: List<RuntimeMirrorDownloader.Source>,
+        official: RuntimeMirrorDownloader.Source,
+    ) {
+        try {
+            downloader.download(artifact, target, mirrors)
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Exception) {
+            Log.w("RuaRuntime", "国内镜像未能提供 ${artifact.file}，改用 ${official.name}", error)
+            downloader.download(artifact, target, listOf(official))
         }
+    }
+
+    private inline fun <T> attempt(block: () -> T): T? = try {
+        block()
+    } catch (error: CancellationException) {
+        throw error
+    } catch (_: Exception) {
+        null
+    }
 
     private fun mirrorName(base: String): String = runCatching { URI(base).host }.getOrNull() ?: base
 

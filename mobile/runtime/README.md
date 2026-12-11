@@ -98,16 +98,19 @@ connectivity. Transient failures have at most three attempts per service start;
 explicit cancellation persists and requires a user retry. Offline import remains
 available through the environment status strip.
 
-Debian's OCI manifest is fetched by its fixed digest from Docker Hub or DaoCloud,
-using anonymous, repository-scoped pull tokens. No Docker engine is used. Tokens
-are never forwarded to a cross-host blob redirect. Package candidates are the
-ordered HTTPS bases in the APK manifest (Debian CDN, TUNA, USTC, Huawei Cloud,
-Aliyun). Package versions are whatever the signed index currently provides;
-they are not pinned paths.
+Debian's OCI manifest is fetched by its fixed digest from DaoCloud first and
+only then Docker Hub, using anonymous, repository-scoped pull tokens. No Docker
+engine is used. Tokens are never forwarded to a cross-host blob redirect.
+Package candidates are the ordered HTTPS bases in the APK manifest (TUNA, USTC,
+Huawei Cloud, Aliyun, then Debian CDN as the official fallback). The domestic
+group is probed first; the official archive is probed only when every domestic
+mirror fails. Package versions are whatever the signed index currently
+provides; they are not pinned paths.
 
 Each rootfs/toolchain artifact is ranked independently by monotonic elapsed time
-for HTTPS HEAD metadata. HTTP failures and unexpected content lengths are
-excluded. This measures request latency, not sustained throughput. Missing files
+for HTTPS HEAD metadata, but only among domestic mirrors; the upstream host is
+contacted only after every domestic mirror failed. HTTP failures and unexpected
+content lengths are excluded. This measures request latency, not sustained throughput. Missing files
 at an otherwise reachable host do not qualify. Metadata eligibility is not a
 trust decision: size and the expected SHA-256 (pinned for the rootfs, resolved
 from the upstream index for toolchains) are checked over downloaded bytes before
@@ -115,7 +118,7 @@ cache publication, and a bad download tries the next eligible mirror.
 There are at most three probe workers, an eight-second selection window,
 four-second connection/read timeouts and six redirects. Debian packages are
 instead verified through the archive's signed InRelease and Packages indexes.
-Upstream index reads are bounded (1 MiB for PyPI RSS/SHASUMS, 4 MiB for the Node index, with longer read timeouts) so a slow or oversized document cannot stall preparation. Node resolves `nodejs.org/dist/index.json` (Tsinghua `nodejs-release/index.json` as fallback), rejects prereleases containing `-`, and takes `SHASUMS256.txt` from nodejs.org or Tsinghua. uv reads the PyPI release RSS and then the per-version JSON, selecting the ARM64 wheel.
+Upstream index reads are bounded (1 MiB for PyPI RSS/SHASUMS, 4 MiB for the Node index, 8 MiB for the uv simple index, with longer read timeouts) so a slow or oversized document cannot stall preparation. Node resolves the index and `SHASUMS256.txt` from Tsinghua (then npmmirror, then nodejs.org), rejects prereleases containing `-`, and keeps every mirror ahead of the official host. uv first reads the Tsinghua PEP 503 `simple/uv/` index, which returns the version, filename, and sha256 in one request, and falls back to the PyPI release RSS plus per-version JSON only when that index cannot be read.
 
 Controlled HTTP tests are restricted to loopback and explicitly enabled only by
 test construction; production requests require HTTPS throughout redirects. Device

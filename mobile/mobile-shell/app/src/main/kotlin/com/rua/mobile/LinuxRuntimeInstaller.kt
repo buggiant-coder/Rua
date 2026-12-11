@@ -162,10 +162,13 @@ internal object LinuxRuntimeInstaller {
 
     fun ready(context: Context): Boolean = File(context.filesDir, "runtime/debian/.rua-runtime-ready").isFile
 
-    fun describe(context: Context): String {
-        val manifest = manifest(context)
-        return "Debian ARM64、Python、Node/npm 及其依赖\nDebian 材料约 ${manifest.artifacts.sumOf { it.size } / 1_000_000} MB，软件包按需下载；Node/uv 安装时解析最新稳定版并校验\n安装前需 ${manifest.requiredFreeBytes / 1_000_000} MB 可用空间。已有用户数据会保留。"
-    }
+    /** One line shown on the install page and the settings summary; details stay in logs. */
+    internal const val ESTIMATED_DOWNLOAD_MB = 190
+
+    internal fun downloadSummary(): String = "下载材料约 $ESTIMATED_DOWNLOAD_MB MB"
+
+    @Suppress("UNUSED_PARAMETER")
+    fun describe(context: Context): String = downloadSummary()
 
     /** Publish every guest input for install-runtime.sh into one directory bound at /run/rua-install. */
     internal fun stageInstallerInputs(context: Context, manifest: Manifest, destination: File, sources: List<PackageSourceCandidate>) {
