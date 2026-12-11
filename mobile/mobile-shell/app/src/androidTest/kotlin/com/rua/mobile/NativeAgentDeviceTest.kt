@@ -76,7 +76,11 @@ class NativeAgentDeviceTest {
                 api(token, "PUT", "/models/active", """{"provider_id":"$provider","model":"native-runtime-model"}""")
                 val chat = api(token, "POST", "/chats", """{"agent_id":"default","name":"Debian real Agent acceptance","user_id":"native-e2e","channel":"console","meta":{},"model":{"provider_id":"$provider","model":"native-runtime-model","thinking_strength":"off"}}""")
                 val id = chat.getString("id")
-                val submitted = api(token, "POST", "/chats/$id/console/submit", JSONObject().put("message", if (skills) "native-runtime-skills" else "native-runtime-agent-check").toString())
+                // A freshly created chat has no persisted header yet, so the submit carries
+                // the chat's own agent, mirroring the console client's draft behavior.
+                val submitted = api(token, "POST", "/chats/$id/console/submit", JSONObject()
+                    .put("agent_id", "default")
+                    .put("message", if (skills) "native-runtime-skills" else "native-runtime-agent-check").toString())
                 check(submitted.getBoolean("accepted"))
                 val end = SystemClock.elapsedRealtime() + 180_000
                 var snapshot = ""
@@ -111,7 +115,7 @@ class NativeAgentDeviceTest {
                     marker.delete()
                     val controlChat = api(token, "POST", "/chats", """{"agent_id":"default","name":"$mode","user_id":"native-e2e","channel":"console","meta":{},"model":{"provider_id":"$provider","model":"native-runtime-model","thinking_strength":"off"}}""")
                     val controlId = controlChat.getString("id")
-                    val controlSubmit = api(token, "POST", "/chats/$controlId/console/submit", """{"message":"native-runtime-$mode"}""")
+                    val controlSubmit = api(token, "POST", "/chats/$controlId/console/submit", """{"agent_id":"default","message":"native-runtime-$mode"}""")
                     val startedDeadline = SystemClock.elapsedRealtime() + 20_000
                     fun childPids(): List<String> = runCatching {
                         marker.readText().trim().split(' ').filter { it.toIntOrNull() != null }
