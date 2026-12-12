@@ -56,7 +56,7 @@ class PhoneUseStopTest {
                     bridge.state.bindResident(101)
                     assertTrue(bridge.state.publishPort(101, resident.localPort))
                     val first = PhoneInvocation("owner", PhoneChatAddress("chat-1"),
-                        "turn-1", "authority-1", "configuration-1")
+                        "turn-1", "authority-1")
                     val lease = PhoneDeviceControl.sessions.activate(first)
                     val current = first.copy(turnId = "turn-2", authorityEpoch = "authority-2")
                     PhoneDeviceControl.bindTurn(current, bridge.state.generation)

@@ -2,6 +2,27 @@ name: Android Native Runtime E2E
 
 on:
   workflow_dispatch:
+  pull_request:
+    paths:
+      - "mobile/**"
+      - "console/**"
+      - "scripts/android/**"
+      - "scripts/package-mobile-apk.sh"
+      - "scripts/tests/check-android-release-contract.py"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android-native-runtime-e2e.yml"
+  push:
+    branches: [main]
+    paths:
+      - "mobile/**"
+      - "console/**"
+      - "scripts/android/**"
+      - "scripts/package-mobile-apk.sh"
+      - "scripts/tests/check-android-release-contract.py"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/android-native-runtime-e2e.yml"
 
 permissions:
   contents: read
