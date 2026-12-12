@@ -274,6 +274,7 @@
     "path": "Execution directory path",
     "connectedService": "Current device",
     "projectDefault": "Default execution location for new chats",
+    "defaultExecutionDevice": "Default execution device",
     "blockers": {
       "activeTurn": "Finish or stop the active Turn before changing directories.",
       "queuedInput": "Clear queued input before changing directories.",
@@ -294,6 +295,7 @@
     "addResourceFolder": "Add another folder",
     "resourceFolders": "Resource folders",
     "noResourceFolders": "No resource folders",
+    "noResourceFoldersHint": "Add a folder on this or another device.",
     "resourceName": "Resource name",
     "detachFolder": "Detach folder",
     "reloadResources": "Reload current resources",

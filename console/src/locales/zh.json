@@ -274,6 +274,7 @@
     "path": "执行目录路径",
     "connectedService": "当前设备",
     "projectDefault": "新对话默认执行位置",
+    "defaultExecutionDevice": "默认执行设备",
     "blockers": {
       "activeTurn": "请等待或停止当前轮次后再更换工作目录。",
       "queuedInput": "请先处理排队输入，再更换工作目录。",
@@ -294,6 +295,7 @@
     "addResourceFolder": "添加另一个文件夹",
     "resourceFolders": "资源目录",
     "noResourceFolders": "尚无资源目录",
+    "noResourceFoldersHint": "可添加本机或其他设备上的文件夹",
     "resourceName": "资源名称",
     "detachFolder": "解绑目录",
     "reloadResources": "重新加载当前资源",

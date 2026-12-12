@@ -2,110 +2,155 @@
   display: flex;
   flex-direction: column;
   gap: var(--space-4);
+  min-width: 0;
 }
+
+.divider {
+  height: 1px;
+  background: var(--border-soft);
+}
+
 .section {
   display: flex;
   flex-direction: column;
   gap: 10px;
   min-width: 0;
-  > h3 {
-    margin: 0;
-    font-size: var(--font-sm);
-    font-weight: 600;
-  }
-  & + & {
-    padding-top: var(--space-4);
-    border-top: 1px solid var(--border-soft);
-  }
 }
+
 .sectionHeader {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
+  gap: var(--space-3);
   min-height: var(--height-sm);
+}
+
+.sectionTitle {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  min-width: 0;
+
   h3 {
     margin: 0;
     font-size: var(--font-sm);
     font-weight: 600;
   }
-  button {
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
+}
+
+.count {
+  color: var(--text-mute);
+  font-size: var(--font-xs);
+  font-weight: 400;
+}
+
+.empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 20px var(--space-4);
+  border: 1px dashed var(--border);
+  border-radius: var(--radius-md);
+  background: color-mix(in srgb, var(--text) 1.5%, transparent);
+  text-align: center;
+
+  > svg {
+    margin-bottom: 2px;
+    color: var(--text-mute);
   }
 }
+
+.emptyTitle {
+  color: var(--text-3);
+  font-size: var(--font-sm);
+}
+
+.emptyHint {
+  color: var(--text-mute);
+  font-size: var(--font-xs);
+}
+
 .folderList {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: var(--space-2);
 }
+
 .folderRow {
   display: grid;
   grid-template-columns: 18px minmax(0, 1fr) auto;
   column-gap: 10px;
-  align-items: start;
+  align-items: center;
   min-width: 0;
-  padding: 9px 10px 10px;
+  padding: 9px 10px 9px 11px;
   border: 1px solid var(--border-soft);
-  border-radius: 8px;
+  border-radius: var(--radius-md);
   background: color-mix(in srgb, var(--text) 4%, var(--surface));
 }
+
 .folderIcon {
   display: grid;
   place-items: center;
-  height: 28px;
   color: var(--text-mute);
 }
+
 .folderMain {
   display: flex;
   flex-direction: column;
-  gap: 3px;
+  gap: var(--space-1);
   min-width: 0;
 }
-.folderName {
+
+.folderTitle {
   display: flex;
-  overflow: hidden;
   align-items: center;
-  height: 28px;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+.folderName {
+  overflow: hidden;
   color: var(--text);
-  font-size: var(--font-md);
+  font-size: var(--font-sm);
   font-weight: 500;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.folderMeta {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-}
+
 .folderDevice {
   flex-shrink: 0;
-  color: var(--text-2);
-  font-size: var(--font-xs);
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  max-width: 110px;
+  overflow: hidden;
+  padding: 0 7px;
+  border-radius: var(--radius-full);
+  background: color-mix(in srgb, var(--text) 5.5%, transparent);
+  color: var(--text-mute);
+  font-size: 11px;
+  line-height: 1;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.folderSeparator {
-  opacity: 0.5;
-  color: var(--text-3);
-  font-size: var(--font-xs);
-}
+
 .folderPath {
   overflow: hidden;
-  min-width: 0;
-  color: var(--text-3);
+  color: var(--text-mute);
   font-family: var(--font-mono);
   font-size: var(--font-xs);
   line-height: 1.5;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .folderActions {
   display: flex;
-  align-self: start;
+  align-self: center;
   gap: 2px;
 }
+
 .removeFolder {
   flex-shrink: 0;
   display: inline-flex;
@@ -131,6 +176,14 @@
   outline: 2px solid var(--primary);
   outline-offset: 3px;
 }
+
+.dialogScope {
+  :global(.rua-input),
+  :global(.rua-ui-select) {
+    font-size: var(--font-sm);
+  }
+}
+
 @media (max-width: 480px) {
   .folderRow {
     padding: 8px 8px 9px;

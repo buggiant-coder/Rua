@@ -208,6 +208,7 @@
     "path": "実行ディレクトリのパス",
     "connectedService": "接続中の Rua サービス",
     "projectDefault": "新しいチャットの既定の実行場所",
+    "defaultExecutionDevice": "既定の実行デバイス",
     "blockers": {
       "activeTurn": "作業ディレクトリを変更するには、進行中のターンを完了または停止してください。",
       "queuedInput": "作業ディレクトリを変更する前に、入力キューを空にしてください。",
@@ -219,6 +220,7 @@
     "title": "プロジェクト",
     "resourceFolders": "リソースフォルダー",
     "noResourceFolders": "リソースフォルダーはありません",
+    "noResourceFoldersHint": "このデバイスまたは別のデバイスのフォルダーを追加できます。",
     "resourceName": "リソース名",
     "detachFolder": "フォルダーの関連付けを解除",
     "reloadResources": "現在のリソースを再読み込み",
