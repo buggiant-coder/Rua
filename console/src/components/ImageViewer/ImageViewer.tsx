@@ -46,7 +46,7 @@ export default function ImageViewer({
   const { t } = useTranslation();
   const [internalOpen, setInternalOpen] = useState(false);
   const open = controlledOpen ?? internalOpen;
-  const { url: imageSource, error, retry } = useMediaSource(src, open);
+  const { url: imageSource, error, retry } = useMediaSource(src);
   useRenderProtection(open);
   const setOpen = useCallback(
     (nextOpen: boolean) => {

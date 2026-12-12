@@ -11,7 +11,11 @@ import OwnedConversationComposerImpl from "../OwnedConversationComposer";
 import * as drafts from "../../drafts";
 
 const uploadFileMock = vi.hoisted(() => vi.fn());
-vi.mock("@/api/config", () => ({ getApiUrl: (path: string) => `/api${path}` }));
+const mediaFetchMock = vi.hoisted(() => vi.fn());
+vi.mock("@/api/config", () => ({
+  getApiUrl: (path: string) => `/api${path}`,
+  getApiToken: () => "test-token",
+}));
 const requestBrowserNotificationPermissionMock = vi.hoisted(() => vi.fn());
 const composerRenderMock = vi.hoisted(() => vi.fn());
 
@@ -106,6 +110,11 @@ describe("OwnedConversationComposer", () => {
       value: vi.fn(),
       configurable: true,
     });
+    mediaFetchMock.mockReset().mockResolvedValue({
+      ok: true,
+      blob: async () => new Blob(["image"], { type: "image/png" }),
+    });
+    vi.stubGlobal("fetch", mediaFetchMock);
   });
 
   it("skips unrelated parent updates but reacts to active-turn changes", () => {
@@ -962,6 +971,41 @@ describe("OwnedConversationComposer", () => {
     await screen.findByAltText("accepted.png");
     expect(uploadFileMock).toHaveBeenCalledOnce();
     expect(input).toHaveValue("[Image #1]");
+  });
+
+  it("renders an uploaded image preview without an extra click", async () => {
+    uploadFileMock.mockResolvedValue(mediaUpload("instant.png"));
+    vi.mocked(URL.createObjectURL)
+      .mockReturnValueOnce("blob:local-paste")
+      .mockReturnValueOnce("blob:media-read");
+    const { container } = render(
+      <OwnedConversationComposer onSubmit={vi.fn()} onStop={vi.fn()} />,
+    );
+
+    fireEvent.paste(screen.getByPlaceholderText("Message"), {
+      clipboardData: {
+        files: [new File(["image"], "instant.png", { type: "image/png" })],
+      },
+    });
+
+    const strip = container.querySelector(".rua-owned-composer-attachments")!;
+    await waitFor(() =>
+      expect(strip.querySelector("img")).toHaveAttribute(
+        "src",
+        "blob:media-read",
+      ),
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.getByLabelText("Remove instant.png")).toBeVisible();
+    expect(mediaFetchMock).toHaveBeenCalledOnce();
+    expect(mediaFetchMock).toHaveBeenCalledWith(
+      expect.stringContaining(`/api/chats/chat-1/media/${firstMediaId}`),
+      expect.objectContaining({
+        headers: expect.objectContaining({
+          Authorization: "Bearer test-token",
+        }),
+      }),
+    );
   });
 
   it("opens pasted image previews in the shared full-screen viewer", async () => {

@@ -38,17 +38,15 @@ describe("ImageViewer authenticated media", () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
-  it("loads the uploaded media with Bearer auth and shares bytes with the enlarged preview", async () => {
+  it("loads the uploaded media with Bearer auth as soon as the preview renders and shares bytes with the enlarged preview", async () => {
     const blob = new Blob(["image"], { type: "image/png" });
     fetchMock.mockResolvedValue({ ok: true, blob: async () => blob });
     const { unmount } = render(<ImageViewer src={src} alt="uploaded image" />);
-    expect(fetchMock).not.toHaveBeenCalled();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Open uploaded image" }),
-    );
+    const preview = screen.getByRole("button", { name: "Open uploaded image" });
+    expect(preview.querySelector("img")).toBeNull();
     await waitFor(() =>
       expect(
-        screen.getAllByAltText("uploaded image")[0].getAttribute("src"),
+        preview.querySelector("img")?.getAttribute("src"),
       ).toBe("blob:authenticated-image"),
     );
     expect(fetchMock).toHaveBeenCalledWith(
@@ -60,6 +58,8 @@ describe("ImageViewer authenticated media", () => {
       }),
     );
     expect(createObjectURL).toHaveBeenCalledWith(blob);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(preview);
     expect(screen.getAllByAltText("uploaded image")).toHaveLength(2);
     for (const image of screen.getAllByAltText("uploaded image")) {
       expect(image.getAttribute("src")).toBe("blob:authenticated-image");

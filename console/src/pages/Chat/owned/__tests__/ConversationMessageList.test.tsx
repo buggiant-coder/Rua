@@ -931,7 +931,7 @@ describe("ConversationMessageList", () => {
     expect(screen.getByRole("status")).toBeVisible();
   });
 
-  it("reads submitted user images by Chat ID after reopening history", async () => {
+  it("reads submitted user images by Chat ID as soon as history renders", async () => {
     const fetchMock = vi.spyOn(globalThis, "fetch").mockResolvedValue({
       ok: true,
       blob: async () => new Blob(["image"], { type: "image/png" }),
@@ -959,12 +959,12 @@ describe("ConversationMessageList", () => {
 
     const view = <ConversationMessageList projection={projection} />;
     const { unmount } = render(view);
-    expect(fetchMock).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Open submitted.png" }));
+    const preview = screen.getByRole("button", { name: "Open submitted.png" });
     await waitFor(() =>
-      expect(
-        within(screen.getByRole("dialog")).getByAltText("submitted.png"),
-      ).toHaveAttribute("src", "blob:submitted-media"),
+      expect(preview.querySelector("img")).toHaveAttribute(
+        "src",
+        "blob:submitted-media",
+      ),
     );
     expect(fetchMock).toHaveBeenCalledWith(
       new URL(
@@ -975,6 +975,13 @@ describe("ConversationMessageList", () => {
         headers: expect.objectContaining({ Authorization: expect.any(String) }),
       }),
     );
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    fireEvent.click(preview);
+    await waitFor(() =>
+      expect(
+        within(screen.getByRole("dialog")).getByAltText("submitted.png"),
+      ).toHaveAttribute("src", "blob:submitted-media"),
+    );
     fireEvent.click(screen.getByRole("button", { name: "Close image" }));
     fireEvent.click(screen.getByRole("link", { name: "[Image #1]" }));
     expect(
@@ -984,8 +991,6 @@ describe("ConversationMessageList", () => {
     unmount();
     expect(revokeObjectURL).toHaveBeenCalledWith("blob:submitted-media");
     const reopened = render(view);
-    expect(fetchMock).toHaveBeenCalledTimes(1);
-    fireEvent.click(screen.getByRole("link", { name: "[Image #1]" }));
     await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(2));
     reopened.unmount();
     fetchMock.mockRestore();

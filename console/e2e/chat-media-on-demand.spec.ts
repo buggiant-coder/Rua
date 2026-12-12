@@ -40,6 +40,13 @@ test("a staged browser upload survives submission and a Rua service restart", as
         new URL(res.url()).pathname === base + "/media" &&
         res.request().method() === "POST",
     );
+    // The rendered attachment preview is the media use, so the staged media is
+    // read without an extra click.
+    const stagedRead = page.waitForResponse(
+      (res) =>
+        res.request().method() === "GET" &&
+        /\/media\/[^/]+$/.test(new URL(res.url()).pathname),
+    );
     await page.locator("input[type=file]").setInputFiles({
       name: "durable-image.png",
       mimeType: "image/png",
@@ -50,21 +57,27 @@ test("a staged browser upload survives submission and a Rua service restart", as
     const { media_id, media_ref } = await upload.json();
     expect(media_ref).toBe("media/" + media_id);
     expect((await request.get(base)).status()).toBe(404);
-    expect(reads).toEqual([]);
-    const stagedRead = page.waitForResponse(
-      (res) => new URL(res.url()).pathname === base + "/media/" + media_id,
-    );
-    await page
-      .getByRole("button", { name: "Open durable-image.png", exact: true })
-      .click();
     const preview = await stagedRead;
     expect(preview.ok(), "preview of staged media").toBe(true);
     expect(checksum(await preview.body())).toBe(checksum(png));
+    expect(reads).toEqual([base + "/media/" + media_id]);
+    await expect(
+      page.locator(".rua-owned-composer-attachment.is-uploading"),
+    ).toHaveCount(0);
+    await expect(
+      page
+        .getByRole("button", { name: "Open durable-image.png", exact: true })
+        .locator("img"),
+    ).toHaveAttribute("src", /^blob:/);
+    await page
+      .getByRole("button", { name: "Open durable-image.png", exact: true })
+      .click();
     await expect(page.getByRole("dialog").locator("img")).toHaveAttribute(
       "src",
       /^blob:/,
     );
     await page.keyboard.press("Escape");
+    expect(reads).toEqual([base + "/media/" + media_id]);
     expect((await request.get(base)).status()).toBe(404);
     await input.press("End");
     await input.pressSequentially(" Please describe this attachment.");
@@ -93,19 +106,22 @@ test("a staged browser upload survives submission and a Rua service restart", as
     const base = "/api/chats/" + chatId;
     const history = await (await request.get(base)).json();
     expect(history.messages).toEqual(messages);
-    await page.goto("/chats/" + chatId);
-    await expect(
-      page.locator('[data-rua-chat-role="assistant"]').last(),
-    ).toContainText("The shared Chat survived restart.");
-    expect(reads).toEqual([]);
     const marker = page.locator('a[href="#rua-image-1"]').first();
     const image = page.waitForResponse(
       (res) => new URL(res.url()).pathname === base + "/media/" + media_id,
     );
-    await marker.click();
+    await page.goto("/chats/" + chatId);
+    await expect(
+      page.locator('[data-rua-chat-role="assistant"]').last(),
+    ).toContainText("The shared Chat survived restart.");
     const response = await image;
     expect(response.ok()).toBe(true);
     expect(checksum(await response.body())).toBe(checksum(png));
+    expect(reads).toEqual([base + "/media/" + media_id]);
+    await expect(
+      page.locator(".rua-chat-user-images img").first(),
+    ).toHaveAttribute("src", /^blob:/);
+    await marker.click();
     const dialogImage = page.getByRole("dialog").locator("img");
     await expect(dialogImage).toHaveAttribute("src", /^blob:/);
     await expect
@@ -171,7 +187,7 @@ test("a staged browser upload survives submission and a Rua service restart", as
   }
 });
 
-test("history and location load no objects, and only the selected Chat media is read or retried", async ({
+test("rendered previews read the selected Chat media once, while audio and video stay on demand", async ({
   page,
 }) => {
   await mockConsoleTransport(page);
@@ -183,8 +199,8 @@ test("history and location load no objects, and only the selected Chat media is 
     );
   });
   const chat = randomUUID();
-  const [image, audio, video, file, figure, poster] = Array.from(
-    { length: 6 },
+  const [image, markdown, audio, video, file, figure, poster] = Array.from(
+    { length: 7 },
     () => randomUUID(),
   );
   const reference = (id: string) => "media/" + id;
@@ -290,7 +306,7 @@ test("history and location load no objects, and only the selected Chat media is 
                   type: "text",
                   text:
                     "Generated outputs\n\n![Markdown image](media/" +
-                    image +
+                    markdown +
                     ")\n\n@figure\n  - src=media/" +
                     figure +
                     ' caption="Figure"\n@end',
@@ -333,12 +349,32 @@ test("history and location load no objects, and only the selected Chat media is 
   await location.click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
-  expect(results).toEqual([]);
+  // A rendered preview is the media use: every distinct reference is read once,
+  // including a reference repeated in Markdown and as an attachment part. Audio
+  // and video stay play-on-demand.
+  await expect
+    .poll(() => [...results].sort())
+    .toEqual([url(image), url(markdown), url(figure)].sort());
+  await expect(
+    page
+      .getByRole("button", { name: "Open Markdown image", exact: true })
+      .locator("img"),
+  ).toHaveAttribute("src", /^blob:/);
+  await expect(
+    page
+      .getByRole("button", { name: "Open sample.png", exact: true })
+      .locator("img"),
+  ).toHaveCount(0);
   await page
     .getByRole("button", { name: "Open Markdown image", exact: true })
     .click();
+  await expect(page.getByRole("dialog").locator("img")).toHaveAttribute(
+    "src",
+    /^blob:/,
+  );
+  await page.keyboard.press("Escape");
+  await page.locator('a[href="#rua-image-1"]').first().click();
   await expect(page.getByRole("alert")).toContainText("Source offline");
-  expect(results).toEqual([url(image)]);
   available = true;
   await page.getByRole("button", { name: "Retry", exact: true }).click();
   await expect(page.getByRole("dialog").locator("img")).toHaveAttribute(
@@ -346,13 +382,14 @@ test("history and location load no objects, and only the selected Chat media is 
     /^blob:/,
   );
   await page.keyboard.press("Escape");
-  await page.locator('a[href="#rua-image-1"]').first().click();
-  await expect(page.getByRole("dialog").locator("img")).toHaveAttribute(
-    "src",
-    /^blob:/,
-  );
-  expect(results).toEqual([url(image), url(image)]);
-  await page.keyboard.press("Escape");
+  await expect(
+    page
+      .getByRole("button", { name: "Open sample.png", exact: true })
+      .locator("img"),
+  ).toHaveAttribute("src", /^blob:/);
+  await expect
+    .poll(() => [...results].sort())
+    .toEqual([url(image), url(image), url(markdown), url(figure)].sort());
   await figureButton.click();
   await expect(page.getByRole("dialog").locator("img")).toHaveAttribute(
     "src",
@@ -376,11 +413,111 @@ test("history and location load no objects, and only the selected Chat media is 
     .click();
   await expect(page.locator("video")).toHaveAttribute("src", /^blob:/);
   expect(unexpectedReads).toEqual([]);
-  expect(results).toEqual([
-    url(image),
-    url(image),
-    url(figure),
-    url(audio),
-    url(video),
-  ]);
+  expect([...results].sort()).toEqual(
+    [
+      url(image),
+      url(image),
+      url(markdown),
+      url(figure),
+      url(audio),
+      url(video),
+    ].sort(),
+  );
+});
+
+test("a staged attachment preview renders without opening the viewer", async ({
+  page,
+}) => {
+  await mockConsoleTransport(page);
+  await page.addInitScript(() => localStorage.setItem("language", "en"));
+  const chat = randomUUID();
+  const chatPath = "/api/chats/" + chat;
+  const media = randomUUID();
+  const mediaPath = chatPath + "/media/" + media;
+  const reads: string[] = [];
+  await page.route(
+    (u) => u.pathname.startsWith("/api/"),
+    (route) => {
+      const path = new URL(route.request().url()).pathname;
+      const json = (data: unknown) => route.fulfill({ json: data });
+      if (path === chatPath + "/media" && route.request().method() === "POST")
+        return json({
+          media_id: media,
+          media_ref: "media/" + media,
+          mime_type: "image/png",
+          byte_size: png.length,
+          original_filename: "pasted.png",
+          authority_epoch: "000001a00343124c00000000f8e40a95f10d7f0e",
+        });
+      if (path === mediaPath) {
+        reads.push(path);
+        return route.fulfill({ body: png, contentType: "image/png" });
+      }
+      if (/\/media\/|\/files\/preview/.test(path))
+        return route.fulfill({
+          status: 404,
+          json: { detail: "unexpected media read" },
+        });
+      if (path === "/api/agents")
+        return json({
+          agents: [{ id: "default", name: "Default", enabled: true }],
+        });
+      if (path === "/api/projects") return json({ projects: [] });
+      if (path === "/api/auth/status") return json({ enabled: false });
+      if (path === "/api/sync/devices")
+        return json({
+          devices: [
+            {
+              device_id: "service",
+              friendly_name: "Service desktop",
+              is_self: true,
+            },
+          ],
+        });
+      if (path === chatPath + "/agent-selection")
+        return json({
+          selection: { agent_id: "default", revision: 1 },
+          switchable: true,
+          blockers: [],
+        });
+      if (path === chatPath)
+        return json({
+          id: chat,
+          agent_id: "default",
+          project_id: null,
+          status: "idle",
+          meta: {
+            execution_directory: {
+              device_id: "service",
+              path: "/chat",
+              managed: true,
+            },
+          },
+          messages: [],
+        });
+      if (path === "/api/chats" || /\/tasks$|\/models|\/channels/.test(path))
+        return json([]);
+      return json({});
+    },
+  );
+
+  await page.goto("/chats/" + chat);
+  const input = page.locator(".rua-owned-composer textarea");
+  await expect(input).toBeVisible();
+  const uploaded = page.waitForResponse(
+    (res) =>
+      new URL(res.url()).pathname === chatPath + "/media" &&
+      res.request().method() === "POST",
+  );
+  await page.locator("input[type=file]").setInputFiles({
+    name: "pasted.png",
+    mimeType: "image/png",
+    buffer: png,
+  });
+  expect((await uploaded).ok(), await (await uploaded).text()).toBe(true);
+
+  const chip = page.locator(".rua-owned-composer-attachment:not(.is-uploading)");
+  await expect(chip.locator("img")).toHaveAttribute("src", /^blob:/);
+  await expect.poll(() => reads).toEqual([mediaPath]);
+  await expect(page.getByRole("dialog")).toHaveCount(0);
 });

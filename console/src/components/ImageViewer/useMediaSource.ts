@@ -53,7 +53,10 @@ function releaseRead(src: string, read: MediaRead) {
   if (read.objectUrl) URL.revokeObjectURL(read.objectUrl);
 }
 
-export function useMediaSource(src: string, open: boolean) {
+/** Resolve managed Chat media bytes while `active`. Image previews are the use
+ * that justifies a read, so they stay active while mounted; players become
+ * active only after the user starts them. */
+export function useMediaSource(src: string, active = true) {
   const managed = isChatMediaUrl(src);
   const [requested, setRequested] = useState({ src: "", attempt: 0 });
   const [result, setResult] = useState<{
@@ -66,11 +69,11 @@ export function useMediaSource(src: string, open: boolean) {
     setRequested((old) => ({ src, attempt: old.attempt + 1 }));
 
   useEffect(() => {
-    if (managed && open && requested.src !== src)
+    if (managed && active && requested.src !== src)
       setRequested({ src, attempt: 0 });
-    if (requested.src && requested.src !== src && !open)
+    if (requested.src && requested.src !== src && !active)
       setRequested({ src: "", attempt: 0 });
-  }, [managed, open, requested.src, src]);
+  }, [active, managed, requested.src, src]);
 
   useEffect(() => {
     if (!managed || requested.src !== src) return;
