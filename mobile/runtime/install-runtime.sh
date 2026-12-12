@@ -118,7 +118,6 @@ for src in "${sources[@]}"; do
     -o "Acquire::https::Timeout=20"
     -o "Acquire::https::CaInfo=$ca"
     -o "Acquire::Languages=none"
-    -o "Acquire::Queue-Mode=access"
     -o "Dpkg::Options::=--force-confold"
   )
   if [ "$offline" -eq 1 ]; then
