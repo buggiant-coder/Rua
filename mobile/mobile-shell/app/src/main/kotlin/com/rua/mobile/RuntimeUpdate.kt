@@ -118,10 +118,14 @@ internal object RuntimeUpdate {
                 val inputs = File(staging, "update-inputs").apply { mkdirs() }
                 LinuxRuntimeInstaller.stageInstallerInputs(candidate, manifest, inputs, packageSources)
                 val root = File(staging, "runtime/debian")
+                val aptCache = LinuxRuntimeInstaller.aptCache(context).apply { mkdirs() }
+                LinuxRuntimeInstaller.ensureAptCacheMountPoint(root)
                 phase("updating")
                 LinuxRuntimeInstaller.guest(candidate, root, inputs, cancelled,
                     listOf("/bin/bash", "/run/rua-install/install-runtime.sh", "--mode", "update",
-                        "--debian", manifest.debian, "--python", manifest.python),
+                        "--debian", manifest.debian, "--python", manifest.python,
+                        "--cache-dir", LinuxRuntimeInstaller.aptCacheMount),
+                    extraBinds = listOf(aptCache.path to LinuxRuntimeInstaller.aptCacheMount),
                     timeoutMinutes = 20)
                 RuntimeToolchains.installCached(candidate, replaceManaged = true, cancelled = cancelled)
                 check(RuntimeToolchains.ready(candidate) && RuntimeToolchains.compatible(candidate)) { "更新后的工具版本不兼容" }

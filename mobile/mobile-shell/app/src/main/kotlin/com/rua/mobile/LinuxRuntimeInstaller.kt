@@ -381,6 +381,14 @@ internal object LinuxRuntimeInstaller {
 
     fun cache(context: Context) = File(context.filesDir, "runtime/downloads")
 
+    /** Persistent APT index/deb cache, bound at /run/rua-cache/apt for every install and update. */
+    internal fun aptCache(context: Context) = File(cache(context), "apt")
+
+    internal const val aptCacheMount = "/run/rua-cache/apt"
+
+    /** PRoot needs the bind target to exist inside the guest root. */
+    internal fun ensureAptCacheMountPoint(root: File) { File(root, aptCacheMount.removePrefix("/")).mkdirs() }
+
     internal fun validCached(file: File, artifact: Artifact): Boolean =
         file.isFile && file.length() == artifact.size && file.inputStream().use { hash(it) } == artifact.sha256
 
@@ -481,6 +489,7 @@ internal object LinuxRuntimeInstaller {
             File(cache(context), manifest.rootfs.sha256).inputStream().use { source -> extractRootfs(source, staging, cancelled) { onPhase("unpacking") } }
             for (dir in listOf("tmp", "guest-home", "home")) File(context.filesDir, dir).mkdirs()
             File(staging, "run/rua-install").mkdirs()
+            ensureAptCacheMountPoint(staging)
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
             val dns = cm.activeNetwork?.let { cm.getLinkProperties(it) }?.dnsServers.orEmpty().mapNotNull { it.hostAddress }.ifEmpty { DnsSyncManager.DEFAULT_DNS }
             atomicText(File(staging, "etc/resolv.conf"), dns.joinToString("") { "nameserver $it\n" })
@@ -490,12 +499,16 @@ internal object LinuxRuntimeInstaller {
             if (packages.exists()) removeStaging(packages)
             packages.mkdirs()
             stageInstallerInputs(context, manifest, packages, packageSources)
-            val extraBinds = offlineRepo?.let { repo ->
-                require(repo.isDirectory) { "离线材料目录不存在" }
-                listOf(repo.path to "/run/rua-install/repo")
-            }.orEmpty()
+            val aptCache = aptCache(context).apply { mkdirs() }
+            val extraBinds = buildList {
+                add(aptCache.path to aptCacheMount)
+                offlineRepo?.let { repo ->
+                    require(repo.isDirectory) { "离线材料目录不存在" }
+                    add(repo.path to "/run/rua-install/repo")
+                }
+            }
             val command = mutableListOf("/bin/bash", "/run/rua-install/install-runtime.sh", "--mode", "install",
-                "--debian", manifest.debian, "--python", manifest.python)
+                "--debian", manifest.debian, "--python", manifest.python, "--cache-dir", aptCacheMount)
             if (offlineRepo != null) command += "--offline"
             phase("configuring", "正在从 Debian 签名索引安装软件包")
             guest(context, staging, packages, cancelled, command,
