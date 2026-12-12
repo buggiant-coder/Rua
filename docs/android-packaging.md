@@ -189,6 +189,8 @@ python3 scripts/android/prepare-runtime-offline.py --out target/debian-runtime-o
 
 ZIP 含 `bundle.json`、`repo/dists/<suite>/{InRelease,Packages.xz,Release}`、只含所需 `.deb` 的 `repo/pool/`，以及 `toolchains/<file>`。构建时用与设备相同的解析规则定版，`bundle.json` 的 `toolchains` 记录 name/version/file/size/sha256/format；导入时按记录校验 SHA-256 后直接安装，无需网络。导入时解压到应用私有目录，以 `file:///run/rua-install/repo/` 作为 APT 源，仍由 rootfs 内置的 Debian keyring 验证 `InRelease` 签名。只有离线分支关闭 `Valid-Until`（快照会过期），不引入 `trusted=yes`。旧版“与 APK manifest 固定 `.deb` 集合逐文件匹配”的离线包不再兼容，请用新脚本重新生成。默认包含 rootfs 与解析出的 Node/uv 工具链，使设备可完全离线首装；`--without-rootfs` / `--without-toolchains` 复用设备上已验证的缓存。生产首次启动不依赖此 ZIP。
 
+apt 索引与 deb 缓存持久化于 `files/runtime/downloads/apt`（guest 内绑定到 `/run/rua-cache/apt`），重试、重装和环境更新都复用已下载的 `Packages` 索引与 `.deb`；`apt-get update` 仍每次执行，只重新拉取实际变化的索引。首次安装也不再下载 `Translation-*` 翻译索引，并对同一镜像启用多连接队列。
+
 环境与 APK 独立更新。覆盖 APK 时 Debian 保留，不自动重装；工具链旧格式记录会按新解析规则重新下载一次 Node/uv（预期的一次性迁移）。显式环境更新先在私有 staging 中验证，保留 guest HOME、workspace 和已装依赖，通过运行租约阻止更新与活跃子进程同时修改环境。失败及中断按日志恢复。
 
 目录边界：`files/home` 为规范用户数据，`files/runtime/debian` 为 Debian，`files/guest-home` 为 Linux HOME，`files/app-resources/<sha>` 为 APK 配套资源。首次安装按 manifest 创建 Debian；后续更新仅管理本架构创建的环境。

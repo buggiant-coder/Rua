@@ -12,17 +12,25 @@
 #   package-seeds.txt      one top-level package per line
 #   version-floor.txt      "<package> <minimum dpkg version>" per line
 #   sources-*.list         ordered candidate sources; first line is a label
+#
+# --cache-dir points at a persistent directory (the app binds
+# files/runtime/downloads/apt to /run/rua-cache/apt) so the APT index lists and
+# downloaded .deb files survive retries, reinstalls, and runtime updates. APT
+# still runs `update` every time, so only indexes that actually changed are
+# fetched again.
 set -euo pipefail
 
 mode=""
 debian=""
 python=""
+cache_dir=""
 offline=0
 while [ "$#" -gt 0 ]; do
   case "$1" in
     --mode) mode="${2:-}"; shift 2 ;;
     --debian) debian="${2:-}"; shift 2 ;;
     --python) python="${2:-}"; shift 2 ;;
+    --cache-dir) cache_dir="${2:-}"; shift 2 ;;
     --offline) offline=1; shift ;;
     *) echo "install-runtime: unknown argument: $1" >&2; exit 2 ;;
   esac
@@ -33,6 +41,12 @@ case "$mode" in
 esac
 [[ "$debian" =~ ^[0-9]+$ ]] || { echo "install-runtime: invalid Debian version" >&2; exit 2; }
 [[ "$python" =~ ^[0-9]+\.[0-9]+$ ]] || { echo "install-runtime: invalid Python version" >&2; exit 2; }
+# Empty keeps the historical layout under the install root so the host contract
+# test (RUA_INSTALL_ROOT) stays self-contained; production always passes the
+# persistent guest path.
+if [ -n "$cache_dir" ]; then
+  [[ "$cache_dir" =~ ^/[A-Za-z0-9._/-]+$ ]] || { echo "install-runtime: invalid cache dir: $cache_dir" >&2; exit 2; }
+fi
 
 # Defaults are the guest contract. The RUA_* overrides exist only so the
 # contract test can run this script on a host; guest() always starts with an
@@ -41,8 +55,10 @@ root="${RUA_INSTALL_ROOT:-/run/rua-install}"
 os_release="${RUA_OS_RELEASE:-/etc/os-release}"
 keyring="${RUA_ARCHIVE_KEYRING:-/usr/share/keyrings/debian-archive-keyring.gpg}"
 apt_dir="$root/apt"
-lists="$apt_dir/lists"
-archives="$apt_dir/archives"
+[ -n "$cache_dir" ] || cache_dir="$apt_dir"
+mkdir -p "$apt_dir"
+lists="$cache_dir/lists"
+archives="$cache_dir/archives"
 ca="$root/ca-certificates.crt"
 
 die() { echo "install-runtime: $*" >&2; exit 1; }
@@ -101,13 +117,15 @@ for src in "${sources[@]}"; do
     -o "Acquire::Retries=2"
     -o "Acquire::https::Timeout=20"
     -o "Acquire::https::CaInfo=$ca"
+    -o "Acquire::Languages=none"
+    -o "Acquire::Queue-Mode=access"
     -o "Dpkg::Options::=--force-confold"
   )
   if [ "$offline" -eq 1 ]; then
     # The imported repo carries Debian's real InRelease. Its Valid-Until is a
     # snapshot property, so only the offline branch relaxes that one check;
     # signature verification stays enabled through the rootfs keyring.
-    options+=(-o "Acquire::Check-Valid-Until=false" -o "Acquire::Languages=none")
+    options+=(-o "Acquire::Check-Valid-Until=false")
   fi
   if ! apt-get "${options[@]}" update 2>&1 | tee -a "$apt_dir/apt.log"; then
     failures+=("$label: 索引更新失败：$(tail -n 3 "$apt_dir/apt.log" | tr '\n' ' ')")
