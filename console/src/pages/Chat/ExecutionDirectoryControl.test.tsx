@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, it, expect, vi } from "vitest";
 import type { ChatHistory } from "@/api/types";
 import type { DeviceDto } from "@/api/modules/sync";
+import { executionDirectoryApi } from "@/api/modules/executionDirectory";
 import ExecutionDirectoryControl from "./ExecutionDirectoryControl";
 
 const leaseApi = vi.hoisted(() => ({
@@ -195,7 +196,7 @@ it("hands off a saved Chat to another authority Device through the same chip", a
   expect(onSaved).not.toHaveBeenCalled();
 });
 
-it("requests a device_picker lease while the picker is open and releases it on close", async () => {
+it("keeps a connected remote chip green while the picker holds a lease and releases it on close", async () => {
   const selected = { device_id: "remote", path: "/old", managed: false };
   const button = show({}, [localDevice, remoteDevice], selected);
 
@@ -207,11 +208,129 @@ it("requests a device_picker lease while the picker is open and releases it on c
       ttl_ms: 120000,
     }),
   );
-  expect(button).toHaveClass("is-connecting");
+  expect(button).toHaveClass("is-connected");
+  expect(button).not.toHaveClass("is-connecting");
 
   fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
   await waitFor(() => expect(leaseApi.release).toHaveBeenCalled());
-  await waitFor(() => expect(button).not.toHaveClass("is-connecting"));
+  expect(button).toHaveClass("is-connected");
+});
+
+it("keeps a connected remote chip green while the picker dialog is open", async () => {
+  const selected = { device_id: "remote", path: "/old", managed: false };
+  const button = show({}, [localDevice, remoteDevice], selected);
+
+  fireEvent.click(button);
+  expect(await screen.findByRole("dialog")).toBeInTheDocument();
+  expect(button).toHaveClass("is-connected");
+  expect(button).not.toHaveClass("is-connecting");
+
+  fireEvent.click(screen.getByRole("button", { name: "common.cancel" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  expect(button).toHaveClass("is-connected");
+});
+
+it("stays green while saving a new directory on the same Device", async () => {
+  let resolveBrowse!: (value: {
+    path: string;
+    parent_path: string | null;
+    roots: unknown[];
+    entries: unknown[];
+  }) => void;
+  const browse = vi.spyOn(executionDirectoryApi, "browse").mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        resolveBrowse = resolve;
+      }) as never,
+  );
+  const update = vi.spyOn(executionDirectoryApi, "update").mockResolvedValue({
+    device_id: "remote",
+    path: "/new",
+    managed: false,
+  });
+  const onSaved = vi.fn();
+  const selected = { device_id: "remote", path: "/old", managed: false };
+  const button = show(
+    {},
+    [localDevice, remoteDevice],
+    selected,
+    undefined,
+    onSaved,
+  );
+
+  fireEvent.click(button);
+  fireEvent.click(
+    screen.getByRole("combobox", { name: "executionLocation.directory" }),
+  );
+  fireEvent.click(
+    screen.getByRole("option", { name: "executionLocation.explicit" }),
+  );
+  fireEvent.change(
+    screen.getByRole("textbox", { name: "executionLocation.path" }),
+    { target: { value: "/new" } },
+  );
+  fireEvent.click(screen.getByRole("button", { name: "common.save" }));
+
+  await waitFor(() => expect(browse).toHaveBeenCalled());
+  expect(button).toHaveClass("is-connected");
+  expect(button).not.toHaveClass("is-connecting");
+
+  resolveBrowse({ path: "/new", parent_path: "/", roots: [], entries: [] });
+  await waitFor(() => expect(onSaved).toHaveBeenCalled());
+  expect(button).toHaveClass("is-connected");
+
+  browse.mockRestore();
+  update.mockRestore();
+});
+
+it("keeps the connected colour while the chip is disabled by a blocker", () => {
+  const button = show(
+    {
+      control: {
+        active_turn: { turn_id: "running" },
+      } as ChatHistory["control"],
+    },
+    [localDevice, remoteDevice],
+    { device_id: "remote", path: "/old", managed: false },
+  );
+
+  expect(button).toBeDisabled();
+  expect(button).toHaveClass("is-connected");
+  expect(button).not.toHaveClass("is-not-connected");
+  expect(button).toHaveAttribute(
+    "title",
+    "executionLocation.blockers.activeTurn",
+  );
+});
+
+it("moves the device switch blocked reason into the chip tooltip", () => {
+  const selected = { device_id: "remote", path: "/old", managed: false };
+  render(
+    <ExecutionDirectoryControl
+      chatId="chat"
+      devices={[localDevice, remoteDevice]}
+      draft={false}
+      history={
+        {
+          messages: [],
+          meta: { execution_directory: selected },
+        } as ChatHistory
+      }
+      position={selected}
+      deviceSwitchBlockedReason="executionLocation.blockers.activeTurn"
+      onSaved={vi.fn()}
+      onDraftChange={vi.fn()}
+    />,
+  );
+  const button = screen.getByRole("button", {
+    name: "executionLocation.title",
+  });
+
+  expect(button).toHaveAttribute(
+    "title",
+    "executionLocation.blockers.activeTurn",
+  );
+  expect(button).toHaveClass("is-connected");
 });
 
 it("keeps a disconnected remote chip clickable and optimistically yellow", async () => {
