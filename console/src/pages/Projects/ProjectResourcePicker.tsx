@@ -8,13 +8,14 @@ import type {
   ProjectDirectoryListing,
   ProjectResourceInput,
 } from "@/api/types/project";
-import { Btn, FormField, InfoBox, Select } from "@/ui";
+import { Btn, InfoBox, Select } from "@/ui";
 import {
   needsLocalStoragePermission,
   isAndroidExternalPath,
   StoragePermissionRequired,
 } from "@/utils/androidStorage";
 import { extractFriendlyMessage } from "@/utils/error";
+import styles from "./ProjectResourcePicker.module.less";
 
 function deviceName(device: DeviceDto) {
   return device.friendly_name || device.label || device.device_id;
@@ -183,39 +184,38 @@ export default function ProjectResourcePicker({
   return (
     <form
       ref={formRef}
+      className={styles.stack}
       onSubmit={(event) => {
         event.preventDefault();
         void confirm();
       }}
     >
-      <FormField label={t("projects.resourceDevice")}>
-        <Select
-          aria-label={t("projects.resourceDevice")}
-          value={deviceId || undefined}
-          disabled={saving}
-          onChange={(value) => {
-            setDeviceId(value ?? "");
-            setPath("");
-            setError("");
-            setStorageAccess(null);
-            setBrowseRequest({ path: "~", id: Date.now() });
-          }}
-        >
-          {deviceId && !devices.some((d) => d.device_id === deviceId) && (
-            <Select.Option value={deviceId}>
-              {deviceId} · {t("projects.offline")}
-            </Select.Option>
-          )}
-          {devices.map((d) => (
-            <Select.Option key={d.device_id} value={d.device_id}>
-              {projectResourceDeviceLabel(d.device_id, devices)}
-              {!d.is_self &&
-                d.connectivity_state !== "connected" &&
-                ` · ${t("projects.offline")}`}
-            </Select.Option>
-          ))}
-        </Select>
-      </FormField>
+      <Select
+        aria-label={t("projects.resourceDevice")}
+        value={deviceId || undefined}
+        disabled={saving}
+        onChange={(value) => {
+          setDeviceId(value ?? "");
+          setPath("");
+          setError("");
+          setStorageAccess(null);
+          setBrowseRequest({ path: "~", id: Date.now() });
+        }}
+      >
+        {deviceId && !devices.some((d) => d.device_id === deviceId) && (
+          <Select.Option value={deviceId}>
+            {deviceId} · {t("projects.offline")}
+          </Select.Option>
+        )}
+        {devices.map((d) => (
+          <Select.Option key={d.device_id} value={d.device_id}>
+            {projectResourceDeviceLabel(d.device_id, devices)}
+            {!d.is_self &&
+              d.connectivity_state !== "connected" &&
+              ` · ${t("projects.offline")}`}
+          </Select.Option>
+        ))}
+      </Select>
       {available && (
         <DirectoryPicker
           key={deviceId}
@@ -238,6 +238,7 @@ export default function ProjectResourcePicker({
           openLabel={t("projects.browse")}
           closeLabel={t("projects.closeBrowser")}
           emptyLabel={t("projects.noDirectories")}
+          toggleVariant="filled"
           onError={(cause) => {
             if (!(cause instanceof StoragePermissionRequired))
               setError(extractFriendlyMessage(cause));

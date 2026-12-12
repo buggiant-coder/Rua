@@ -188,6 +188,7 @@ export default function ProjectEditDialog(props: ProjectFormProps) {
       }}
       confirmLoading={picker !== null ? pickerStatus.saving : saving}
       width={620}
+      className={styles.dialogScope}
     >
       {picker !== null ? (
         <ProjectResourcePicker
@@ -232,29 +233,29 @@ export default function ProjectEditDialog(props: ProjectFormProps) {
               disabled={saving}
             />
           </FormField>
-          <section
-            className={styles.section}
-            aria-label={t("executionLocation.projectDefault")}
-          >
-            <h3>{t("executionLocation.projectDefault")}</h3>
-            <ExecutionDirectoryFields
-              position={executionDefault}
-              devices={devices}
-              allowServiceDefault
-              disabled={saving}
-              onChange={(next) => {
-                setExecutionDefault(next);
-                setError("");
-              }}
-              onError={(cause) => setError(extractFriendlyMessage(cause))}
-            />
-          </section>
+          <div className={styles.divider} aria-hidden="true" />
+          <ExecutionDirectoryFields
+            layout="inline"
+            position={executionDefault}
+            devices={devices}
+            allowServiceDefault
+            disabled={saving}
+            onChange={(next) => {
+              setExecutionDefault(next);
+              setError("");
+            }}
+            onError={(cause) => setError(extractFriendlyMessage(cause))}
+          />
+          <div className={styles.divider} aria-hidden="true" />
           <section
             className={styles.section}
             aria-label={t("projects.resourceFolders")}
           >
             <div className={styles.sectionHeader}>
-              <h3>{t("projects.resourceFolders")}</h3>
+              <div className={styles.sectionTitle}>
+                <h3>{t("projects.resourceFolders")}</h3>
+                <span className={styles.count}>{directories.length}</span>
+              </div>
               <Btn
                 size="sm"
                 variant="ghost"
@@ -265,7 +266,17 @@ export default function ProjectEditDialog(props: ProjectFormProps) {
                 {t("projects.addFolder")}
               </Btn>
             </div>
-            {!directories.length && <p>{t("projects.noResourceFolders")}</p>}
+            {!directories.length && (
+              <div className={styles.empty}>
+                <Folder size={20} aria-hidden="true" />
+                <span className={styles.emptyTitle}>
+                  {t("projects.noResourceFolders")}
+                </span>
+                <span className={styles.emptyHint}>
+                  {t("projects.noResourceFoldersHint")}
+                </span>
+              </div>
+            )}
             <div className={styles.folderList}>
               {directories.map((row, i) => {
                 const folderName =
@@ -284,26 +295,20 @@ export default function ProjectEditDialog(props: ProjectFormProps) {
                       <Folder size={16} />
                     </span>
                     <div className={styles.folderMain}>
-                      <span className={styles.folderName} title={folderName}>
-                        {folderName}
-                      </span>
-                      <div className={styles.folderMeta}>
+                      <div className={styles.folderTitle}>
+                        <span className={styles.folderName} title={folderName}>
+                          {folderName}
+                        </span>
                         <span className={styles.folderDevice}>
                           {projectResourceDeviceLabel(row.device_id, devices)}
                         </span>
-                        <span
-                          className={styles.folderSeparator}
-                          aria-hidden="true"
-                        >
-                          ·
-                        </span>
-                        <code
-                          className={styles.folderPath}
-                          title={row.resource_root}
-                        >
-                          {row.resource_root}
-                        </code>
                       </div>
+                      <code
+                        className={styles.folderPath}
+                        title={row.resource_root}
+                      >
+                        {row.resource_root}
+                      </code>
                     </div>
                     <div className={styles.folderActions}>
                       <Btn

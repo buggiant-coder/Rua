@@ -126,6 +126,30 @@ beforeEach(() => {
     display_name: name,
   }));
 });
+describe("Project dialog layout", () => {
+  it("labels execution defaults once instead of showing a section heading", () => {
+    open();
+    expect(
+      screen.getByText("executionLocation.defaultExecutionDevice"),
+    ).toBeInTheDocument();
+    expect(screen.queryByText("executionLocation.projectDefault")).toBeNull();
+  });
+  it("shows an empty-state hint when the project has no resource folders", () => {
+    render(
+      <ProjectEditDialog
+        project={{ ...project, resources: { revision: 4, directories: [] } }}
+        devices={devices as never}
+        onSaved={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+    expect(screen.getByText("projects.noResourceFolders")).toBeInTheDocument();
+    expect(
+      screen.getByText("projects.noResourceFoldersHint"),
+    ).toBeInTheDocument();
+  });
+});
+
 describe("Project resources", () => {
   it("distinguishes paired devices with the same name and keeps the selected ID and path after a rename", async () => {
     const first = {

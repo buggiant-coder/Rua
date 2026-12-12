@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ChevronRight, Folder, FolderOpen, Loader2, Plus } from "lucide-react";
+import {
+  ArrowUp,
+  ChevronRight,
+  Folder,
+  FolderOpen,
+  Loader2,
+  Plus,
+} from "lucide-react";
 
 import { Btn, TextInput } from "@/ui";
 
@@ -40,6 +47,7 @@ interface DirectoryPickerProps<T> {
   openLabel?: string;
   closeLabel?: string;
   emptyLabel?: string;
+  toggleVariant?: "outline" | "filled";
   className?: string;
   onListingChange?: (listing: DirectoryPickerListing<T>) => void;
   onLoadingChange?: (loading: boolean) => void;
@@ -76,6 +84,7 @@ export default function DirectoryPicker<T = unknown>({
   openLabel = "Browse folders",
   closeLabel = "Close folder browser",
   emptyLabel = "No folders",
+  toggleVariant = "outline",
   className,
   onListingChange,
   onLoadingChange,
@@ -288,7 +297,7 @@ export default function DirectoryPicker<T = unknown>({
         </div>
         <Btn
           type="button"
-          variant={open ? "filled" : "outline"}
+          variant={open ? "filled" : toggleVariant}
           className={styles.toggle}
           aria-label={open ? closeLabel : openLabel}
           title={open ? closeLabel : openLabel}
@@ -340,7 +349,7 @@ export default function DirectoryPicker<T = unknown>({
               }
               aria-label="Parent folder"
             >
-              ..
+              <ArrowUp size={14} aria-hidden="true" />
             </button>
             <span className={styles.crumb} title={listing?.path ?? value}>
               {listing?.path ?? value}
