@@ -40,7 +40,6 @@
 }
 .rua-chat-device-chip:disabled,
 .rua-chat-execution-directory:disabled {
-  opacity: 0.55;
   cursor: not-allowed;
 }
 .rua-chat-device-chip-name,
@@ -76,12 +75,6 @@
 
 .rua-execution-location-form > p {
   margin: 0;
-}
-
-.rua-execution-location-note {
-  font-size: var(--font-xs);
-  line-height: 1.5;
-  color: color-mix(in srgb, var(--warning-fg) 72%, var(--text));
 }
 
 .rua-execution-location-error {

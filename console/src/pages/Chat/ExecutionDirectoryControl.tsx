@@ -87,10 +87,14 @@ export default function ExecutionDirectoryControl({
   const blockedReason = blocker
     ? t(`executionLocation.blockers.${blockerKeys[blocker]}`)
     : undefined;
-  // A handoff keeps the chip optimistic: while the mutation is in flight show
-  // the requested target in yellow instead of falling back to the old remote
-  // Device's connectivity colour.
-  const switchPending = pending || saving || loading;
+  // A handoff keeps the chip optimistic: while a switch to a *different*
+  // Device is in flight, show the requested target in yellow instead of
+  // falling back to the old remote Device's connectivity colour. Saving a new
+  // directory on the same Device is not a connection change, so it stays in
+  // its real connectivity colour.
+  const switchingDevice =
+    saving && Boolean(editing) && editing?.device_id !== current?.device_id;
+  const switchPending = pending || loading || switchingDevice;
   const pendingDeviceId = switchPending
     ? pendingTargetDeviceId ?? editing?.device_id ?? current?.device_id
     : current?.device_id;
@@ -115,17 +119,18 @@ export default function ExecutionDirectoryControl({
     .join(" · ");
   const connectivityState =
     resolvedDevice?.connectivity_state ?? "not_connected";
-  // UI Demand Leases make remote presence optimistic: while the picker is
-  // open (or the Device switch is pending) the chip is yellow. Only green,
-  // yellow and red exist; the local authority always stays green.
+  // Colour is strictly the real connectivity channel: green (connected, and
+  // the local authority), yellow (connecting, or a Device handoff in flight),
+  // red (not connected). Opening the picker only requests a presence lease; it
+  // does not make a connected Device look like it is connecting.
   const chipState = switchPending
     ? "is-connecting"
     : resolvedDevice?.is_self
     ? "is-local"
-    : editing !== null
-    ? "is-connecting"
     : connectivityState === "connected"
     ? "is-connected"
+    : editing !== null
+    ? "is-connecting"
     : connectivityState === "connecting"
     ? "is-connecting"
     : "is-not-connected";
@@ -204,15 +209,8 @@ export default function ExecutionDirectoryControl({
             ? t("chat.deviceChip.switching", "正在切换执行设备")
             : t("executionLocation.title")
         }
-        aria-disabled={
-          !resolvedDeviceId ||
-          Boolean(blockedReason) ||
-          Boolean(disabled) ||
-          Boolean(loading) ||
-          undefined
-        }
         data-rua-execution-location={locationLabel}
-        title={blockedReason ?? chipLabel}
+        title={blockedReason ?? deviceSwitchBlockedReason ?? chipLabel}
         disabled={
           !resolvedDeviceId || Boolean(blockedReason) || disabled || loading
         }
@@ -251,17 +249,6 @@ export default function ExecutionDirectoryControl({
               }}
               onError={(cause) => setError(extractFriendlyMessage(cause))}
             />
-            {blockedReason ? (
-              <p className="rua-execution-location-note" role="status">
-                {blockedReason}
-              </p>
-            ) : (
-              deviceSwitchBlockedReason && (
-                <p className="rua-execution-location-note" role="status">
-                  {deviceSwitchBlockedReason}
-                </p>
-              )
-            )}
             {error && (
               <p className="rua-execution-location-error" role="alert">
                 {error}
