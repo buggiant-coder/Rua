@@ -188,7 +188,6 @@ export default function ProjectEditDialog(props: ProjectFormProps) {
       }}
       confirmLoading={picker !== null ? pickerStatus.saving : saving}
       width={620}
-      className={styles.dialogScope}
     >
       {picker !== null ? (
         <ProjectResourcePicker

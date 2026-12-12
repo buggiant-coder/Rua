@@ -12,7 +12,7 @@
   border: 1px solid var(--border);
   background: var(--surface);
   color: var(--text);
-  font-size: var(--font-md);
+  font-size: var(--font-sm);
   font-family: var(--font-sans);
   outline: none;
   width: 100%;
